@@ -135,7 +135,10 @@ COPY . .
 FROM builder AS test
 RUN telvax test .
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/base-nossl-debian12:nonroot
+# Without OpenSSL, which the binary does not use (the libssl3 of cc-debian12 keeps CVEs that scanners flag); only
+# libgcc_s comes from the build.
+COPY --from=builder /lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
 # The version of the build (`--build-arg APP_VERSION=1.4.2`), for the program to read with `std.env`.
 ARG APP_VERSION=0.0.0-dev
 ENV APP_VERSION=${{APP_VERSION}}
@@ -173,7 +176,10 @@ COPY . .
 FROM builder AS test
 RUN telvax test .
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/base-nossl-debian12:nonroot
+# Without OpenSSL, which the binary does not use (the libssl3 of cc-debian12 keeps CVEs that scanners flag); only
+# libgcc_s comes from the build.
+COPY --from=builder /lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
 # The version of the build (`--build-arg APP_VERSION=1.4.2`), for the program to read with `std.env`.
 ARG APP_VERSION=0.0.0-dev
 ENV APP_VERSION=${{APP_VERSION}}

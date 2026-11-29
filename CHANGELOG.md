@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **The Dockerfiles of `--dockerfile` run on `distroless/base-nossl-debian12`:** the binary links only libc, libm and
+  libgcc_s, and the libssl3 of `cc-debian12` carries a HIGH CVE that image scanners stop on (the first deploy of a
+  Telvax service through the thentsation platform failed at Trivy). libgcc_s is copied from the build stage.
+
 * **`telvax run` of a `main` that returns `Result[(), Text]` prints nothing when it succeeds**, as for a function that
   returns nothing; it used to print `Ok(None)`. Another `Ok` value is still printed.
 
