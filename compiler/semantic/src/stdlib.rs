@@ -1388,6 +1388,24 @@ fn ml_lbfgs_direction(args: &[Ty]) -> Result<Ty, String> {
     Ok(floats_ty())
 }
 
+/// `grow_forest(columns, y, classes, trees, max_features, max_depth, seed)`: one tuple of flat lists per tree.
+fn ml_grow_forest(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 7)?;
+    want(args, 0, &vec_of(floats_ty()))?;
+    want(args, 1, &floats_ty())?;
+    for i in 2..7 {
+        want_int(args, i)?;
+    }
+    let ints = vec_of(Ty::Prim(Prim::I64));
+    Ok(vec_of(Ty::Tuple(vec![
+        ints.clone(),
+        floats_ty(),
+        ints.clone(),
+        ints,
+        vec_of(floats_ty()),
+    ])))
+}
+
 /// `lda_e_step(x, exp_topic_word, topics, prior, start)`.
 fn ml_lda_e_step(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 5)?;
@@ -2958,6 +2976,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::logistic_objective", sig(ml_logistic_objective)),
     ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
     ("std::ml::lda_e_step", sig(ml_lda_e_step)),
+    ("std::ml::grow_forest", sig(ml_grow_forest)),
     ("std::ml::lbfgs_direction", sig(ml_lbfgs_direction)),
     ("std::ml::mae", sig(ml_regression)),
     ("std::ml::mse", sig(ml_regression)),

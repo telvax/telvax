@@ -502,3 +502,43 @@ fn the_native_lbfgs_direction_is_the_two_loop_recursion() {
         assert!((a - b).abs() < 1e-12, "{one:?}");
     }
 }
+
+const FOREST: &str = r#"
+fn classes(seed: Int) -> Text:
+    let cols = [[0.0, 0.1, 0.2, 5.0, 5.1, 5.2], [1.0, 1.0, 0.9, 0.0, 0.1, 0.0]]
+    let trees = std.ml.grow_forest(cols, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2, 8, 1, 0, seed)
+    f"{trees}"
+
+fn first_split() -> Text:
+    # A regression with one feature and a clear step: one tree, every row (no tree sees fewer than two values).
+    let trees = std.ml.grow_forest([[1.0, 2.0, 3.0, 10.0, 11.0, 12.0]], [1.0, 1.0, 1.0, 9.0, 9.0, 9.0], 0, 4, 1, 1, 7)
+    let ok = trees |> std.iter.map(t => t.0.get(0).unwrap() == -1 or (t.0.get(0).unwrap() == 0 and t.1.get(0).unwrap() > 3.0 and t.1.get(0).unwrap() < 10.0))
+    f"{trees.len()} {ok.all(b => b)}"
+
+fn pure() -> Text:
+    let trees = std.ml.grow_forest([[1.0, 2.0, 3.0]], [1.0, 1.0, 1.0], 2, 3, 1, 0, 1)
+    f"{trees |> std.iter.map(t => t.0.len())}"
+
+fn bad() -> Text:
+    f"{std.ml.grow_forest([[1.0, 2.0]], [0.0, 3.0], 2, 3, 1, 0, 1)}"
+"#;
+
+#[test]
+fn the_native_forest_is_fixed_by_its_seed_and_splits_where_the_data_does() {
+    let i = interp(FOREST);
+    let call = |f: &str, args: Vec<Value>| i.call(f, args).unwrap().to_string();
+    // The same seed, the same trees (whatever the number of cores); another seed, other bootstrap samples.
+    assert_eq!(
+        call("classes", vec![Value::Int(42)]),
+        call("classes", vec![Value::Int(42)])
+    );
+    assert_ne!(
+        call("classes", vec![Value::Int(42)]),
+        call("classes", vec![Value::Int(43)])
+    );
+    assert_eq!(call("first_split", vec![]), "4 True");
+    // A pure node is a leaf: each tree is its root alone.
+    assert_eq!(call("pure", vec![]), "[1, 1, 1]");
+    let e = i.call("bad", vec![]).unwrap_err().to_string();
+    assert!(e.contains("the targets are the numbers 0 to 1"), "{e}");
+}

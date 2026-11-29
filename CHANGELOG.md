@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **`std.ml.grow_forest`, random forests in native code on every core:** the trees of a forest grow at the same time,
+  each from a seed drawn first from the forest's seed, so the result is the same on any number of cores. The `learn`
+  package uses it for `fit_forest_classifier` and `fit_forest_regressor`, and checks it against the same steps in
+  Telvax. Part of #409.
+
 * **The Dockerfiles of `--dockerfile` have a `test` stage and `APP_VERSION`:** `docker build --target test .` runs
   `telvax test .` in the build image, for CI, and a plain `docker build` skips it. `--build-arg APP_VERSION=<version>`
   puts the version of the build in the environment, for the program's own health endpoint; `/healthz` does not change.
