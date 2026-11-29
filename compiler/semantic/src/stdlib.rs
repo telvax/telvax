@@ -2128,6 +2128,16 @@ fn plot_lines(args: &[Ty]) -> Result<Ty, String> {
     Ok(s())
 }
 
+/// `std.plot.scatter(xs, ys, groups, title)`.
+fn plot_scatter(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want_number_list(args, 0)?;
+    want_number_list(args, 1)?;
+    want(args, 2, &vec_of(s()))?;
+    want(args, 3, &s())?;
+    Ok(s())
+}
+
 /// `std.plot.box(groups, title)`.
 fn plot_box(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
@@ -3086,6 +3096,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::plot::density", sig(plot_histogram)),
     ("std::plot::lines", sig(plot_lines)),
     ("std::plot::box", sig(plot_box)),
+    ("std::plot::scatter", sig(plot_scatter)),
     ("std::plot::axis_titles", sig(plot_axis_titles)),
     ("std::env::args", sig(env_args)),
     ("std::process::exit", sig(process_exit)),

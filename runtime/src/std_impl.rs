@@ -897,6 +897,16 @@ pub(crate) fn call_function(
                 .map(Value::str)
                 .or_else(err)
         }
+        "std::plot::scatter" => {
+            let (xs, ys) = (want_f64_list(&args[0])?, want_f64_list(&args[1])?);
+            let groups = want_vec(&args[2])?
+                .iter()
+                .map(|g| want_str(g).map(|g| g.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            crate::plot::scatter(&xs, &ys, &groups, &want_str(&args[3])?)
+                .map(Value::str)
+                .or_else(err)
+        }
         "std::plot::box" => crate::plot::box_plot(&want_series(&args[0])?, &want_str(&args[1])?)
             .map(Value::str)
             .or_else(err),
