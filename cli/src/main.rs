@@ -1238,6 +1238,10 @@ fn run_program(
         Invocation::Call(values) => values,
     };
     telvax_runtime::set_program_args(args.iter().map(|a| (*a).to_string()).collect());
+    // `-> Result[(), Text]` succeeds with nothing to show, as a function that returns nothing.
+    let ok_is_nothing = interp.signature(func).is_some_and(
+        |(_, ret)| matches!(ret, telvax_hir::Ty::Result(ok, _) if *ok == telvax_hir::Ty::Unit),
+    );
     let value = interp
         .call(func, values)
         .or_else(|e| failed(e.to_string()))?;
@@ -1246,6 +1250,7 @@ fn run_program(
         Value::Unit => {}
         // A `main` that gives an `Err` ends the process with status 1 and the message on stderr.
         Value::Err(e) => return failed(e.to_string()),
+        Value::Ok(_) if ok_is_nothing => {}
         other => println!("{other}"),
     }
     Ok(())

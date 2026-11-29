@@ -991,6 +991,13 @@ fn a_program_can_end_with_a_status_and_read_its_words() {
 fn fails() -> Result[Int, Text]:
     Err("it did not work")
 
+fn done() -> Result[(), Text]:
+    print("worked")
+    Ok(())
+
+fn seven() -> Result[Int, Text]:
+    Ok(7)
+
 fn words(first: Text, second: Text = "-") -> Text:
     std.text.join(std.env.args(), "|")
 
@@ -1018,6 +1025,11 @@ fn too_big() -> Int:
         out.is_empty() && err.contains("it did not work"),
         "{out}{err}"
     );
+    // `Result[(), Text]` succeeds with nothing more to show; another `Ok` is printed.
+    let (code, out, _) = status(&["run", path, "done"]);
+    assert_eq!((code, out.trim()), (Some(0), "worked"));
+    let (code, out, _) = status(&["run", path, "seven"]);
+    assert_eq!((code, out.trim()), (Some(0), "Ok(7)"));
     // The words of the command line, as written, without the flags that `run` reads itself.
     let (code, out, _) = status(&[
         "run", path, "words", "one", "--second", "two", "--allow", "none",
