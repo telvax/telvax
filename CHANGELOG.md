@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **`telvax run` of a `main` that returns `Result[(), Text]` prints nothing when it succeeds**, as for a function that
+  returns nothing; it used to print `Ok(None)`. Another `Ok` value is still printed.
+
 * **`std.ml.grow_forest`, random forests in native code on every core:** the trees of a forest grow at the same time,
   each from a seed drawn first from the forest's seed, so the result is the same on any number of cores. The `learn`
   package uses it for `fit_forest_classifier` and `fit_forest_regressor`, and checks it against the same steps in
