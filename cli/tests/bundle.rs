@@ -213,7 +213,19 @@ fn the_dockerfile_is_multi_stage_and_names_the_program() {
         String::from_utf8_lossy(&out.stderr)
     );
     let docker = std::fs::read_to_string(dir.join("Dockerfile")).unwrap();
-    assert_eq!(docker.matches("\nFROM ").count(), 2, "{docker}");
+    assert_eq!(docker.matches("\nFROM ").count(), 3, "{docker}");
+    // A test stage for CI, before the runtime, so a plain `docker build` still builds the service.
+    let (test, runtime) = (
+        docker
+            .find("FROM builder AS test\nRUN telvax test .")
+            .unwrap(),
+        docker.find("FROM gcr.io/distroless").unwrap(),
+    );
+    assert!(test < runtime, "{docker}");
+    assert!(
+        docker.contains("ARG APP_VERSION=0.0.0-dev\nENV APP_VERSION=${APP_VERSION}"),
+        "{docker}"
+    );
     // Every module and embedded file is in the image, and the compiler comes from the published image.
     assert!(docker.contains("COPY . ."), "{docker}");
     assert!(docker.contains("FROM ${TELVAX_IMAGE} AS builder"));
