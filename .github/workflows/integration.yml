@@ -132,11 +132,16 @@ jobs:
           mkdir app
           cp examples/rag-service.tvx app/
           target/debug/telvax build --serve app/rag-service.tvx -o app/service --dockerfile
+          printf 'fn test_the_image_runs_the_tests():\n    assert_eq(1 + 1, 2)\n' > app/smoke_test.tvx
       - name: Build the published image
         run: |
           docker build -t telvax-image .
           docker run --rm telvax-image --version
-      - run: docker build --build-arg TELVAX_IMAGE=telvax-image -t telvax-rag app
+      - name: The test stage runs the tests
+        run: docker build --build-arg TELVAX_IMAGE=telvax-image --target test app
+      - run: docker build --build-arg TELVAX_IMAGE=telvax-image --build-arg APP_VERSION=9.9.9-ci -t telvax-rag app
+      - name: The version of the build is in the environment
+        run: docker image inspect telvax-rag --format '{{json .Config.Env}}' | grep -q 'APP_VERSION=9.9.9-ci'
       - name: Call the container
         run: |
           docker run -d --name rag -p 8080:8080 telvax-rag

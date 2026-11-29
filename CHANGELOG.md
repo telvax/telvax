@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **The Dockerfiles of `--dockerfile` have a `test` stage and `APP_VERSION`:** `docker build --target test .` runs
+  `telvax test .` in the build image, for CI, and a plain `docker build` skips it. `--build-arg APP_VERSION=<version>`
+  puts the version of the build in the environment, for the program's own health endpoint; `/healthz` does not change.
+  This is the contract of the thentsation CI/CD platform. This closes #396.
+
 * **`std.plot.scatter(xs, ys, groups, title)`:** a point per pair, colored by group with a legend in the order of the
   names, as seaborn's `scatterplot(hue=...)`; an empty `groups` draws one color and no legend. Lists of different
   lengths are an error that says the three lengths. This closes #395.

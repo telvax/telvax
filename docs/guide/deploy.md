@@ -26,7 +26,14 @@ WORKDIR /app
 COPY . .
 RUN mkdir -p /out && telvax build --serve app.tvx -o /out/service
 
+# The tests, for CI: `docker build --target test .`. A plain `docker build` skips this stage.
+FROM builder AS test
+RUN telvax test .
+
 FROM gcr.io/distroless/cc-debian12:nonroot
+# The version of the build (`--build-arg APP_VERSION=1.4.2`), for the program to read with `std.env`.
+ARG APP_VERSION=0.0.0-dev
+ENV APP_VERSION=${APP_VERSION}
 COPY --from=builder /out/service /service
 ENV PORT=8080
 EXPOSE 8080
@@ -35,6 +42,11 @@ HEALTHCHECK --interval=10s --timeout=4s --start-period=10s CMD ["/service", "--h
 USER 65532:65532
 ENTRYPOINT ["/service"]
 ```
+
+In CI, `docker build --target test .` runs the tests of the program (`telvax test .`, every `*_test.tvx` and
+`test_*.tvx`) in the build image; a plain `docker build` skips that stage. `--build-arg APP_VERSION=<version>` puts the
+version of the build in the environment of the service, so its own health endpoint can answer it
+(`std.env.get("APP_VERSION")`); `/healthz` itself answers only the state of the server.
 
 Pin the version of the build image (`--build-arg TELVAX_IMAGE=ghcr.io/telvax/telvax:<version>`) so a rebuild does not
 change the compiler. The steps below start from this image.
