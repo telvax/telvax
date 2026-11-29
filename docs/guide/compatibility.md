@@ -61,5 +61,6 @@ building that release needs that one; a newer nightly may work. A stable toolcha
 ## Releases
 
 1.0.0 and the releases after it are published as releases, not pre-releases. A pre-release is a version with a suffix
-(`1.1.0-rc.1`), for testing before the release it names. The changes of each release are in [what's new](../../CHANGELOG.md),
+(`1.1.0-rc.1`), for testing before the release it names; it has binaries and an image, but no VS Code extension, since
+the Marketplace takes no suffix. The changes of each release are in [what's new](../../CHANGELOG.md),
 with a **change** note for anything that a program or a script may notice.

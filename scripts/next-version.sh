@@ -13,12 +13,16 @@
 #   docs, ci, test, style,
 #   chore                       no release
 #   [skip release]              that commit counts for nothing
-# A Cargo.toml version above the latest tag wins, so a version can still be chosen by hand.
+# A Cargo.toml version above the latest tag wins, so a version can still be chosen by hand; "above" is
+# SemVer precedence (scripts/semver-max.sh), where 1.0.0-rc.1 < 1.0.0-rc.2 < 1.0.0.
+# A pre-release is only ever chosen by hand (version = "1.0.0-rc.1"). While the latest tag is one,
+# anything released is the next pre-release of the same version (rc.1 -> rc.2), whatever the bump,
+# until Cargo.toml declares the release itself (1.0.0).
 set -eu
 latest="$1" declared="$2" messages="$3"
 
 if [ -z "$latest" ]; then echo "$declared"; exit 0; fi
-if [ "$declared" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$declared" | sort -V | tail -n 1)" = "$declared" ]; then
+if [ "$declared" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$declared" | sh "$(dirname "$0")/semver-max.sh")" = "$declared" ]; then
   echo "$declared"; exit 0
 fi
 
@@ -46,6 +50,18 @@ bump="$(printf '%s' "$messages" | awk '
     if (level > max) max = level
   }
   END { print max }')"
+
+case "$latest" in
+  *-*)
+    # The next pre-release: its last identifier counted up when it is a number, `.1` added when not.
+    if [ "$bump" = 0 ]; then echo none; exit 0; fi
+    core="${latest%%-*}"; pre="${latest#*-}"; last="${pre##*.}"
+    case "$last" in
+      '' | *[!0-9]*) echo "$core-$pre.1" ;;
+      *) if [ "$last" = "$pre" ]; then echo "$core-$((last + 1))"; else echo "$core-${pre%.*}.$((last + 1))"; fi ;;
+    esac
+    exit 0 ;;
+esac
 
 major="${latest%%.*}"; rest="${latest#*.}"; minor="${rest%%.*}"; patch="${rest#*.}"
 case "$bump" in
