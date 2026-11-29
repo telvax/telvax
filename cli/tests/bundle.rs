@@ -1786,7 +1786,7 @@ fn a_serve_block_belongs_in_the_entry_file() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
     assert!(
-        err.contains("only the block of the entry file counts"),
+        err.contains("`serve:` of `settings` is not used: only the block of the entry file counts"),
         "{err}"
     );
     // A test file imports the module of a service and calls its endpoint as a function.
