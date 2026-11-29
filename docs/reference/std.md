@@ -1317,6 +1317,14 @@ std.ml.logistic_objective(x: Sparse, y: List[Int], theta: List[Float], classes: 
 
 The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.
 
+#### `std.ml.grow_forest`
+
+```text
+std.ml.grow_forest(columns: List[List[Float]], y: List[Float], classes: Int, trees: Int, max_features: Int, max_depth: Int, seed: Int) -> List[(List[Int], List[Float], List[Int], List[Int], List[List[Float]])]
+```
+
+The trees of a random forest, grown in native code on every core: the inner loop of the forests of the `learn` package. `columns` has one list per feature; `y` holds the class numbers `0` to `classes - 1`, or the values when `classes` is 0 (regression). The seed of each tree is drawn from `seed` first, and each tree draws a bootstrap sample and, at each node, `max_features` features from its own generator; a node is split at the cut of the best decrease of gini impurity (classes) or squared error (values), half way between two values; `max_depth` 0 has no limit. Each tree is `(feature, threshold, left, right, value)`: node `i` splits on `feature[i]` at `threshold[i]` (`<=` goes to `left[i]`) or is a leaf when `feature[i]` is -1, and `value[i]` is the share of each class or the mean. The forest is the same on any number of cores.
+
 #### `std.ml.squared_hinge_objective`
 
 ```text
