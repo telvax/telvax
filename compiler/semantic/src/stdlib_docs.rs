@@ -1252,6 +1252,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "A box plot for each group, in the order of their names: the box from the first to the third quartile (linear interpolation, as NumPy's default), a line at the median, whiskers to the furthest values within 1.5 times the height of the box (Tukey), and the values beyond them as circles. Every group needs a value.",
     ),
     f(
+        "std::plot::scatter",
+        "std.plot.scatter(xs: List[Float], ys: List[Float], groups: List[Text], title: Text) -> Text",
+        "A point at each `(xs[i], ys[i])`. `groups` gives each point its group, as seaborn's `hue`: each group gets its own color and a line of the legend, in the order of their names. An empty `groups` draws every point in one color, with no legend. `xs`, `ys` and a non-empty `groups` have the same length. Petal length against width by species, for instance: `scatter(t.petal_length, t.petal_width, t.species, \"Petals\")`.",
+    ),
+    f(
         "std::plot::axis_titles",
         "std.plot.axis_titles(svg: Text, x: Text, y: Text) -> Text",
         "A chart of `std.plot` with a title under the horizontal axis and one beside the vertical axis: `axis_titles(bar(...), \"region\", \"sales\")`. An empty title is left out.",

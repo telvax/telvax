@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **`std.plot.scatter(xs, ys, groups, title)`:** a point per pair, colored by group with a legend in the order of the
+  names, as seaborn's `scatterplot(hue=...)`; an empty `groups` draws one color and no legend. Lists of different
+  lengths are an error that says the three lengths. This closes #395.
+
 * **Pre-releases can be released:** raising `version` in `Cargo.toml` to `1.0.0-rc.1` releases it, and the releases after
   it are `rc.2`, `rc.3`... until `Cargo.toml` declares `1.0.0`. The latest tag is chosen by SemVer precedence
   (`scripts/semver-max.sh`), which puts `1.0.0-rc.2` below `1.0.0`; before, the scripts could not count up from an rc tag
