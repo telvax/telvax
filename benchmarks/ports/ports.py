@@ -49,6 +49,16 @@ PORTS = {
              '{"input_series": [[5.1, 3.5, 1.4, 0.2]]}'),
         ],
     },
+    "bndes-data-pipeline": {
+        "requirements": "requirements.lock",
+        "env": {"PYTHONPATH": "src", "LOCAL_OUTPUT_DIR": "{out}", "BNDES_API_URL": "http://127.0.0.1:{api}/api/3/action"},
+        # The CKAN API of BNDES, answered by bndes_api.py from what the real API answered once (cached in PORTS_WORK).
+        "standin": "bndes_api.py",
+        "jobs": [
+            ("year 2023 to Parquet", "{py}/bin/python {here}/bndes_python.py 2023", "tvpm run main --year 2023"),
+        ],
+        "services": [],
+    },
     "iris-analysis-ml": {
         "requirements": "config/requirements.lock",
         "env": {"PYTHONPATH": "src"},
@@ -115,15 +125,21 @@ def bench(name, spec, port_numbers):
             (repo / dst).parent.mkdir(parents=True, exist_ok=True)
             (repo / dst).write_bytes((repo / src).read_bytes())
     py = venv(name, py_repo, spec["requirements"])
-    env = dict(os.environ, **spec.get("env", {}), PATH=f"{BIN}:{os.environ['PATH']}", TVPM_REGISTRY=str(registry()),
+    standin = None
+    fill = {"out": str(WORK / f"out-{name}"), "api": "18190"}
+    if spec.get("standin"):
+        standin = subprocess.Popen([PY, str(HERE / spec["standin"]), str(WORK / f"cache-{name}"), fill["api"]])
+        # The first call of each URL goes to the real API and fills the cache; the warm-up run of timeit.py makes it.
+    extra = {k: v.format(**fill) for k, v in spec.get("env", {}).items()}
+    env = dict(os.environ, **extra, PATH=f"{BIN}:{os.environ['PATH']}", TVPM_REGISTRY=str(registry()),
                BENTOML_HOME=str(WORK / f"bentoml-{name}"))
     os.environ.update(env)
     tvx = tvx_repo / "telvax"
     run([str(BIN / "tvpm"), "install"], cwd=tvx)
     rows = []
     for job, py_cmd, tvx_cmd in spec["jobs"]:
-        a = measure([str(HERE / "timeit.py"), f"{name} {job} python", str(py_repo), "--",
-                     *py_cmd.format(py=py).split()])
+        cmd = py_cmd.format(py=py, here=HERE).split()
+        a = measure([str(HERE / "timeit.py"), f"{name} {job} python", str(py_repo), "--", *cmd])
         b = measure([str(HERE / "timeit.py"), f"{name} {job} telvax", str(tvx), "--", *tvx_cmd.split()])
         rows.append((f"{name}: {job}", f"{a['median_s']} s", f"{b['median_s']} s",
                      a["median_s"] and b["median_s"] and b["median_s"] < 0.95 * a["median_s"]))
@@ -142,6 +158,8 @@ def bench(name, spec, port_numbers):
         rows.append((f"{name}: {svc} (8 connections)",
                      f"{a['rps']} req/s, p99 {a['p99_ms']} ms, first answer {a['first_answer_s']} s",
                      f"{b['rps']} req/s, p99 {b['p99_ms']} ms, first answer {b['first_answer_s']} s", faster))
+    if standin:
+        standin.terminate()
     return rows
 
 
