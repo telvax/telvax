@@ -1811,10 +1811,14 @@ pub(crate) fn call_function(
             .map(|()| Value::Unit),
         "std::io::read_stdin" => {
             let mut text = String::new();
-            Ok(match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
-                Ok(_) => Value::Ok(Box::new(Value::str(text))),
-                Err(e) => Value::Err(Box::new(Value::str(format!("cannot read the standard input: {e}")))),
-            })
+            Ok(
+                match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                    Ok(_) => Value::Ok(Box::new(Value::str(text))),
+                    Err(e) => Value::Err(Box::new(Value::str(format!(
+                        "cannot read the standard input: {e}"
+                    )))),
+                },
+            )
         }
         "std::http::Response::new" => Ok(Value::Native(Native::Response(Arc::new(
             crate::value::ResponseVal {

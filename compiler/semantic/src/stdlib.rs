@@ -1115,7 +1115,10 @@ fn onnx_top_k(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_int(args, 0)?;
     want(args, 1, &s())?;
-    Ok(vec_of(vec_of(Ty::Tuple(vec![Ty::Prim(Prim::I64), Ty::Prim(Prim::F64)]))))
+    Ok(vec_of(vec_of(Ty::Tuple(vec![
+        Ty::Prim(Prim::I64),
+        Ty::Prim(Prim::F64),
+    ]))))
 }
 
 fn onnx_take_rows(args: &[Ty]) -> Result<Ty, String> {
@@ -1155,7 +1158,10 @@ fn encoding_tokens(args: &[Ty]) -> Result<Ty, String> {
 
 fn encoding_offsets(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 0)?;
-    Ok(vec_of(Ty::Tuple(vec![Ty::Prim(Prim::I64), Ty::Prim(Prim::I64)])))
+    Ok(vec_of(Ty::Tuple(vec![
+        Ty::Prim(Prim::I64),
+        Ty::Prim(Prim::I64),
+    ])))
 }
 
 fn encoding_words(args: &[Ty]) -> Result<Ty, String> {
