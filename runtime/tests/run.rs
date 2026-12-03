@@ -2030,7 +2030,7 @@ fn dump(n: Text, a: Int) -> Text:
             i.call("dump", vec![Value::str("Bo"), Value::Int(5)])
                 .unwrap()
         ),
-        r#"{"age":5,"name":"Bo"}"#
+        r#"{"name":"Bo","age":5}"#
     );
 }
 
@@ -5000,4 +5000,106 @@ fn the_unit_value_matrices_from_rows_and_std_types_by_path() {
     );
     let n = int(run(GAPS_PROGRAM, "by_path", vec![]));
     assert!((1..=6).contains(&n));
+}
+
+const TWEET_GAPS: &str = r#"
+type Report:
+    zeta: Int
+    alpha: Text
+    middle: List[Float]
+
+fn counted() -> Text:
+    let xs = [1, 5, 8, 2, 9]
+    f"{xs.count(x => x > 4)} {std.iter.count(xs, x => x % 2 == 0)} {std.iter.count(xs)}"
+
+fn report() -> Text:
+    std.json.stringify(Report(zeta: 1, alpha: "a", middle: [0.5]))
+
+fn backslash() -> Text:
+    "\u{5c}" + "\\"
+"#;
+
+/// `xs.count(f)` as the reference documents it, `std.json.stringify` in the order of the declaration, and `\u{...}`.
+#[test]
+fn count_with_a_predicate_json_in_declaration_order_and_unicode_escapes() {
+    assert_eq!(text(run(TWEET_GAPS, "counted", vec![])), "3 2 5");
+    assert_eq!(
+        text(run(TWEET_GAPS, "report", vec![])),
+        r#"{"zeta":1,"alpha":"a","middle":[0.5]}"#
+    );
+    assert_eq!(text(run(TWEET_GAPS, "backslash", vec![])), "\\\\");
+}
+
+#[test]
+fn a_program_knows_whether_it_runs_live() {
+    let src = "fn mode() -> Bool:\n    std.env.live()\n";
+    let (ast, _) = telvax_parser::parse(src);
+    let (hir, _) = telvax_hir::lower(&ast.unwrap());
+    let offline = Interp::new(hir.clone()).unwrap();
+    assert!(matches!(
+        offline.call("mode", vec![]).unwrap(),
+        Value::Bool(false)
+    ));
+    let live = Interp::with_live(hir, true).unwrap();
+    assert!(matches!(
+        live.call("mode", vec![]).unwrap(),
+        Value::Bool(true)
+    ));
+}
+
+#[test]
+fn cookie_values_that_would_break_the_header_are_refused() {
+    let src = "from std.http import Response\n\nfn bad(v: Text) -> Int:\n    let r = Response.new(1).set_cookie(\"s\", v)\n    1\n\nfn site() -> Int:\n    let r = Response.new(1).set_cookie_with(\"s\", \"v\", -1, \"/\", True, False, \"None\")\n    1\n";
+    let i = load(src);
+    let e = i
+        .call("bad", vec![Value::str("a b")])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("encode it"), "{e}");
+    let e = i
+        .call("bad", vec![Value::str("a;b")])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("encode it"), "{e}");
+    let e = i.call("site", vec![]).unwrap_err().to_string();
+    assert!(
+        e.contains("SameSite=None, which browsers accept only with `secure`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_test_builds_an_http_response_for_a_mock() {
+    let src = "from std.http.client import HttpResponse\n\nfn fetch() -> Text:\n    match std.http.client.get(\"http://nowhere.invalid/x\"):\n        case Ok(r):\n            f\"{r.status()} {r.header(\"Content-Type\").unwrap_or(\"\")} {r.text().unwrap()}\"\n        case Err(e):\n            e\n\nfn test_fetch() -> Text:\n    std.test.mock(\"std.http.client.get\", (url: Text) => Ok(HttpResponse.new(201, \"{\\\"a\\\": 1}\", {\"Content-Type\": \"application/json\"})))\n    fetch()\n";
+    let got = text(run(src, "test_fetch", vec![]));
+    assert_eq!(got, "201 application/json {\"a\": 1}");
+}
+
+/// A cache of structs, typed by its annotation, as the chat sessions of the gemini-chatbot-app port need.
+#[test]
+fn a_typed_cache_keeps_structs() {
+    let src = r#"
+type Session:
+    user: Text
+    turns: List[Text]
+
+let sessions: Cache[Text, Session] = std.cache.new(100, 60.0)
+
+fn talk(id: Text, said: Text) -> Text:
+    let before = sessions.get(id).unwrap_or(Session(user: id, turns: []))
+    var turns = before.turns
+    turns.push(said)
+    sessions.set(id, Session(user: before.user, turns: turns))
+    f"{sessions.get(id).unwrap().turns.len()} {sessions.len()}"
+"#;
+    let i = load(src);
+    let talk = |id: &str, said: &str| {
+        text(
+            i.call("talk", vec![Value::str(id), Value::str(said)])
+                .unwrap(),
+        )
+    };
+    assert_eq!(talk("a", "hi"), "1 1");
+    assert_eq!(talk("a", "again"), "2 1");
+    assert_eq!(talk("b", "hello"), "1 2");
 }

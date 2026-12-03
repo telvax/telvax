@@ -43,7 +43,11 @@ fn main() -> i32:
 * Control flow: `if` / `elif` / `else`, `while`, `for x in items`, `for i in range(n)`,
   `for i in range(a, b)`, `break`, `continue`, `pass` and `return`. `a if cond else b` is an
   expression. `and`, `or`, `not`, `in` and `not in` are the operators.
-* Comments start with `#`. Strings use `"` or `'`, and `f"..."` interpolates `{expr}`.
+* Comments start with `#`. Strings use `"` or `'`, and `f"..."` interpolates `{expr}`. `"""..."""` runs over lines,
+  and a raw `r"..."` keeps its backslashes (for regular expressions).
+* The escapes of a string are `\n`, `\t`, `\r`, `\0`, `\\` (a backslash), `\"`, `\'`, `\{` and `\}`, and `\u{e9}`
+  for any Unicode character by its hex code (one to six digits). Any other backslash is an error that names it, so
+  `"\d+"` is refused: write `r"\d+"` or `"\\d+"`.
 
 ## Named arguments and defaults
 
@@ -299,7 +303,7 @@ full, forgets an entry `ttl_seconds` after it was set, and is shared by all requ
 `stored_at` and the removal by hand are not needed:
 
 ```telvax ignore
-let cache = std.cache.new(10000, 300.0)
+let cache: Cache[Text, Scores] = std.cache.new(10000, 300.0)
 
 fn lookup(text: Text) -> Scores?:
     cache.get(text)
@@ -308,8 +312,9 @@ fn remember(text: Text, scores: Scores):
     cache.set(text, scores)
 ```
 
-`get`, `set`, `remove(key)`, `clear()` (how many it held) and `len()`. The keys are `Text`. The values are not type checked yet:
-`get` gives an option of whatever was stored. The limit is kept per shard (a cache of 10,000 entries has 16 shards), so which
+`get`, `set`, `remove(key)`, `clear()` (how many it held) and `len()`. The keys are `Text`. The annotation `Cache[Text, Scores]`
+gives the type of the values: `set` checks them and `get` gives a `Scores?`. Without it the values are not checked, and `get`
+gives an option of whatever was stored. The limit is kept per shard (a cache of 10,000 entries has 16 shards), so which
 entry goes is the least recently used of its shard.
 
 An endpoint answers `200` with the value as JSON. To choose the status or add headers, return a `Response`:
@@ -986,6 +991,10 @@ fn demo(text: Text) -> Int:
   type annotation, and has `insert`, `get`, `remove`, `contains_key`, `len`, `is_empty`, `keys` and
   `values`. Like `List`, copies share the same entries. Keys are kept in order; JSON objects use
   string keys.
+* JSON whose shape is only known as the program runs is read into `std.json.Value`
+  (`let v: Result[Value, Text] = std.json.parse(text)`, after `from std.json import Value`): `get(key)`, `at(i)`,
+  `as_text()`, `as_float()`, `as_int()`, `kind()`, `keys()` and `values()` read it, and `std.table.from_json(records)`
+  turns a list of objects into a typed table, converting `"12.5"` to a `Float` or `12` to a `Text` as the row type says.
 * `List` also has `sort` (numbers, strings, bools) and `reverse`; `Text` has `chars` and `lines`.
 * Functions are values. The type of one is written like a header without the name:
   `(Int, Int) -> Int`, `() -> Text`, `(Int) -> ()` for one that returns nothing. A name can hold a

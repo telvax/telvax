@@ -213,7 +213,19 @@ fn the_dockerfile_is_multi_stage_and_names_the_program() {
         String::from_utf8_lossy(&out.stderr)
     );
     let docker = std::fs::read_to_string(dir.join("Dockerfile")).unwrap();
-    assert_eq!(docker.matches("\nFROM ").count(), 2, "{docker}");
+    assert_eq!(docker.matches("\nFROM ").count(), 3, "{docker}");
+    // A test stage for CI, before the runtime, so a plain `docker build` still builds the service.
+    let (test, runtime) = (
+        docker
+            .find("FROM builder AS test\nRUN telvax test .")
+            .unwrap(),
+        docker.find("FROM gcr.io/distroless").unwrap(),
+    );
+    assert!(test < runtime, "{docker}");
+    assert!(
+        docker.contains("ARG APP_VERSION=0.0.0-dev\nENV APP_VERSION=${APP_VERSION}"),
+        "{docker}"
+    );
     // Every module and embedded file is in the image, and the compiler comes from the published image.
     assert!(docker.contains("COPY . ."), "{docker}");
     assert!(docker.contains("FROM ${TELVAX_IMAGE} AS builder"));
@@ -395,6 +407,38 @@ fn main() -> Int:
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "28");
+
+    // The Dockerfile of a program in a package with dependencies goes to the root of the package, copies it whole and
+    // installs the dependencies before the build, with the path of the program from the root.
+    let exe = scratch_exe("tvpm-job");
+    let out = Command::new(TELVAX)
+        .env("TVPM_HOME", &home)
+        .args(["build", "--bundle"])
+        .arg(app.join("src/main.tvx"))
+        .arg("-o")
+        .arg(&exe)
+        .arg("--dockerfile")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!app.join("src/Dockerfile").exists());
+    let docker = std::fs::read_to_string(app.join("Dockerfile")).unwrap();
+    assert!(
+        docker.contains("COPY . .\n# The dependencies of the package"),
+        "{docker}"
+    );
+    assert!(
+        docker.contains("ARG TVPM_REGISTRY=\nRUN tvpm install\n"),
+        "{docker}"
+    );
+    assert!(
+        docker.contains("telvax build --bundle src/main.tvx -o /out/job"),
+        "{docker}"
+    );
 }
 
 const EMBED_APP: &str = r#"
@@ -1740,8 +1784,33 @@ fn a_serve_block_belongs_in_the_entry_file() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success());
-    assert!(err.contains("`serve:` goes in the entry file"), "{err}");
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("`serve:` of `settings` is not used: only the block of the entry file counts"),
+        "{err}"
+    );
+    // A test file imports the module of a service and calls its endpoint as a function.
+    std::fs::write(
+        dir.join("service.tvx"),
+        "serve:\n    metrics: True\n\n@endpoint(GET, \"/double/{n}\")\nfn double(n: Int) -> Result[Int, Text]:\n    Ok(n * 2)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("service_test.tvx"),
+        "from service import double\n\nfn test_double():\n    assert_eq(double(21), Ok(42))\n",
+    )
+    .unwrap();
+    let out = Command::new(TELVAX)
+        .arg("test")
+        .arg(dir.join("service_test.tvx"))
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
 }
 
 #[test]
@@ -1996,4 +2065,73 @@ fn spans_go_to_the_otlp_collector_named_by_the_environment() {
     assert_eq!(span["kind"], 2);
     assert_eq!(span["traceId"], "4bf92f3577b34da6a3ce929d0e0e4736");
     assert_eq!(span["parentSpanId"], "00f067aa0ba902b7");
+}
+
+const ORDERED_APP: &str = r#"
+type In:
+    name: Text
+
+type Out:
+    zeta: Int
+    alpha: Text
+    name: Text
+
+@endpoint(POST, "/order")
+fn order(p: In) -> Result[Out, Text]:
+    Ok(Out(alpha: "a", name: p.name, zeta: 1))
+"#;
+
+/// The answer of an endpoint has the fields in the order of the type, whatever order the program wrote them in.
+#[test]
+fn an_answer_keeps_the_fields_in_the_order_of_the_type() {
+    let src = scratch("order.tvx");
+    std::fs::write(&src, ORDERED_APP).unwrap();
+    let port = free_port();
+    let child = Command::new(TELVAX)
+        .arg("serve")
+        .arg(&src)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _server = Server(child);
+    wait_for(port);
+    let (status, body) = post(port, "/order", r#"{"name":"x"}"#).unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, r#"{"zeta":1,"alpha":"a","name":"x"}"#);
+}
+
+/// A service reads the cookie the browser sent and sets two, end to end through `telvax serve`.
+#[test]
+fn a_service_reads_and_sets_cookies() {
+    let src = scratch("cookies.tvx");
+    std::fs::write(
+        &src,
+        "from std.http import Request, Response\n\ntype Seen:\n    session: Text\n\n@endpoint(GET, \"/visit\")\nfn visit(req: Request) -> Result[Response, Text]:\n    let session = req.cookie(\"session\").unwrap_or(\"new\")\n    Ok(Response.new(Seen(session: session)).set_cookie(\"session\", \"abc123\").set_cookie_with(\"theme\", \"dark\", 3600, \"/app\", False, True, \"Strict\"))\n",
+    )
+    .unwrap();
+    let port = free_port();
+    let child = Command::new(TELVAX)
+        .arg("serve")
+        .arg(&src)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _server = Server(child);
+    wait_for(port);
+    let first = raw_get_with(port, "/visit", "");
+    assert!(first.contains("\"session\":\"new\""), "{first}");
+    assert!(
+        first.contains("set-cookie: session=abc123; path=/; httponly; samesite=lax"),
+        "{first}"
+    );
+    assert!(
+        first.contains("set-cookie: theme=dark; path=/app; max-age=3600; secure; samesite=strict"),
+        "{first}"
+    );
+    let again = raw_get_with(port, "/visit", "Cookie: theme=dark; session=\"abc123\"\r\n");
+    assert!(again.contains("\"session\":\"abc123\""), "{again}");
 }

@@ -50,6 +50,8 @@ live = ["telvax_runtime/live"]
 gpu = ["telvax_runtime/gpu"]
 # Arrow Flight client: `std.table.read_flight`, `write_flight`.
 flight = ["telvax_runtime/flight"]
+# Pretrained models with ONNX Runtime and tokenizers (`std.onnx`, `std.tokenize`): the telvax-onnx build.
+onnx = ["telvax_runtime/onnx"]
 # Native backend (MLIR + LLVM 22). Needs LLVM installed; see scripts/llvm-env.sh.
 llvm = ["telvax_accel/llvm", "dep:telvax_codegen", "dep:telvax_mlir", "telvax_codegen/llvm", "telvax_mlir/llvm"]
 

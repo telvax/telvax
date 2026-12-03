@@ -15,6 +15,7 @@ pub mod gpu;
 mod interp;
 mod ml;
 mod model;
+mod onnx;
 mod plot;
 pub mod profile;
 pub mod rich;

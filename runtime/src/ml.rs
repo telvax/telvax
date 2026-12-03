@@ -561,9 +561,485 @@ impl FeaturesVal {
     }
 }
 
+// ---- the inner loops of the models of `learn` (#366) -------------------------------------------------------------
+
+fn want_sparse(v: &Value) -> Result<Arc<crate::sparse::SparseVal>, RuntimeError> {
+    match v {
+        Value::Native(Native::Sparse(m)) => Ok(m.clone()),
+        other => err(format!(
+            "expected a Sparse matrix, found {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn want_count(v: &Value, what: &str) -> Result<usize, RuntimeError> {
+    let n = want_i64(v)?;
+    if n < 1 {
+        return err(format!("{what} is {n}; it must be at least 1"));
+    }
+    Ok(n as usize)
+}
+
+fn objective_value(loss: f64, grad: Vec<f64>) -> Value {
+    pair(Value::Float(loss), floats(grad))
+}
+
+/// The rows of a CSR matrix as (column, value) pairs, in f64.
+fn row_of(m: &crate::sparse::SparseVal, r: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+    (m.indptr[r]..m.indptr[r + 1]).map(move |p| (m.indices[p] as usize, f64::from(m.data[p])))
+}
+
+/// The mean multinomial log loss plus `|W|^2 / (2 c n)` and its gradient. `theta` is the weights feature by feature
+/// (`features * classes`), then the `classes` intercepts, which are not penalized.
+fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
+    let x = want_sparse(&args[0])?;
+    let y: Vec<i64> = want_vec(&args[1])?
+        .iter()
+        .map(want_i64)
+        .collect::<Result<_, _>>()?;
+    let theta = want_floats(&args[2])?;
+    let k = want_count(&args[3], "the number of classes")?;
+    let c = want_f64(&args[4])?;
+    let (n, f) = (x.rows, x.cols);
+    if y.len() != n || theta.len() != f * k + k {
+        return err(format!(
+            "logistic_objective: {} labels and {} parameters for {n} rows, {f} features and {k} classes; it needs {n} and {}",
+            y.len(),
+            theta.len(),
+            f * k + k
+        ));
+    }
+    let nf = n as f64;
+    let mut grad = vec![0f64; f * k + k];
+    let mut loss = 0.0;
+    let mut z = vec![0f64; k];
+    for (r, &t) in y.iter().enumerate() {
+        if t < 0 || t as usize >= k {
+            return err(format!(
+                "logistic_objective: the label of row {r} is {t}; it is from 0 to {}",
+                k - 1
+            ));
+        }
+        z.copy_from_slice(&theta[f * k..]);
+        for (j, v) in row_of(&x, r) {
+            for (cl, zc) in z.iter_mut().enumerate() {
+                *zc += v * theta[j * k + cl];
+            }
+        }
+        let top = z.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let total: f64 = z.iter().map(|v| (v - top).exp()).sum();
+        for (cl, zc) in z.iter().enumerate() {
+            let p = (zc - top).exp() / total;
+            if cl == t as usize {
+                loss -= p.max(1e-300).ln();
+            }
+            let d = (p - if cl == t as usize { 1.0 } else { 0.0 }) / nf;
+            grad[f * k + cl] += d;
+            for (j, v) in row_of(&x, r) {
+                grad[j * k + cl] += v * d;
+            }
+        }
+    }
+    let mut penalty = 0.0;
+    for i in 0..f * k {
+        grad[i] += theta[i] / (c * nf);
+        penalty += theta[i] * theta[i];
+    }
+    Ok(objective_value(loss / nf + penalty / (2.0 * c * nf), grad))
+}
+
+/// `|w|^2 / 2 + c * sum of max(0, 1 - y (w x + b))^2` and its gradient, for `y` in {-1, 1}. `w` ends with the intercept,
+/// penalized like the weights (LinearSVC's intercept_scaling=1).
+fn squared_hinge_objective(args: &[Value]) -> Result<Value, RuntimeError> {
+    let x = want_sparse(&args[0])?;
+    let y = want_floats(&args[1])?;
+    let w = want_floats(&args[2])?;
+    let c = want_f64(&args[3])?;
+    let (n, f) = (x.rows, x.cols);
+    if y.len() != n || w.len() != f + 1 {
+        return err(format!(
+            "squared_hinge_objective: {} labels and {} weights for {n} rows and {f} features; it needs {n} and {}",
+            y.len(),
+            w.len(),
+            f + 1
+        ));
+    }
+    let mut grad = w.clone();
+    let mut loss = 0.0;
+    for (r, &yr) in y.iter().enumerate() {
+        let margin: f64 = w[f] + row_of(&x, r).map(|(j, v)| v * w[j]).sum::<f64>();
+        let gap = 1.0 - yr * margin;
+        if gap > 0.0 {
+            loss += gap * gap;
+            let coef = -2.0 * c * yr * gap;
+            for (j, v) in row_of(&x, r) {
+                grad[j] += coef * v;
+            }
+            grad[f] += coef;
+        }
+    }
+    let norm: f64 = w.iter().map(|v| v * v).sum();
+    Ok(objective_value(norm / 2.0 + c * loss, grad))
+}
+
+/// exp(E[log theta]) of a Dirichlet: exp(digamma(a) - digamma(sum a)).
+fn expected(alpha: &[f64], out: &mut [f64]) {
+    let total = crate::std_impl::digamma(alpha.iter().sum());
+    for (o, a) in out.iter_mut().zip(alpha) {
+        *o = (crate::std_impl::digamma(*a) - total).exp();
+    }
+}
+
+/// The variational E-step of LDA (scikit-learn's `_update_doc_distribution`), every document from its `start` shares:
+/// at most 100 updates, until the shares change by less than 1e-3 on average. Gives the shares of each document and the
+/// statistics of each topic (to be multiplied by `exp_topic_word` in the M-step).
+fn lda_e_step(args: &[Value]) -> Result<Value, RuntimeError> {
+    let x = want_sparse(&args[0])?;
+    let ew = want_floats(&args[1])?;
+    let k = want_count(&args[2], "the number of topics")?;
+    let prior = want_f64(&args[3])?;
+    let start = want_floats(&args[4])?;
+    let (n, v) = (x.rows, x.cols);
+    if ew.len() != k * v || start.len() != n * k {
+        return err(format!(
+            "lda_e_step: {} topic weights and {} start values for {k} topics, {v} words and {n} documents; it needs {} and {}",
+            ew.len(),
+            start.len(),
+            k * v,
+            n * k
+        ));
+    }
+    let mut shares = vec![0f64; n * k];
+    let mut stats = vec![0f64; k * v];
+    let (mut et, mut next, mut ratio) = (vec![0f64; k], vec![0f64; k], Vec::new());
+    for d in 0..n {
+        let row: Vec<(usize, f64)> = row_of(&x, d).collect();
+        let mut theta = start[d * k..(d + 1) * k].to_vec();
+        expected(&theta, &mut et);
+        for _ in 0..100 {
+            ratio.clear();
+            for &(w, cnt) in &row {
+                let phi: f64 = f64::EPSILON + (0..k).map(|t| et[t] * ew[t * v + w]).sum::<f64>();
+                ratio.push(cnt / phi);
+            }
+            for t in 0..k {
+                let s: f64 = row
+                    .iter()
+                    .zip(&ratio)
+                    .map(|(&(w, _), r)| r * ew[t * v + w])
+                    .sum();
+                next[t] = et[t] * s + prior;
+            }
+            let change: f64 = (0..k).map(|t| (next[t] - theta[t]).abs()).sum::<f64>() / k as f64;
+            theta.copy_from_slice(&next);
+            expected(&theta, &mut et);
+            if change < 1e-3 {
+                break;
+            }
+        }
+        // The statistics with norm_phi of the final shares, as scikit-learn computes them after the loop.
+        ratio.clear();
+        for &(w, cnt) in &row {
+            let phi: f64 = f64::EPSILON + (0..k).map(|t| et[t] * ew[t * v + w]).sum::<f64>();
+            ratio.push(cnt / phi);
+        }
+        for t in 0..k {
+            for (&(w, _), r) in row.iter().zip(&ratio) {
+                stats[t * v + w] += et[t] * r;
+            }
+        }
+        shares[d * k..(d + 1) * k].copy_from_slice(&theta);
+    }
+    Ok(pair(floats(shares), floats(stats)))
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// The search direction of L-BFGS (the two-loop recursion of Nocedal) for the gradient `g` and the last corrections
+/// `s` (steps) and `y` (changes of the gradient), oldest first. With no correction it is minus the gradient scaled to at
+/// most 1 per coordinate, the first step of scipy's L-BFGS.
+fn lbfgs_direction(args: &[Value]) -> Result<Value, RuntimeError> {
+    let g = want_floats(&args[0])?;
+    let ss: Vec<Vec<f64>> = want_vec(&args[1])?
+        .iter()
+        .map(want_floats)
+        .collect::<Result<_, _>>()?;
+    let ys: Vec<Vec<f64>> = want_vec(&args[2])?
+        .iter()
+        .map(want_floats)
+        .collect::<Result<_, _>>()?;
+    if ss.len() != ys.len() || ss.iter().chain(&ys).any(|v| v.len() != g.len()) {
+        return err(
+            "lbfgs_direction: the steps and the gradient changes must be as many, each as long as the gradient",
+        );
+    }
+    let h = ss.len();
+    let mut q = g.clone();
+    let mut alphas = vec![0f64; h];
+    for i in (0..h).rev() {
+        let a = dot(&ss[i], &q) / dot(&ys[i], &ss[i]);
+        alphas[i] = a;
+        for (qj, yj) in q.iter_mut().zip(&ys[i]) {
+            *qj -= a * yj;
+        }
+    }
+    let gamma = if h > 0 {
+        dot(&ss[h - 1], &ys[h - 1]) / dot(&ys[h - 1], &ys[h - 1])
+    } else {
+        1.0 / g.iter().fold(1.0f64, |m, v| m.max(v.abs()))
+    };
+    for v in q.iter_mut() {
+        *v *= gamma;
+    }
+    for i in 0..h {
+        let b = dot(&ys[i], &q) / dot(&ys[i], &ss[i]);
+        for (qj, sj) in q.iter_mut().zip(&ss[i]) {
+            *qj += (alphas[i] - b) * sj;
+        }
+    }
+    Ok(floats(q.into_iter().map(|v| -v).collect()))
+}
+
+// ---- random forests (#409) ---------------------------------------------------------------------------------------
+
+/// A tree in the flat layout of `learn.tree`: node `i` splits on `feature[i]` at `threshold[i]` (`<=` goes to
+/// `left[i]`), or is a leaf when `feature[i]` is -1; `value[i]` is the share of each class, or the mean.
+struct FlatTree {
+    feature: Vec<i64>,
+    threshold: Vec<f64>,
+    left: Vec<i64>,
+    right: Vec<i64>,
+    value: Vec<Vec<f64>>,
+}
+
+/// The impurity of a node times its size: gini over `counts` when there are classes, else the squared error from the
+/// sum and the sum of squares. The same arithmetic, in the same order, as `weighted` in `learn.tree`.
+fn weighted_impurity(counts: &[f64], n: f64, sum: f64, sq: f64, k: usize) -> f64 {
+    if k == 0 {
+        return sq - sum * sum / n;
+    }
+    let mut g = 1.0;
+    for c in counts {
+        g -= (c / n) * (c / n);
+    }
+    g * n
+}
+
+fn leaf_of(rows: &[usize], y: &[f64], k: usize) -> Vec<f64> {
+    let n = rows.len() as f64;
+    if k == 0 {
+        let mut s = 0.0;
+        for &i in rows {
+            s += y[i];
+        }
+        return vec![s / n];
+    }
+    let mut counts = vec![0.0; k];
+    for &i in rows {
+        counts[y[i] as usize] += 1.0;
+    }
+    counts.into_iter().map(|c| c / n).collect()
+}
+
+/// Grows one tree on the rows `idx` (with repeats: a bootstrap sample), as `grow` in `learn.tree` does: at each node,
+/// `max_features` features drawn with `g` (`Generator.sample`), each tried by sorting the rows by it (stable) and
+/// scanning the cuts between two different values; the best decrease of impurity wins, the threshold half way.
+fn grow_tree(
+    cols: &[Vec<f64>],
+    y: &[f64],
+    idx: Vec<usize>,
+    k: usize,
+    max_features: usize,
+    max_depth: usize,
+    g: &GeneratorVal,
+) -> FlatTree {
+    let d = cols.len();
+    let mut t = FlatTree {
+        feature: vec![-1],
+        threshold: vec![0.0],
+        left: vec![-1],
+        right: vec![-1],
+        value: vec![leaf_of(&idx, y, k)],
+    };
+    let mut todo: Vec<(usize, Vec<usize>, usize)> = vec![(0, idx, 0)];
+    let mut order: Vec<usize> = Vec::new();
+    let (mut counts, mut lc, mut rc) = (vec![0.0; k], vec![0.0; k], vec![0.0; k]);
+    while let Some((node, rows, depth)) = todo.pop() {
+        let n = rows.len();
+        if n < 2 || (max_depth > 0 && depth >= max_depth) {
+            continue;
+        }
+        counts.iter_mut().for_each(|c| *c = 0.0);
+        let (mut sum, mut sq) = (0.0, 0.0);
+        for &i in &rows {
+            let v = y[i];
+            if k > 0 {
+                counts[v as usize] += 1.0;
+            }
+            sum += v;
+            sq += v * v;
+        }
+        let parent = weighted_impurity(&counts, n as f64, sum, sq, k);
+        if parent <= 1.0e-12 {
+            continue;
+        }
+        let (mut best, mut best_feature, mut best_threshold) = (parent, -1i64, 0.0);
+        // `g.sample(range(0, d), m)`: Fisher-Yates from the front over 0..d.
+        let take = max_features.min(d);
+        let mut features: Vec<usize> = (0..d).collect();
+        for i in 0..take {
+            let j = i + g.below((d - i) as u64) as usize;
+            features.swap(i, j);
+        }
+        for &j in &features[..take] {
+            let col = &cols[j];
+            order.clear();
+            order.extend_from_slice(&rows);
+            order.sort_by(|a, b| col[*a].total_cmp(&col[*b]));
+            lc.iter_mut().for_each(|c| *c = 0.0);
+            let (mut ls, mut lq) = (0.0, 0.0);
+            for p in 0..n - 1 {
+                let i = order[p];
+                let v = y[i];
+                if k > 0 {
+                    lc[v as usize] += 1.0;
+                }
+                ls += v;
+                lq += v * v;
+                let here = col[i];
+                let after = col[order[p + 1]];
+                if after <= here {
+                    continue;
+                }
+                let (nl, nr) = ((p + 1) as f64, (n - p - 1) as f64);
+                for c in 0..k {
+                    rc[c] = counts[c] - lc[c];
+                }
+                let cost = weighted_impurity(&lc, nl, ls, lq, k)
+                    + weighted_impurity(&rc, nr, sum - ls, sq - lq, k);
+                if cost < best - 1.0e-12 {
+                    best = cost;
+                    best_feature = j as i64;
+                    best_threshold = here + (after - here) / 2.0;
+                }
+            }
+        }
+        if best_feature < 0 {
+            continue;
+        }
+        let col = &cols[best_feature as usize];
+        let (lrows, rrows): (Vec<usize>, Vec<usize>) =
+            rows.iter().partition(|&&i| col[i] <= best_threshold);
+        let l = t.feature.len();
+        let r = l + 1;
+        t.feature[node] = best_feature;
+        t.threshold[node] = best_threshold;
+        t.left[node] = l as i64;
+        t.right[node] = r as i64;
+        for part in [&lrows, &rrows] {
+            t.feature.push(-1);
+            t.threshold.push(0.0);
+            t.left.push(-1);
+            t.right.push(-1);
+            t.value.push(leaf_of(part, y, k));
+        }
+        todo.push((l, lrows, depth + 1));
+        todo.push((r, rrows, depth + 1));
+    }
+    t
+}
+
+/// `grow_forest(columns, y, classes, trees, max_features, max_depth, seed)`: the trees of a random forest, grown at
+/// the same time on every core. The seed of each tree is drawn from `seed` before any tree is grown, and each tree
+/// draws its bootstrap sample and its features from its own generator, so the forest is the same on any number of
+/// cores. `learn.tree` has the same steps in Telvax, which its tests compare with.
+fn grow_forest(args: &[Value]) -> Result<Value, RuntimeError> {
+    let cols: Vec<Vec<f64>> = want_vec(&args[0])?
+        .iter()
+        .map(want_floats)
+        .collect::<Result<_, _>>()?;
+    let y = want_floats(&args[1])?;
+    let k = want_i64(&args[2])?;
+    let trees = want_count(&args[3], "the number of trees")?;
+    let max_features = want_count(&args[4], "max_features")?;
+    let max_depth = want_i64(&args[5])?;
+    let seed = want_i64(&args[6])?;
+    let n = y.len();
+    if cols.is_empty() || n == 0 || cols.iter().any(|c| c.len() != n) {
+        return err(format!(
+            "grow_forest: every column needs one value per target ({n}), and there has to be a column and a row"
+        ));
+    }
+    if k < 0
+        || max_depth < 0
+        || (k > 0
+            && y.iter()
+                .any(|v| *v < 0.0 || *v >= k as f64 || v.fract() != 0.0))
+    {
+        return err(format!(
+            "grow_forest: with {k} classes the targets are the numbers 0 to {}; max_depth is 0 or more",
+            k - 1
+        ));
+    }
+    let k = k as usize;
+    let master = GeneratorVal::new(seed);
+    let seeds: Vec<i64> = (0..trees)
+        .map(|_| master.below(2_147_483_648) as i64)
+        .collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |p| p.get())
+        .min(trees);
+    let mut grown: Vec<Option<FlatTree>> = (0..trees).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        for (part, chunk) in grown.chunks_mut(trees.div_ceil(threads)).enumerate() {
+            let (cols, y, seeds) = (&cols, &y, &seeds);
+            let first = part * trees.div_ceil(threads);
+            scope.spawn(move || {
+                for (o, slot) in chunk.iter_mut().enumerate() {
+                    let g = GeneratorVal::new(seeds[first + o]);
+                    let idx: Vec<usize> = (0..n).map(|_| g.below(n as u64) as usize).collect();
+                    *slot = Some(grow_tree(
+                        cols,
+                        y,
+                        idx,
+                        k,
+                        max_features,
+                        max_depth as usize,
+                        &g,
+                    ));
+                }
+            });
+        }
+    });
+    let ints = |xs: Vec<i64>| Value::vec(xs.into_iter().map(Value::Int).collect());
+    Ok(Value::vec(
+        grown
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                Value::Tuple(Arc::new(vec![
+                    ints(t.feature),
+                    floats(t.threshold),
+                    ints(t.left),
+                    ints(t.right),
+                    Value::vec(t.value.into_iter().map(floats).collect()),
+                ]))
+            })
+            .collect(),
+    ))
+}
+
 pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     let f = name.strip_prefix("std::ml::").unwrap_or(name);
     match f {
+        "lbfgs_direction" => lbfgs_direction(args),
+        "logistic_objective" => logistic_objective(args),
+        "squared_hinge_objective" => squared_hinge_objective(args),
+        "lda_e_step" => lda_e_step(args),
+        "grow_forest" => grow_forest(args),
         "split" => {
             let t = want_table(&args[0])?;
             let share = test_size(&args[1], "split")?;

@@ -283,7 +283,7 @@ fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
     Err(RuntimeError::new(msg))
 }
 
-fn want_str(v: &Value) -> Result<Arc<str>, RuntimeError> {
+pub(crate) fn want_str(v: &Value) -> Result<Arc<str>, RuntimeError> {
     match v {
         Value::Str(s) => Ok(s.clone()),
         other => err(format!("expected a Text, found {}", other.type_name())),
@@ -300,7 +300,7 @@ fn portable(path: String) -> String {
     }
 }
 
-fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
+pub(crate) fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
     match v {
         Value::Vec(items) => Ok(items.snapshot()),
         other => err(format!("expected a List, found {}", other.type_name())),
@@ -601,6 +601,96 @@ pub(crate) fn llm_method(
 }
 
 /// A `Bytes` value.
+/// The value of the cookie `name` in the `cookie` headers of a request (`a=1; b=2`), the first one sent, without the
+/// double quotes it may be wrapped in (RFC 6265, 4.2).
+fn request_cookie(headers: &[(String, String)], name: &str) -> Option<String> {
+    headers
+        .iter()
+        .filter(|(k, _)| k == "cookie")
+        .flat_map(|(_, v)| v.split(';'))
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| k.trim() == name)
+        .map(|(_, v)| {
+            let v = v.trim();
+            v.strip_prefix('"')
+                .and_then(|x| x.strip_suffix('"'))
+                .unwrap_or(v)
+                .to_string()
+        })
+}
+
+/// A `set-cookie` line (RFC 6265, 4.1). The name is a token and the value cookie octets, so a value with spaces, commas,
+/// semicolons, quotes or backslashes is an error that says to encode it. A `max_age` below 0 leaves it out (the cookie
+/// lasts the session); 0 deletes the cookie. `same_site` is `Strict`, `Lax` or `None`, and `None` needs `secure`.
+fn cookie_line(
+    name: &str,
+    value: &str,
+    max_age: i64,
+    path: &str,
+    http_only: bool,
+    secure: bool,
+    same_site: &str,
+) -> Result<String, RuntimeError> {
+    let token = |c: char| c.is_ascii_graphic() && !"()<>@,;:\\\"/[]?={}".contains(c);
+    if name.is_empty() || !name.chars().all(token) {
+        return err(format!(
+            "the cookie name `{name}` is not a token: letters, digits and `!#$%&'*+-.^_`|~` only"
+        ));
+    }
+    let octet = |c: char| c.is_ascii_graphic() && !"\",;\\".contains(c);
+    if !value.chars().all(octet) {
+        return err(format!(
+            "the value of the cookie `{name}` has a space, a comma, a semicolon, a quote or a backslash, or is not ASCII; encode it (`std.encoding.base64`) first"
+        ));
+    }
+    if path.contains(';') || path.chars().any(|c| c.is_control()) {
+        return err(format!(
+            "the path `{path}` of the cookie `{name}` has a `;` or a control character"
+        ));
+    }
+    let same_site = match same_site {
+        "Strict" | "Lax" => same_site,
+        "None" if secure => same_site,
+        "None" => {
+            return err(format!(
+                "the cookie `{name}` has SameSite=None, which browsers accept only with `secure`"
+            ));
+        }
+        other => {
+            return err(format!(
+                "SameSite is `Strict`, `Lax` or `None`, not `{other}`"
+            ));
+        }
+    };
+    let mut line = format!("{name}={value}; Path={path}");
+    if max_age >= 0 {
+        line.push_str(&format!("; Max-Age={max_age}"));
+    }
+    if http_only {
+        line.push_str("; HttpOnly");
+    }
+    if secure {
+        line.push_str("; Secure");
+    }
+    line.push_str(&format!("; SameSite={same_site}"));
+    Ok(line)
+}
+
+pub(crate) fn want_bool(v: &Value) -> Result<bool, RuntimeError> {
+    match v {
+        Value::Bool(b) => Ok(*b),
+        other => err(format!("expected a Bool, found {}", other.type_name())),
+    }
+}
+
+/// A key of a map as text: a `Text` as it is.
+fn label_of_key(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn bytes_value(data: Vec<u8>) -> Value {
     Value::Native(Native::Bytes(Arc::new(data)))
 }
@@ -677,6 +767,14 @@ pub(crate) fn call_function(
     if path.starts_with("std::ml::") {
         return crate::ml::call(path, &args);
     }
+    if let Some(f) = path.strip_prefix("std::onnx::")
+        && matches!(f, "ints" | "floats")
+    {
+        return crate::onnx::make(f, &args);
+    }
+    if path.starts_with("std::onnx::") || path.starts_with("std::tokenize::") {
+        return crate::onnx::call(path, &args);
+    }
     if path.starts_with("std::sparse::") {
         return crate::sparse::call(path, &args);
     }
@@ -749,6 +847,7 @@ pub(crate) fn call_function(
             let _ = std::io::stderr().flush();
             std::process::exit(code as i32)
         }
+        "std::env::live" => Ok(Value::Bool(interp.is_live())),
         "std::env::get" => Ok(match std::env::var(&*want_str(&args[0])?) {
             Ok(v) => Value::some(Value::str(v)),
             Err(_) => Value::none(),
@@ -803,6 +902,16 @@ pub(crate) fn call_function(
         "std::plot::lines" => {
             let xs = want_f64_list(&args[0])?;
             crate::plot::lines(&xs, &want_series(&args[1])?, &want_str(&args[2])?)
+                .map(Value::str)
+                .or_else(err)
+        }
+        "std::plot::scatter" => {
+            let (xs, ys) = (want_f64_list(&args[0])?, want_f64_list(&args[1])?);
+            let groups = want_vec(&args[2])?
+                .iter()
+                .map(|g| want_str(g).map(|g| g.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            crate::plot::scatter(&xs, &ys, &groups, &want_str(&args[3])?)
                 .map(Value::str)
                 .or_else(err)
         }
@@ -1265,6 +1374,50 @@ pub(crate) fn call_function(
             ));
             Ok(Value::Unit)
         }
+        "std::http::client::HttpResponse::new" => {
+            let status = want_i64(&args[0])?;
+            let status = u16::try_from(status)
+                .ok()
+                .filter(|s| (100..=599).contains(s))
+                .ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "HttpResponse.new: the status is {status}; it is from 100 to 599"
+                    ))
+                })?;
+            let body = match &args[1] {
+                Value::Str(s) => Arc::new(s.as_bytes().to_vec()),
+                other => want_bytes(other)?,
+            };
+            let mut headers: Vec<(String, String)> = match &args[2] {
+                Value::Map(m) => m
+                    .entries()
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            label_of_key(&k.to_value()).to_lowercase(),
+                            match v {
+                                Value::Str(s) => s.to_string(),
+                                other => other.to_string(),
+                            },
+                        )
+                    })
+                    .collect(),
+                other => {
+                    return err(format!(
+                        "HttpResponse.new: the headers are a Map, found {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            headers.sort();
+            Ok(Value::Native(Native::HttpResponse(Arc::new(
+                crate::value::HttpResponseVal {
+                    status,
+                    headers,
+                    body,
+                },
+            ))))
+        }
         "std::random::Generator::new" => Ok(Value::Native(Native::Generator(Arc::new(
             crate::value::GeneratorVal::new(want_i64(&args[0])?),
         )))),
@@ -1636,12 +1789,37 @@ pub(crate) fn call_function(
                 want_vec(&args[0])?.into_iter().skip(n).collect(),
             ))
         }
-        "std::iter::count" => Ok(Value::Int(want_vec(&args[0])?.len() as i64)),
+        "std::iter::count" => {
+            let items = want_vec(&args[0])?;
+            let Some(f) = args.get(1) else {
+                return Ok(Value::Int(items.len() as i64));
+            };
+            let mut n = 0;
+            for v in items.iter() {
+                match interp.apply(f, vec![v.clone()])? {
+                    Value::Bool(true) => n += 1,
+                    Value::Bool(false) => {}
+                    other => return err(format!("count predicate returned {}", other.type_name())),
+                }
+            }
+            Ok(Value::Int(n))
+        }
         "std::collect" => Ok(args[0].clone()),
         "std::io::print" => interp.write_out(&want_str(&args[0])?).map(|()| Value::Unit),
         "std::io::println" => interp
             .write_out(&format!("{}\n", want_str(&args[0])?))
             .map(|()| Value::Unit),
+        "std::io::read_stdin" => {
+            let mut text = String::new();
+            Ok(
+                match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                    Ok(_) => Value::Ok(Box::new(Value::str(text))),
+                    Err(e) => Value::Err(Box::new(Value::str(format!(
+                        "cannot read the standard input: {e}"
+                    )))),
+                },
+            )
+        }
         "std::http::Response::new" => Ok(Value::Native(Native::Response(Arc::new(
             crate::value::ResponseVal {
                 status: 200,
@@ -1823,7 +2001,7 @@ fn postgres_params(v: Option<&Value>) -> Result<Vec<crate::value::PgParam>, Runt
     }
 }
 
-fn want_i64(v: &Value) -> Result<i64, RuntimeError> {
+pub(crate) fn want_i64(v: &Value) -> Result<i64, RuntimeError> {
     match v {
         Value::Int(i) => Ok(*i),
         other => err(format!("expected an Int, found {}", other.type_name())),
@@ -1840,7 +2018,17 @@ fn random_fill(_: &mut [u8]) -> Result<(), RuntimeError> {
     err("std.random is not available in the browser")
 }
 
-fn want_f64(v: &Value) -> Result<f64, RuntimeError> {
+/// A `List[Int]`.
+pub(crate) fn want_ints(v: &Value) -> Result<Vec<i64>, RuntimeError> {
+    want_vec(v)?.iter().map(want_i64).collect()
+}
+
+/// A `List[Float]` (whole numbers too).
+pub(crate) fn want_floats(v: &Value) -> Result<Vec<f64>, RuntimeError> {
+    want_vec(v)?.iter().map(want_f64).collect()
+}
+
+pub(crate) fn want_f64(v: &Value) -> Result<f64, RuntimeError> {
     match v {
         Value::Int(i) => Ok(*i as f64),
         Value::Float(x) => Ok(*x),
@@ -2259,6 +2447,30 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             let mut next = (**r).clone();
             match name {
                 "status" => next.status = want_i64(&args[0])?,
+                "set_cookie" => {
+                    let line = cookie_line(
+                        &want_str(&args[0])?,
+                        &want_str(&args[1])?,
+                        -1,
+                        "/",
+                        true,
+                        false,
+                        "Lax",
+                    )?;
+                    next.headers.push(("set-cookie".into(), line));
+                }
+                "set_cookie_with" => {
+                    let line = cookie_line(
+                        &want_str(&args[0])?,
+                        &want_str(&args[1])?,
+                        want_i64(&args[2])?,
+                        &want_str(&args[3])?,
+                        want_bool(&args[4])?,
+                        want_bool(&args[5])?,
+                        &want_str(&args[6])?,
+                    )?;
+                    next.headers.push(("set-cookie".into(), line));
+                }
                 "header" => {
                     let key = want_str(&args[0])?.to_ascii_lowercase();
                     next.headers.retain(|(k, _)| *k != key);
@@ -2367,6 +2579,11 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             _ => err(format!("Bytes has no method `{name}`")),
         },
         Value::Native(Native::Sparse(m)) => crate::sparse::method(m, name, &args),
+        Value::Native(Native::OnnxValue(t)) => crate::onnx::value_method(t, name, &args),
+        Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
+        Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
+        Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
+        Value::Native(Native::Json(j)) => json_method(j, name, &args),
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),
         Value::Native(Native::Features(f)) => crate::ml::features_method(f, name, &args),
@@ -2438,6 +2655,11 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             }
         }
         Value::Native(Native::Request(r)) => match name {
+            "cookie" => {
+                let wanted = want_str(&args[0])?;
+                Ok(request_cookie(&r.headers, &wanted)
+                    .map_or_else(Value::none, |v| Value::some(Value::str(v))))
+            }
             "header" => {
                 let wanted = want_str(&args[0])?.to_ascii_lowercase();
                 Ok(r.headers
@@ -2803,7 +3025,7 @@ fn ln_gamma(x: f64) -> f64 {
 
 /// The digamma function: the reflection formula for a negative `x`, the recurrence
 /// `digamma(x) = digamma(x + 1) - 1 / x` up to 10, and the asymptotic series above. The poles are `NaN`.
-fn digamma(x: f64) -> f64 {
+pub(crate) fn digamma(x: f64) -> f64 {
     if x.is_nan() || (x <= 0.0 && x == x.floor()) {
         return f64::NAN;
     }
@@ -2850,6 +3072,71 @@ fn walk_dir(dir: &std::path::Path, prefix: &str, out: &mut Vec<String>) -> std::
         }
     }
     Ok(())
+}
+
+/// A JSON value as an `std.json.Value`.
+fn json_value(j: &serde_json::Value) -> Value {
+    Value::Native(Native::Json(Arc::new(j.clone())))
+}
+
+/// The methods of `std.json.Value`.
+fn json_method(j: &serde_json::Value, name: &str, args: &[Value]) -> Res {
+    use serde_json::Value as J;
+    let opt = |v: Option<Value>| match v {
+        Some(v) => Value::some(v),
+        None => Value::none(),
+    };
+    Ok(match name {
+        "get" => {
+            let key = want_str(&args[0])?;
+            opt(j.as_object().and_then(|o| o.get(&*key)).map(json_value))
+        }
+        "at" => {
+            let i = want_i64(&args[0])?;
+            opt(j
+                .as_array()
+                .and_then(|a| usize::try_from(i).ok().and_then(|i| a.get(i)))
+                .map(json_value))
+        }
+        "as_text" => opt(j.as_str().map(Value::str)),
+        "as_float" => opt(j.as_f64().map(Value::Float)),
+        "as_int" => opt(match j {
+            J::Number(n) => n.as_i64().or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15)
+                    .map(|f| f as i64)
+            }),
+            _ => None,
+        }
+        .map(Value::Int)),
+        "as_bool" => opt(j.as_bool().map(Value::Bool)),
+        "is_null" => Value::Bool(j.is_null()),
+        "kind" => Value::str(match j {
+            J::Null => "null",
+            J::Bool(_) => "bool",
+            J::Number(_) => "number",
+            J::String(_) => "text",
+            J::Array(_) => "list",
+            J::Object(_) => "object",
+        }),
+        "keys" => Value::vec(
+            j.as_object()
+                .map(|o| o.keys().map(|k| Value::str(k.as_str())).collect())
+                .unwrap_or_default(),
+        ),
+        "values" => Value::vec(match j {
+            J::Array(a) => a.iter().map(json_value).collect(),
+            J::Object(o) => o.values().map(json_value).collect(),
+            _ => Vec::new(),
+        }),
+        "len" => Value::Int(match j {
+            J::Array(a) => a.len() as i64,
+            J::Object(o) => o.len() as i64,
+            J::String(s) => s.chars().count() as i64,
+            _ => 0,
+        }),
+        _ => return err(format!("Value has no method `{name}`")),
+    })
 }
 
 #[cfg(test)]

@@ -851,6 +851,22 @@ fn schema_reads_parquet_and_arrow_files() {
 }
 
 #[test]
+fn a_default_can_be_a_constant() {
+    let src = "let TREES = 100\nlet NAME = \"model\"\nlet OTHER = TREES\n\nfn main(trees: Int = TREES, name: Text = NAME, more: Int = OTHER) -> Text:\n    f\"{trees} {name} {more}\"\n";
+    let file = scratch("constant-defaults", src);
+    let path = file.to_str().unwrap();
+    let (ok, out, err) = run(&["run", path]);
+    assert!(ok && out.trim() == "100 model 100", "{out}{err}");
+    let (ok, out, err) = run(&["run", path, "main", "--trees", "7"]);
+    assert!(ok && out.trim() == "7 model 100", "{out}{err}");
+    let (_, out, _) = run(&["run", path, "main", "--help"]);
+    assert!(
+        out.contains("default 100") && out.contains("default \"model\""),
+        "{out}"
+    );
+}
+
+#[test]
 fn run_reads_flags_defaults_and_help() {
     let src = r#"# Writes the topics of a sample.
 #
@@ -975,6 +991,13 @@ fn a_program_can_end_with_a_status_and_read_its_words() {
 fn fails() -> Result[Int, Text]:
     Err("it did not work")
 
+fn done() -> Result[(), Text]:
+    print("worked")
+    Ok(())
+
+fn seven() -> Result[Int, Text]:
+    Ok(7)
+
 fn words(first: Text, second: Text = "-") -> Text:
     std.text.join(std.env.args(), "|")
 
@@ -1002,6 +1025,11 @@ fn too_big() -> Int:
         out.is_empty() && err.contains("it did not work"),
         "{out}{err}"
     );
+    // `Result[(), Text]` succeeds with nothing more to show; another `Ok` is printed.
+    let (code, out, _) = status(&["run", path, "done"]);
+    assert_eq!((code, out.trim()), (Some(0), "worked"));
+    let (code, out, _) = status(&["run", path, "seven"]);
+    assert_eq!((code, out.trim()), (Some(0), "Ok(7)"));
     // The words of the command line, as written, without the flags that `run` reads itself.
     let (code, out, _) = status(&[
         "run", path, "words", "one", "--second", "two", "--allow", "none",
@@ -1117,4 +1145,55 @@ fn every_template_passes_its_own_checks() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A model saved by a program whose type is in a module loads in a program that has the type in its entry file, and
+/// `describe` and the messages show the type as it is written, not its internal name.
+#[test]
+fn a_model_travels_between_programs_and_shows_its_type_as_written() {
+    let dir = std::env::temp_dir().join(format!("telvax-tools-{}-model-names", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("m.model");
+    std::fs::write(
+        dir.join("model.tvx"),
+        "type Predictor:\n    scale: Float\n    names: List[Text]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("train.tvx"),
+        "from model import Predictor\n\nfn main(path: Text) -> Text:\n    std.model.save(Predictor(scale: 2.5, names: [\"a\"]), path).unwrap()\n    std.model.describe(path).unwrap()\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("serve.tvx"),
+        "type Predictor:\n    scale: Float\n    names: List[Text]\n\ntype Other:\n    x: Int\n\nfn main(path: Text) -> Text:\n    let m: Result[Predictor, Text] = std.model.load(path)\n    let o: Result[Other, Text] = std.model.load(path)\n    f\"{m.unwrap().scale} {o}\"\n",
+    )
+    .unwrap();
+    let p = model.to_str().unwrap();
+    let (ok, out, err) = run(&[
+        "run",
+        dir.join("train.tvx").to_str().unwrap(),
+        "main",
+        "--path",
+        p,
+    ]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("model.Predictor { scale: Float, names: List[Text] }") && !out.contains("__"),
+        "{out}"
+    );
+    let (ok, out, err) = run(&[
+        "run",
+        dir.join("serve.tvx").to_str().unwrap(),
+        "main",
+        "--path",
+        p,
+    ]);
+    assert!(ok, "{out}{err}");
+    assert!(out.starts_with("2.5 Err("), "{out}");
+    assert!(
+        out.contains("and the program expects `Other`") && !out.contains("crate__"),
+        "{out}"
+    );
 }

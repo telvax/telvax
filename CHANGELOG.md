@@ -2,6 +2,91 @@
 
 ## Unreleased
 
+* **The Dockerfiles of `--dockerfile` run on `distroless/base-nossl-debian12`:** the binary links only libc, libm and
+  libgcc_s, and the libssl3 of `cc-debian12` carries a HIGH CVE that image scanners stop on (the first deploy of a
+  Telvax service through the thentsation platform failed at Trivy). libgcc_s is copied from the build stage.
+
+* **`telvax run` of a `main` that returns `Result[(), Text]` prints nothing when it succeeds**, as for a function that
+  returns nothing; it used to print `Ok(None)`. Another `Ok` value is still printed.
+
+* **`std.ml.grow_forest`, random forests in native code on every core:** the trees of a forest grow at the same time,
+  each from a seed drawn first from the forest's seed, so the result is the same on any number of cores. The `learn`
+  package uses it for `fit_forest_classifier` and `fit_forest_regressor`, and checks it against the same steps in
+  Telvax. Part of #409.
+
+* **The Dockerfiles of `--dockerfile` have a `test` stage and `APP_VERSION`:** `docker build --target test .` runs
+  `telvax test .` in the build image, for CI, and a plain `docker build` skips it. `--build-arg APP_VERSION=<version>`
+  puts the version of the build in the environment, for the program's own health endpoint; `/healthz` does not change.
+  This is the contract of the thentsation CI/CD platform. This closes #396.
+
+* **`std.plot.scatter(xs, ys, groups, title)`:** a point per pair, colored by group with a legend in the order of the
+  names, as seaborn's `scatterplot(hue=...)`; an empty `groups` draws one color and no legend. Lists of different
+  lengths are an error that says the three lengths. This closes #395.
+
+* **Pre-releases can be released:** raising `version` in `Cargo.toml` to `1.0.0-rc.1` releases it, and the releases after
+  it are `rc.2`, `rc.3`... until `Cargo.toml` declares `1.0.0`. The latest tag is chosen by SemVer precedence
+  (`scripts/semver-max.sh`), which puts `1.0.0-rc.2` below `1.0.0`; before, the scripts could not count up from an rc tag
+  and took it as newer than its release. A pre-release has no VS Code extension. This closes #391.
+
+* **A typed `std.cache`:** `let sessions: Cache[Text, Session] = std.cache.new(1000, 3600.0)` gives a cache whose values are
+  checked. `set` takes a `Session`, and `get` and `remove` give a `Session?`, so a struct kept in a cache is used like any
+  other. `Cache` with no annotation works as before. This closes #374.
+
+* **Gaps found by the acceptance ports of #251 (standard library):**
+  * `std.model` shows a type as it is written (`model.SalesPredictor`, not `crate__model__SalesPredictor`), and a model
+    loads in a program that has its type in another module; the fields are still checked one by one. This closes #378.
+  * `std.http.client.HttpResponse.new(status, body, headers)` builds an answer, so a test can mock `std.http.client`
+    directly. This closes #380.
+  * Cookies: `req.cookie(name)`, and `resp.set_cookie(name, value)` (`Path=/`, `HttpOnly`, `SameSite=Lax`) or
+    `set_cookie_with` with `max_age`, `path`, `http_only`, `secure` and `same_site` (RFC 6265). An answer can set several.
+    This closes #382.
+  * `std.env.live()` says whether the program runs against the real services. This closes #383.
+
+* **JSON whose shape is known only at run time:**
+  * `std.json.Value` holds any JSON, from `std.json.parse` annotated `Result[Value, Text]`. It has `get`, `at`, `as_text`,
+    `as_float`, `as_int`, `as_bool`, `is_null`, `kind`, `keys`, `values` and `len`, and `std.json.stringify` writes it.
+    This closes #372.
+  * `std.table.from_json(values)` turns a list of JSON objects into a table of the annotated row type. It converts numbers
+    and texts to the type of each field, and a missing or `null` field becomes `None` for a `T?` field. This closes #373.
+
+* **Gaps found by the acceptance ports of #251 (command line and `tvpm`):**
+  * A top-level constant with a literal value can be the default of a parameter (`fn main(trees: Int = TREES)`), for the
+    flags of `telvax run` too. This closes #375.
+  * The `serve:` block of an imported module is left out with a warning instead of an error, so a test file can import the
+    module of a service and call its endpoints. This closes #376.
+  * `--dockerfile` for a program in a package with dependencies writes the Dockerfile at the root of the package, copies it
+    whole and runs `tvpm install` before the build (`--build-arg TVPM_REGISTRY=...` for another registry). This closes #377.
+  * `tvpm check`, `run`, `serve` and `build` take a file of the package first (`tvpm serve src/api.tvx`). This closes #379.
+  * `tvpm build --bundle` makes the binary of `telvax build --bundle`; it used to run the native backend. This closes #381.
+
+* **Release:** the macOS and Windows binaries are built with thin LTO (and rust-lld on arm64 macOS), and Linux keeps fat LTO.
+  The choice comes from the measured run of every variant on the five systems (#227, #235):
+  * macOS arm64: from 40.4 to 16.2 minutes, the critical path of a release;
+  * macOS x86_64: from 40.4 to 13.9 minutes;
+  * those binaries are about 10% larger, 59 to 66 MB on arm64.
+
+  Fat LTO with 16 codegen units was slower and larger everywhere. This closes #227 and #235.
+
+* **Native inner loops for models:** four functions of `std.ml` run in native code the loops that solvers written in Telvax
+  repeat at each step:
+  * `logistic_objective`: the loss and gradient of multinomial logistic regression;
+  * `squared_hinge_objective`: the same for a linear SVM;
+  * `lda_e_step`: the variational E-step of LDA, which gives what scikit-learn's gives;
+  * `lbfgs_direction`: the two-loop recursion of L-BFGS.
+
+  The `learn` package uses them. On 4,000 tweets these models took 30 to 57 s each in the interpreter. This closes #366.
+
+* **Gaps found by the port of tweet-sentiment-analysis:**
+  * **Change:** an unknown escape in a string (`"\d+"`, `"\q"`) is an error that names it. The backslash used to be
+    dropped without a word, so `"\d+"` was `"d+"`; write `r"\d+"` or `"\\d+"`. `\u{e9}` writes a Unicode character by
+    its hex code. The tour lists the escapes. This closes #363.
+  * `xs.count(f)` and `std.iter.count(xs, f)` count the items that make `f` true, as the reference says; the checker
+    used to refuse the predicate. This closes #364.
+  * `std.json.stringify` and the answers of `serve` write the fields of a struct in the order of the type, not in
+    alphabetical order. This closes #365.
+  * Texts that end in an escaped backslash on one line (`[":\\", ">:\\"]`) lex as they should; a test now keeps them so.
+    This closes #362.
+
 * **`std.path` on Windows:** `join`, `parent` and `relative` give paths with `/` on every system. Windows reads `/`, and a
   program now prints and compares the same paths on Windows as elsewhere; it gave `reports\a.json` there before.
 

@@ -42,5 +42,31 @@ check 0.48.0 0.47.7 0.47.7 "feat(scope): a"
 check 0.50.0 0.47.7 0.50.0 "fix: a"
 check 0.1.0 "" 0.1.0 "fix: a"
 
+# pre-releases: chosen by hand, then counted up until the release is declared
+check 1.0.0-rc.1 0.48.2 1.0.0-rc.1 "fix: a"
+check 1.0.0-rc.2 1.0.0-rc.1 1.0.0-rc.1 "fix: a"
+check 1.0.0-rc.2 1.0.0-rc.1 1.0.0-rc.1 "feat!: a"
+check none 1.0.0-rc.1 1.0.0-rc.1 "docs: a"
+check 1.0.0-rc.10 1.0.0-rc.9 1.0.0-rc.9 "feat: a"
+check 1.0.0-beta.1 1.0.0-beta 1.0.0-beta "fix: a"
+check 1.0.0-2 1.0.0-1 1.0.0-1 "fix: a"
+check 1.0.0 1.0.0-rc.3 1.0.0 "docs: a"
+check 1.0.0-rc.2 1.0.0-rc.1 1.0.0-rc.2 "docs: a"
+check 1.0.1 1.0.0 1.0.0-rc.3 "fix: a"
+check 1.0.0-rc.10 1.0.0-rc.9 1.0.0-rc.10 "docs: a"
+
+# the latest tag by SemVer precedence
+latest_of() { printf '%s\n' "$@" | sh scripts/semver-max.sh; }
+expect() {
+  if [ "$1" != "$2" ]; then echo "FAIL: semver-max expected $1, got $2"; failed=1; fi
+}
+expect v1.0.0 "$(latest_of v0.48.2 v1.0.0-rc.2 v1.0.0 v1.0.0-rc.10)"
+expect v1.0.0-rc.10 "$(latest_of v1.0.0-rc.9 v1.0.0-rc.10 v0.99.0)"
+expect v1.0.0-rc.1 "$(latest_of v1.0.0-beta.2 v1.0.0-rc.1 v1.0.0-alpha)"
+expect v1.0.0-rc.1.1 "$(latest_of v1.0.0-rc.1 v1.0.0-rc.1.1)"
+expect v1.0.0-rc.1 "$(latest_of v1.0.0-1 v1.0.0-rc.1)"
+expect v0.10.0 "$(latest_of v0.9.9 v0.10.0 not-a-version v0.2)"
+expect "" "$(latest_of nothing)"
+
 [ "$failed" = 0 ] && echo "next-version: all cases pass"
 exit "$failed"

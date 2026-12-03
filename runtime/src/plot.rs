@@ -412,6 +412,51 @@ pub fn lines(xs: &[f64], series: &[(String, Vec<f64>)], title: &str) -> Result<S
     Ok(svg.finish())
 }
 
+/// Points at `(xs[i], ys[i])`. With `groups` (one name per point), each group gets a color of the palette and a
+/// line of the legend, in the order of the names; with no groups, every point has the first color and there is no
+/// legend. The circles are slightly transparent, so that piled points show.
+pub fn scatter(xs: &[f64], ys: &[f64], groups: &[String], title: &str) -> Result<String, String> {
+    if xs.len() != ys.len() || (!groups.is_empty() && groups.len() != xs.len()) {
+        return Err(format!(
+            "std.plot.scatter: there are {} x value(s), {} y value(s) and {} group(s); they have to be the same number (or no groups)",
+            xs.len(),
+            ys.len(),
+            groups.len()
+        ));
+    }
+    if xs.is_empty() {
+        return Err("std.plot.scatter: there is nothing to draw".into());
+    }
+    check_series("scatter", xs)?;
+    check_series("scatter", ys)?;
+    let mut names: Vec<&str> = groups.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names.dedup();
+    let (y_lo, y_hi) = range_of(ys.iter());
+    let (x_lo, x_hi) = range_of(xs.iter());
+    let (mut svg, to_y) = Svg::new(title, y_lo, y_hi);
+    let to_x = x_axis(&mut svg, x_lo, x_hi);
+    for i in 0..xs.len() {
+        let color = match groups.get(i) {
+            Some(g) => {
+                let k = names.binary_search(&g.as_str()).unwrap_or(0);
+                PALETTE[k % PALETTE.len()]
+            }
+            None => COLOR,
+        };
+        svg.body.push_str(&format!(
+            "<circle cx=\"{}\" cy=\"{}\" r=\"3\" fill=\"{}\" fill-opacity=\"0.7\"/>\n",
+            num(to_x(xs[i])),
+            num(to_y(ys[i])),
+            color
+        ));
+    }
+    if !names.is_empty() {
+        legend(&mut svg, &names);
+    }
+    Ok(svg.finish())
+}
+
 /// The standard deviation of the sample (n - 1).
 fn std_dev(values: &[f64]) -> f64 {
     let n = values.len() as f64;
@@ -611,6 +656,49 @@ mod tests {
 
     fn count(svg: &str, needle: &str) -> usize {
         svg.matches(needle).count()
+    }
+
+    #[test]
+    fn scatter_colors_points_by_group_in_the_order_of_the_names() {
+        let groups: Vec<String> = ["virginica", "setosa", "setosa"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let svg = scatter(&[1.0, 2.0, 3.0], &[0.5, 0.2, 0.3], &groups, "Petals").unwrap();
+        assert_eq!(count(&svg, "<circle"), 3);
+        // setosa comes first by name, so it has the first color and the first line of the legend.
+        assert_eq!(count(&svg, "fill=\"#4c78a8\" fill-opacity"), 2);
+        assert_eq!(count(&svg, "fill=\"#f58518\" fill-opacity"), 1);
+        let (a, b) = (
+            svg.find(">setosa<").unwrap(),
+            svg.find(">virginica<").unwrap(),
+        );
+        assert!(a < b);
+        assert_eq!(
+            svg,
+            scatter(&[1.0, 2.0, 3.0], &[0.5, 0.2, 0.3], &groups, "Petals").unwrap()
+        );
+    }
+
+    #[test]
+    fn scatter_without_groups_has_one_color_and_no_legend() {
+        let svg = scatter(&[1.0, 2.0], &[3.0, 4.0], &[], "x").unwrap();
+        assert_eq!(count(&svg, "<circle"), 2);
+        assert_eq!(count(&svg, "fill=\"#4c78a8\" fill-opacity"), 2);
+        assert!(!svg.contains("stroke-width=\"3\""));
+    }
+
+    #[test]
+    fn scatter_refuses_lists_of_different_lengths() {
+        let e = scatter(&[1.0, 2.0], &[1.0], &[], "x").unwrap_err();
+        assert!(
+            e.contains("2 x value(s), 1 y value(s) and 0 group(s)"),
+            "{e}"
+        );
+        let e = scatter(&[1.0], &[1.0], &["a".into(), "b".into()], "x").unwrap_err();
+        assert!(e.contains("2 group(s)"), "{e}");
+        assert!(scatter(&[], &[], &[], "x").is_err());
+        assert!(scatter(&[f64::NAN], &[1.0], &[], "x").is_err());
     }
 
     #[test]

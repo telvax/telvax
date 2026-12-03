@@ -430,8 +430,8 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::iter::count",
-        "std.iter.count(items: List[T]) -> u64",
-        "The number of items.",
+        "std.iter.count(items: List[T]) -> u64\nstd.iter.count(items: List[T], f: (T) -> Bool) -> u64",
+        "The number of items, or with `f` how many of them make `f` true (the method `xs.count(f)`).",
     ),
     f(
         "std::iter::slice",
@@ -704,6 +704,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "A table from a list of values of the row type.",
     ),
     f(
+        "std::table::from_json",
+        "std.table.from_json(values: List[Value]) -> Table[Row]",
+        "A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `\"12.5\"` becomes a `Float`, `12` a `Text`, `\"true\"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and pivot it with `sql`.",
+    ),
+    f(
         "std::table::to_rows",
         "std.table.to_rows(t: Table[Row]) -> List[Row]",
         "The rows as a list of values of the row type.",
@@ -846,6 +851,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.io.println(text: Text)",
         "Writes the text and a new line. This is the `print` that needs no `std.` prefix.",
     ),
+    f(
+        "std::io::read_stdin",
+        "std.io.read_stdin() -> Result[Text, Text]",
+        "Everything that comes on the standard input, until it ends, as text: a command that reads what is piped into it (`echo text | telvax run app.tvx`). An input that is not UTF-8 is an `Err`.",
+    ),
     // ---- fs
     f(
         "std::fs::read",
@@ -922,7 +932,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::cache::new",
         "std.cache.new(max: Int, ttl_seconds: Float) -> Cache",
-        "A cache that holds at most `max` entries and forgets an entry `ttl_seconds` after it was set. When it is full, `set` drops the entry that was used least recently. It is shared by every request like a top-level `Map`: each call is atomic. `max` and `ttl_seconds` must be above 0. The values are not type checked yet: `get` gives an `Option` of whatever was stored.",
+        "A cache that holds at most `max` entries and forgets an entry `ttl_seconds` after it was set. When it is full, `set` drops the entry that was used least recently. It is shared by every request like a top-level `Map`: each call is atomic. `max` and `ttl_seconds` must be above 0. With the annotation `Cache[Text, V]` (`let sessions: Cache[Text, Session] = std.cache.new(1000, 3600.0)`) the values are checked: `set` takes a `V` and `get` and `remove` give a `V?`. Without it, `get` gives an `Option` of whatever was stored.",
     ),
     // ---- random
     f(
@@ -1006,6 +1016,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The HMAC-SHA256 (RFC 2104) of `data` with `key`, 32 bytes long. The result is `Bytes`, so it can be the key of the next step, as a request signature needs.",
     ),
     f(
+        "std::http::client::HttpResponse::new",
+        "std.http.client.HttpResponse.new(status: Int, body: Text | Bytes, headers: Map[Text, Text]) -> HttpResponse",
+        "An answer made by the program, for a test that replaces a call of `std.http.client` with `std.test.mock`: `std.test.mock(\"std.http.client.get\", (url, headers) => Ok(HttpResponse.new(200, \"{}\", {})))`. The header names are kept in lower case, as an answer from a server has them.",
+    ),
+    f(
         "std::random::Generator::new",
         "std.random.Generator.new(seed: Int) -> Generator",
         "A random number generator that starts from `seed`: the same seed gives the same numbers, on every machine and in every release. See `Generator` for the algorithm. It is not made for secrets or ids that must not be guessed: use `uuid` for those. Needs no capability.",
@@ -1056,6 +1071,56 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::ml::k_fold",
         "std.ml.k_fold(n: Int, k: Int, seed: Int) -> List[(List[Int], List[Int])]",
         "The rows `0` to `n - 1` shuffled and cut in `k` folds, as scikit-learn's `KFold(k, shuffle=True)`: for each fold, the training rows and the test rows, each in increasing order, to give to `std.table.take`. The first `n % k` folds have one row more. At least 2 folds and a row for each.",
+    ),
+    f(
+        "std::ml::logistic_objective",
+        "std.ml.logistic_objective(x: Sparse, y: List[Int], theta: List[Float], classes: Int, c: Float) -> (Float, List[Float])",
+        "The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.",
+    ),
+    f(
+        "std::onnx::load",
+        "std.onnx.load(path: Text) -> Result[OnnxModel, Text]",
+        "A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the telvax-onnx build only (the releases `telvax-onnx-*` and the image tag `-onnx`); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.",
+    ),
+    f(
+        "std::onnx::ints",
+        "std.onnx.ints(values: List[Int], shape: List[Int]) -> OnnxValue",
+        "An `int64` tensor of `shape` with `values` in row-major order, for a model: token ids, attention masks, positions. The values fill the shape exactly, or it is an error that says both sizes.",
+    ),
+    f(
+        "std::onnx::floats",
+        "std.onnx.floats(values: List[Float], shape: List[Int]) -> OnnxValue",
+        "A `float32` tensor of `shape` with `values` in row-major order, for a model.",
+    ),
+    f(
+        "std::tokenize::load",
+        "std.tokenize.load(path: Text) -> Result[Tokenizer, Text]",
+        "A tokenizer from the `tokenizer.json` that Hugging Face models ship (WordPiece, BPE or unigram, with its normalization and special tokens), as `AutoTokenizer` loads it. In the telvax-onnx build only.",
+    ),
+    f(
+        "std::tokenize::sentencepiece",
+        "std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]",
+        "A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. In the telvax-onnx build only.",
+    ),
+    f(
+        "std::ml::grow_forest",
+        "std.ml.grow_forest(columns: List[List[Float]], y: List[Float], classes: Int, trees: Int, max_features: Int, max_depth: Int, seed: Int) -> List[(List[Int], List[Float], List[Int], List[Int], List[List[Float]])]",
+        "The trees of a random forest, grown in native code on every core: the inner loop of the forests of the `learn` package. `columns` has one list per feature; `y` holds the class numbers `0` to `classes - 1`, or the values when `classes` is 0 (regression). The seed of each tree is drawn from `seed` first, and each tree draws a bootstrap sample and, at each node, `max_features` features from its own generator; a node is split at the cut of the best decrease of gini impurity (classes) or squared error (values), half way between two values; `max_depth` 0 has no limit. Each tree is `(feature, threshold, left, right, value)`: node `i` splits on `feature[i]` at `threshold[i]` (`<=` goes to `left[i]`) or is a leaf when `feature[i]` is -1, and `value[i]` is the share of each class or the mean. The forest is the same on any number of cores.",
+    ),
+    f(
+        "std::ml::squared_hinge_objective",
+        "std.ml.squared_hinge_objective(x: Sparse, y: List[Float], w: List[Float], c: Float) -> (Float, List[Float])",
+        "The objective of a linear SVM with the squared hinge loss and its gradient: `|w|^2 / 2 + c * sum of max(0, 1 - y (w x + b))^2` for `y` of -1 or 1. `w` has one weight per feature and ends with the intercept `b`, which is penalized like the weights, as LinearSVC's `intercept_scaling=1`. The loop runs natively.",
+    ),
+    f(
+        "std::ml::lbfgs_direction",
+        "std.ml.lbfgs_direction(g: List[Float], steps: List[List[Float]], changes: List[List[Float]]) -> List[Float]",
+        "The search direction of L-BFGS for the gradient `g`, from the last steps of the parameters and the changes of the gradient that came with them, oldest first: the two-loop recursion of Nocedal, natively. With no step yet it is minus the gradient, scaled to at most 1 in each part. A solver written in Telvax keeps the steps and does the line search.",
+    ),
+    f(
+        "std::ml::lda_e_step",
+        "std.ml.lda_e_step(x: Sparse, exp_topic_word: List[Float], topics: Int, prior: Float, start: List[Float]) -> (List[Float], List[Float])",
+        "The variational E-step of Latent Dirichlet Allocation, as scikit-learn's: for each document of the counts `x`, from its `start` topic weights, at most 100 updates until they change by less than 1e-3 on average. `exp_topic_word` is exp(E[log beta]), one row of words per topic. Gives the topic weights of every document (row after row) and the statistics of every topic, which the M-step multiplies by `exp_topic_word`. The loop runs natively.",
     ),
     f(
         "std::ml::mae",
@@ -1222,6 +1287,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "A box plot for each group, in the order of their names: the box from the first to the third quartile (linear interpolation, as NumPy's default), a line at the median, whiskers to the furthest values within 1.5 times the height of the box (Tukey), and the values beyond them as circles. Every group needs a value.",
     ),
     f(
+        "std::plot::scatter",
+        "std.plot.scatter(xs: List[Float], ys: List[Float], groups: List[Text], title: Text) -> Text",
+        "A point at each `(xs[i], ys[i])`. `groups` gives each point its group, as seaborn's `hue`: each group gets its own color and a line of the legend, in the order of their names. An empty `groups` draws every point in one color, with no legend. `xs`, `ys` and a non-empty `groups` have the same length. Petal length against width by species, for instance: `scatter(t.petal_length, t.petal_width, t.species, \"Petals\")`.",
+    ),
+    f(
         "std::plot::axis_titles",
         "std.plot.axis_titles(svg: Text, x: Text, y: Text) -> Text",
         "A chart of `std.plot` with a title under the horizontal axis and one beside the vertical axis: `axis_titles(bar(...), \"region\", \"sales\")`. An empty title is left out.",
@@ -1246,6 +1316,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.env.get(name: Text) -> Text?",
         "The value of an environment variable, or `None` if it is not set. Needs `env`.",
     ),
+    f(
+        "std::env::live",
+        "std.env.live() -> Bool",
+        "Whether the program runs against the real services (`--live`, or `TELVAX_LIVE=1` for a binary of `telvax build`) and not their offline stand-ins: a program can check a key as soon as it gets one, or say on its page which mode it is in. Needs no capability.",
+    ),
     // ---- json
     f(
         "std::json::stringify",
@@ -1255,7 +1330,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::json::parse",
         "std.json.parse(text: Text) -> Result[T, Text]",
-        "Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. The error says what did not fit.",
+        "Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. A field typed `T?` may be left out of the object, and is `None`; any other missing field is an error. The error says what did not fit. Annotated `Result[Value, Text]` (`std.json.Value`), it reads any JSON, for data whose shape is only known as the program runs.",
     ),
     // ---- test
     f(
@@ -1404,6 +1479,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "What `std.http.client` gives back: the status, the headers and the body. The body is kept as bytes, so a page, an image or a file are all fine: `text()` reads it as UTF-8 text and `bytes()` gives it as it came.",
     ),
     (
+        "std::json::Value",
+        "Made by `std.json.parse` with the annotation `Result[Value, Text]`, or found inside another `Value`. JSON as it came: null, a Bool, a number, a text, a list or an object. Its methods read it without declaring a type first, for data whose fields change from one record to the next (a number in one, a text in another). `std.json.stringify` writes it as it is, and `std.table.from_json` turns a list of objects into a table.",
+    ),
+    (
         "std::bytes::Bytes",
         "Made by `std.bytes.from_text`, `std.fs.read_bytes`, `std.encoding` or `std.crypto`. A sequence of bytes that never changes: `slice` and `concat` give new ones. Printing one shows its length (`Bytes(3)`), not its content: use `std.encoding.hex` to see it.",
     ),
@@ -1420,6 +1499,22 @@ pub const TYPES: &[(&str, &str)] = &[
         "Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything learned from the training rows that turns a row into the input of a model. Because it is one value, the same scaling and encoding go wherever the model goes: an endpoint calls `transform` on its request, so a prediction cannot skip the preprocessing. `transform` gives the columns in the order of `names()`: the numeric ones, then one per class of each categorical one (`region=north`). A class not seen in training gives zeros, as scikit-learn's `OneHotEncoder(handle_unknown=\"ignore\")`.",
     ),
     (
+        "std::onnx::OnnxModel",
+        "Made by `std.onnx.load(path)`: a model run by ONNX Runtime. In the telvax-onnx build only.",
+    ),
+    (
+        "std::onnx::OnnxValue",
+        "A tensor for or from a model, kept as ONNX Runtime has it, so an output goes back in as an input (the cache of a decoder) without becoming a list. Made by `std.onnx.ints` and `std.onnx.floats`, or given by `run`.",
+    ),
+    (
+        "std::tokenize::Tokenizer",
+        "Made by `std.tokenize.load` or `std.tokenize.sentencepiece`: turns text into the ids a model takes, and back. In the telvax-onnx build only.",
+    ),
+    (
+        "std::tokenize::Encoding",
+        "What `Tokenizer.encode` made of a text: the ids, the tokens, where each one is in the text, and its word.",
+    ),
+    (
         "std::sparse::Sparse",
         "Made by `std.sparse.from_rows`, `from_triplets` or `from_dense`. A matrix of `f32` in compressed sparse row form: each row keeps its values that are not zero, in order of column, so memory grows with the number of those and not with rows times columns. It does not change: each method gives a new matrix. The shape is not part of the type, so the sizes of `matvec` and `matmul` are checked when they run. The products, sums and scaling run in native code.",
     ),
@@ -1429,7 +1524,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "std::cache::Cache",
-        "Made by `std.cache.new(max, ttl_seconds)`. Keys are `Text`. `get` and `set` count as a use of the key; an entry older than the ttl is not returned.",
+        "Made by `std.cache.new(max, ttl_seconds)`. Keys are `Text`. Written `Cache[Text, V]` (or `Cache[V]`) in an annotation, its values are of type `V`: `set` checks them and `get` and `remove` give a `V?`. `get` and `set` count as a use of the key; an entry older than the ttl is not returned.",
     ),
     (
         "std::http::Next",
@@ -1585,6 +1680,18 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The same answer with this header; it replaces one of the same name, `content-type` included.",
     ),
     (
+        "Response",
+        "set_cookie",
+        "(name: Text, value: Text) -> Response",
+        "The same answer with a cookie for the browser, with safe settings: `Path=/`, `HttpOnly` (scripts of the page cannot read it), `SameSite=Lax`, and no `Max-Age`, so it lasts until the browser closes. Each call adds one; `req.cookie(name)` reads it back on the next requests. The value is cookie text (no spaces, commas, semicolons, quotes or backslashes): encode anything else, with `std.encoding.base64` for instance.",
+    ),
+    (
+        "Response",
+        "set_cookie_with",
+        "(name: Text, value: Text, max_age: Int, path: Text, http_only: Bool, secure: Bool, same_site: Text) -> Response",
+        "`set_cookie` with every setting (RFC 6265): `max_age` in seconds (below 0 for a cookie of the session, 0 to delete it), the `path` it is sent for, `http_only`, `secure` (sent over HTTPS only), and `same_site` (`Strict`, `Lax`, or `None`, which needs `secure`).",
+    ),
+    (
         "HttpResponse",
         "status",
         "() -> Int",
@@ -1621,6 +1728,72 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The body as it came.",
     ),
     ("Bytes", "len", "() -> Int", "How many bytes there are."),
+    (
+        "Value",
+        "get",
+        "(key: Text) -> Value?",
+        "The value of `key` in an object; `None` when it has no such key or is not an object.",
+    ),
+    (
+        "Value",
+        "at",
+        "(i: Int) -> Value?",
+        "The item at position `i` of a list; `None` when there is none or it is not a list.",
+    ),
+    (
+        "Value",
+        "as_text",
+        "() -> Text?",
+        "The text, when the value is a text.",
+    ),
+    (
+        "Value",
+        "as_float",
+        "() -> Float?",
+        "The number, when the value is a number.",
+    ),
+    (
+        "Value",
+        "as_int",
+        "() -> Int?",
+        "The number, when the value is a whole number (`3` or `3.0`).",
+    ),
+    (
+        "Value",
+        "as_bool",
+        "() -> Bool?",
+        "The Bool, when the value is one.",
+    ),
+    (
+        "Value",
+        "is_null",
+        "() -> Bool",
+        "Whether the value is `null`.",
+    ),
+    (
+        "Value",
+        "kind",
+        "() -> Text",
+        "What the value is: `null`, `bool`, `number`, `text`, `list` or `object`.",
+    ),
+    (
+        "Value",
+        "keys",
+        "() -> List[Text]",
+        "The keys of an object, in the order of the text; empty for anything else.",
+    ),
+    (
+        "Value",
+        "values",
+        "() -> List[Value]",
+        "The items of a list, or the values of an object in order; empty for anything else.",
+    ),
+    (
+        "Value",
+        "len",
+        "() -> Int",
+        "How many items a list has, keys an object has, or characters a text has; 0 for anything else.",
+    ),
     (
         "Bytes",
         "is_empty",
@@ -1717,6 +1890,102 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "target",
         "() -> Text",
         "The column the model predicts.",
+    ),
+    (
+        "OnnxModel",
+        "inputs",
+        "() -> List[(Text, Text, List[Int])]",
+        "The inputs of the model: name, element type (`float32`, `int64`...) and shape, `-1` for a dimension that is given at run time.",
+    ),
+    (
+        "OnnxModel",
+        "outputs",
+        "() -> List[(Text, Text, List[Int])]",
+        "The outputs of the model, as `inputs`.",
+    ),
+    (
+        "OnnxModel",
+        "run",
+        "(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]",
+        "Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other.",
+    ),
+    (
+        "OnnxValue",
+        "shape",
+        "() -> List[Int]",
+        "The dimensions of the tensor.",
+    ),
+    (
+        "OnnxValue",
+        "kind",
+        "() -> Text",
+        "The element type: `float32`, `int64` or `bool`.",
+    ),
+    (
+        "OnnxValue",
+        "floats",
+        "() -> List[Float]",
+        "The values of a `float32` tensor, in row-major order.",
+    ),
+    (
+        "OnnxValue",
+        "ints",
+        "() -> List[Int]",
+        "The values of an `int64` or `bool` tensor, in row-major order.",
+    ),
+    (
+        "OnnxValue",
+        "top_k",
+        "(k: Int, normalize: Text) -> List[List[(Int, Float)]]",
+        "For each vector along the last dimension of a `float32` tensor (each row of the logits), its `k` largest values with their positions, largest first; a tie goes to the lower position. `normalize` is `none`, `softmax` or `log_softmax`, applied to each vector first. In native code: the step of a beam search over a vocabulary of 60,000 tokens, or the label of each token of a tagger.",
+    ),
+    (
+        "OnnxValue",
+        "take_rows",
+        "(rows: List[Int]) -> OnnxValue",
+        "The rows of the first dimension at `rows`, in that order, a row possibly more than once: the reordering of the cache of a decoder after a step of a beam search.",
+    ),
+    (
+        "Tokenizer",
+        "encode",
+        "(text: Text) -> Result[Encoding, Text]",
+        "The tokens of `text`, with the special tokens of the model.",
+    ),
+    (
+        "Tokenizer",
+        "decode",
+        "(ids: List[Int], skip_special: Bool) -> Result[Text, Text]",
+        "The text of `ids`, without the special tokens when `skip_special`.",
+    ),
+    (
+        "Tokenizer",
+        "id_of",
+        "(token: Text) -> Int?",
+        "The id of a token of the vocabulary (`</s>`, `<pad>`), or `None`.",
+    ),
+    (
+        "Encoding",
+        "ids",
+        "() -> List[Int]",
+        "The ids of the tokens, for the model.",
+    ),
+    (
+        "Encoding",
+        "tokens",
+        "() -> List[Text]",
+        "The tokens as text.",
+    ),
+    (
+        "Encoding",
+        "offsets",
+        "() -> List[(Int, Int)]",
+        "Where each token is in the text: the position of its first character and of the one after its last, in characters (as spaCy's `start_char` and `end_char`). A special token has `(0, 0)`.",
+    ),
+    (
+        "Encoding",
+        "words",
+        "() -> List[Int?]",
+        "The word of the text each token belongs to, or `None` for a special token: the sub-words of one word have the same number.",
     ),
     ("Sparse", "rows", "() -> Int", "The number of rows."),
     ("Sparse", "cols", "() -> Int", "The number of columns."),
@@ -1905,6 +2174,12 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "header",
         "(name: Text) -> Text?",
         "The first value of the header, or `None`. The name is not case sensitive.",
+    ),
+    (
+        "Request",
+        "cookie",
+        "(name: Text) -> Text?",
+        "The value of a cookie the browser sent (from the `cookie` header), or `None`. The name is case sensitive, as cookies are.",
     ),
     (
         "Request",

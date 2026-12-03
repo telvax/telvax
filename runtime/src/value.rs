@@ -660,6 +660,16 @@ pub enum Native {
     Bytes(Arc<Vec<u8>>),
     /// A matrix in compressed sparse row form (`std.sparse`).
     Sparse(Arc<crate::sparse::SparseVal>),
+    /// A tensor for or from a model of `std.onnx`.
+    OnnxValue(Arc<crate::onnx::OnnxValue>),
+    /// A model loaded by ONNX Runtime (`std.onnx.load`, in the telvax-onnx build).
+    OnnxModel(Arc<crate::onnx::ModelVal>),
+    /// A tokenizer (`std.tokenize`).
+    Tokenizer(Arc<crate::onnx::TokenizerVal>),
+    /// What a tokenizer made of a text.
+    Encoding(Arc<crate::onnx::EncodingVal>),
+    /// `std.json.Value`: JSON whose shape is only known at run time.
+    Json(Arc<Json>),
     /// `std.ml.Scaler`, fitted on training values.
     Scaler(Arc<crate::ml::ScalerVal>),
     /// `std.ml.LabelEncoder`, fitted on training values.
@@ -1037,6 +1047,7 @@ impl Value {
                 None => Json::Null,
             },
             Value::Tuple(items) => Json::Array(items.iter().map(Value::to_json).collect()),
+            Value::Native(Native::Json(j)) => (**j).clone(),
             Value::Map(m) => Json::Object(
                 m.entries()
                     .into_iter()
@@ -1099,6 +1110,7 @@ impl Value {
             Value::Task(_) => "<task>".to_string(),
             Value::Func(name) => format!("<fn {name}>"),
             Value::Native(Native::Bytes(b)) => format!("Bytes({})", b.len()),
+            Value::Native(Native::Json(j)) => j.to_string(),
             Value::Native(Native::Features(f)) => {
                 format!(
                     "Features({} columns -> {} values)",
@@ -1138,6 +1150,10 @@ pub fn from_json(
 ) -> Result<Value, String> {
     let bad = |what: &str| format!("expected {what}, found {json}");
     match ty {
+        // `std.json.Value` takes any JSON as it is.
+        Ty::Named(n) if n == "Value" || n == "std::json::Value" => {
+            Ok(Value::Native(Native::Json(Arc::new(json.clone()))))
+        }
         Ty::Prim(Prim::Bool) => json.as_bool().map(Value::Bool).ok_or_else(|| bad("bool")),
         Ty::Prim(p) if p.is_text() => json.as_str().map(Value::str).ok_or_else(|| bad(p.name())),
         Ty::Prim(p) if p.is_float() => json
@@ -1201,9 +1217,15 @@ pub fn from_json(
             let obj = json.as_object().ok_or_else(|| bad("an object"))?;
             let mut out = Vec::new();
             for (fname, fty) in fields {
-                let v = obj
-                    .get(fname)
-                    .ok_or_else(|| format!("missing field `{fname}`"))?;
+                // A field typed `T?` may be left out, as in the body of a request: it is `None`.
+                let v = match obj.get(fname) {
+                    Some(v) => v,
+                    None if matches!(fty, Ty::Option(_)) => {
+                        out.push((fname.clone(), Value::none()));
+                        continue;
+                    }
+                    None => return Err(format!("missing field `{fname}`")),
+                };
                 out.push((
                     fname.clone(),
                     from_json(fty, v, structs, enums).map_err(|e| format!("{fname}: {e}"))?,

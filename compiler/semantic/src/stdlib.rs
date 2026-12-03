@@ -351,9 +351,14 @@ fn skip(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(elem(args, 0)?))
 }
 
+/// `count(items)` is the number of items; `count(items, f)` how many make `f` true (the method `xs.count(f)`).
 fn count(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    elem(args, 0)?;
+    if args.len() == 2 {
+        bool_fn_over_vec(args, "count")?;
+    } else {
+        arity(args, 1)?;
+        elem(args, 0)?;
+    }
     Ok(Ty::Prim(Prim::U64))
 }
 
@@ -432,6 +437,14 @@ fn cache_new(args: &[Ty]) -> Result<Ty, String> {
     Ok(named("Cache"))
 }
 
+/// `std.cache.new` gives the typed cache of the annotation (`Cache[Text, V]`), or the untyped one.
+fn cache_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    Ok(match expected {
+        Ty::Cache(_) => expected.clone(),
+        _ => named("Cache"),
+    })
+}
+
 fn cache_get(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -476,6 +489,26 @@ fn response_header(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want(args, 0, &s())?;
     want(args, 1, &s())?;
+    Ok(named("Response"))
+}
+
+fn response_set_cookie(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(named("Response"))
+}
+
+/// `set_cookie_with(name, value, max_age, path, http_only, secure, same_site)`.
+fn response_set_cookie_with(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 7)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    want_int(args, 2)?;
+    want(args, 3, &s())?;
+    want(args, 4, &Ty::bool())?;
+    want(args, 5, &Ty::bool())?;
+    want(args, 6, &s())?;
     Ok(named("Response"))
 }
 
@@ -998,6 +1031,144 @@ fn sparse() -> Ty {
     named("Sparse")
 }
 
+// ---- std.onnx and std.tokenize (#398) ----
+
+/// `std.io.read_stdin()`.
+fn read_stdin(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(result_of(s(), s()))
+}
+
+fn onnx_value() -> Ty {
+    named("OnnxValue")
+}
+
+fn ints_ty() -> Ty {
+    vec_of(Ty::Prim(Prim::I64))
+}
+
+/// `std.onnx.ints(values, shape)` / `floats(values, shape)`.
+fn onnx_make_ints(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &ints_ty())?;
+    want(args, 1, &ints_ty())?;
+    Ok(onnx_value())
+}
+
+fn onnx_make_floats(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_number_list(args, 0)?;
+    want(args, 1, &ints_ty())?;
+    Ok(onnx_value())
+}
+
+/// `std.onnx.load(path)`.
+fn onnx_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("OnnxModel"), s()))
+}
+
+/// `std.tokenize.load(path)`.
+fn tokenize_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Tokenizer"), s()))
+}
+
+/// `std.tokenize.sentencepiece(model, vocab)`.
+fn tokenize_spm(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(named("Tokenizer"), s()))
+}
+
+fn onnx_io(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(Ty::Tuple(vec![s(), s(), ints_ty()])))
+}
+
+fn onnx_run(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    let inputs = Ty::Map(Box::new(s()), Box::new(onnx_value()));
+    want(args, 0, &inputs)?;
+    Ok(result_of(inputs, s()))
+}
+
+fn onnx_shape(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(ints_ty())
+}
+
+fn onnx_kind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(s())
+}
+
+fn onnx_floats(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+fn onnx_top_k(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(vec_of(vec_of(Ty::Tuple(vec![
+        Ty::Prim(Prim::I64),
+        Ty::Prim(Prim::F64),
+    ]))))
+}
+
+fn onnx_take_rows(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &ints_ty())?;
+    Ok(onnx_value())
+}
+
+fn tokenizer_encode(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Encoding"), s()))
+}
+
+fn tokenizer_decode(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &ints_ty())?;
+    want(args, 1, &Ty::Prim(Prim::Bool))?;
+    Ok(result_of(s(), s()))
+}
+
+fn tokenizer_id_of(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(option_of(Ty::Prim(Prim::I64)))
+}
+
+fn encoding_ids(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(ints_ty())
+}
+
+fn encoding_tokens(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
+}
+
+fn encoding_offsets(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(Ty::Tuple(vec![
+        Ty::Prim(Prim::I64),
+        Ty::Prim(Prim::I64),
+    ])))
+}
+
+fn encoding_words(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(option_of(Ty::Prim(Prim::I64))))
+}
+
 fn f32_tensor(dims: Vec<Dim>) -> Ty {
     Ty::Tensor {
         elem: Box::new(Ty::Prim(Prim::F32)),
@@ -1313,6 +1484,77 @@ fn features_transform(args: &[Ty]) -> Result<Ty, String> {
     })
 }
 
+fn sparse_ty() -> Ty {
+    named("Sparse")
+}
+
+fn floats_ty() -> Ty {
+    vec_of(Ty::Prim(Prim::F64))
+}
+
+fn objective_ty() -> Ty {
+    Ty::Tuple(vec![Ty::Prim(Prim::F64), floats_ty()])
+}
+
+/// `logistic_objective(x, y, theta, classes, c)`.
+fn ml_logistic_objective(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    want(args, 0, &sparse_ty())?;
+    want(args, 1, &vec_of(Ty::Prim(Prim::I64)))?;
+    want(args, 2, &floats_ty())?;
+    want_int(args, 3)?;
+    want_number(args, 4)?;
+    Ok(objective_ty())
+}
+
+/// `squared_hinge_objective(x, y, w, c)`.
+fn ml_hinge_objective(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want(args, 0, &sparse_ty())?;
+    want(args, 1, &floats_ty())?;
+    want(args, 2, &floats_ty())?;
+    want_number(args, 3)?;
+    Ok(objective_ty())
+}
+
+/// `lbfgs_direction(g, steps, changes)`.
+fn ml_lbfgs_direction(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want(args, 0, &floats_ty())?;
+    want(args, 1, &vec_of(floats_ty()))?;
+    want(args, 2, &vec_of(floats_ty()))?;
+    Ok(floats_ty())
+}
+
+/// `grow_forest(columns, y, classes, trees, max_features, max_depth, seed)`: one tuple of flat lists per tree.
+fn ml_grow_forest(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 7)?;
+    want(args, 0, &vec_of(floats_ty()))?;
+    want(args, 1, &floats_ty())?;
+    for i in 2..7 {
+        want_int(args, i)?;
+    }
+    let ints = vec_of(Ty::Prim(Prim::I64));
+    Ok(vec_of(Ty::Tuple(vec![
+        ints.clone(),
+        floats_ty(),
+        ints.clone(),
+        ints,
+        vec_of(floats_ty()),
+    ])))
+}
+
+/// `lda_e_step(x, exp_topic_word, topics, prior, start)`.
+fn ml_lda_e_step(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    want(args, 0, &sparse_ty())?;
+    want(args, 1, &floats_ty())?;
+    want_int(args, 2)?;
+    want_number(args, 3)?;
+    want(args, 4, &floats_ty())?;
+    Ok(Ty::Tuple(vec![floats_ty(), floats_ty()]))
+}
+
 /// `std.table.take(t, rows)`.
 fn table_take(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
@@ -1341,6 +1583,20 @@ fn time_epoch(args: &[Ty]) -> Result<Ty, String> {
 }
 
 /// `Generator.new(seed)`.
+/// `HttpResponse.new(status, body, headers)`: the body is a `Text` or `Bytes`.
+fn http_response_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_int(args, 0)?;
+    if !s().accepts(&args[1]) && !bytes().accepts(&args[1]) {
+        return Err(format!(
+            "argument 2 must be `Text` or `Bytes`, found `{}`",
+            args[1]
+        ));
+    }
+    want(args, 2, &Ty::Map(Box::new(s()), Box::new(s())))?;
+    Ok(named("HttpResponse"))
+}
+
 fn generator_new(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want_int(args, 0)?;
@@ -1752,6 +2008,80 @@ fn want_table(args: &[Ty], i: usize) -> Result<Option<String>, String> {
     }
 }
 
+fn json_value_ty() -> Ty {
+    named("Value")
+}
+
+fn table_from_json(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &vec_of(json_value_ty()))?;
+    Ok(Ty::Unknown)
+}
+
+fn table_from_json_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_table(expected, "std.table.from_json")
+}
+
+fn value_key(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Option(Box::new(json_value_ty())))
+}
+
+fn value_index(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_int(args, 0)?;
+    Ok(Ty::Option(Box::new(json_value_ty())))
+}
+
+fn value_as(t: Ty) -> impl Fn(&[Ty]) -> Result<Ty, String> {
+    move |args| {
+        arity(args, 0)?;
+        Ok(Ty::Option(Box::new(t.clone())))
+    }
+}
+
+fn value_as_text(args: &[Ty]) -> Result<Ty, String> {
+    value_as(s())(args)
+}
+
+fn value_as_float(args: &[Ty]) -> Result<Ty, String> {
+    value_as(Ty::Prim(Prim::F64))(args)
+}
+
+fn value_as_int(args: &[Ty]) -> Result<Ty, String> {
+    value_as(Ty::Prim(Prim::I64))(args)
+}
+
+fn value_as_bool(args: &[Ty]) -> Result<Ty, String> {
+    value_as(Ty::bool())(args)
+}
+
+fn value_is_null(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn value_kind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(s())
+}
+
+fn value_keys(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
+}
+
+fn value_values(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(json_value_ty()))
+}
+
+fn value_len(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
 fn expect_table(expected: &Ty, what: &str) -> Result<Ty, String> {
     match expected {
         Ty::Table(_) => Ok(expected.clone()),
@@ -1954,6 +2284,16 @@ fn plot_lines(args: &[Ty]) -> Result<Ty, String> {
     Ok(s())
 }
 
+/// `std.plot.scatter(xs, ys, groups, title)`.
+fn plot_scatter(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want_number_list(args, 0)?;
+    want_number_list(args, 1)?;
+    want(args, 2, &vec_of(s()))?;
+    want(args, 3, &s())?;
+    Ok(s())
+}
+
 /// `std.plot.box(groups, title)`.
 fn plot_box(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
@@ -1991,6 +2331,11 @@ fn process_exit(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want_int(args, 0)?;
     Ok(Ty::Never)
+}
+
+fn env_live(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::bool())
 }
 
 fn env_get(args: &[Ty]) -> Result<Ty, String> {
@@ -2739,22 +3084,43 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::iter::max", sig(min_max)),
     ("std::iter::skip", sig(skip)),
     ("std::iter::take", sig(take)),
-    ("std::iter::count", sig(count)),
+    (
+        "std::iter::count",
+        Sig {
+            check: count,
+            hint: filter_hint,
+            from_expected: None,
+        },
+    ),
     ("std::task::gather", sig(task_gather)),
     ("std::task::run", sig(task_run)),
     ("std::task::spawn", sig(task_spawn)),
     ("std::task::sleep", sig(task_sleep)),
-    ("std::cache::new", sig(cache_new)),
+    ("std::cache::new", sig_expected(cache_new, cache_new_result)),
     ("std::time::sleep", sig(time_sleep)),
     ("std::time::now", sig(time_now)),
     ("std::time::format", sig(time_format)),
     ("std::time::parse", sig(time_parse)),
     ("std::random::uuid", sig(random_uuid)),
     ("std::random::Generator::new", sig(generator_new)),
+    (
+        "std::http::client::HttpResponse::new",
+        sig(http_response_new),
+    ),
     ("std::ml::split", sig(ml_split)),
     ("std::ml::split_stratified", sig(ml_split_stratified)),
     ("std::ml::split_by_time", sig(ml_split_by_time)),
     ("std::ml::k_fold", sig(ml_k_fold)),
+    ("std::ml::logistic_objective", sig(ml_logistic_objective)),
+    ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
+    ("std::ml::lda_e_step", sig(ml_lda_e_step)),
+    ("std::ml::grow_forest", sig(ml_grow_forest)),
+    ("std::onnx::load", sig(onnx_load)),
+    ("std::onnx::ints", sig(onnx_make_ints)),
+    ("std::onnx::floats", sig(onnx_make_floats)),
+    ("std::tokenize::load", sig(tokenize_load)),
+    ("std::tokenize::sentencepiece", sig(tokenize_spm)),
+    ("std::ml::lbfgs_direction", sig(ml_lbfgs_direction)),
     ("std::ml::mae", sig(ml_regression)),
     ("std::ml::mse", sig(ml_regression)),
     ("std::ml::rmse", sig(ml_regression)),
@@ -2885,12 +3251,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::test::reset_mocks", sig(test_reset_mocks)),
     ("std::debug::dbg", sig(debug_dbg)),
     ("std::env::get", sig(env_get)),
+    ("std::env::live", sig(env_live)),
     ("std::plot::bar", sig(plot_bar)),
     ("std::plot::line", sig(plot_line)),
     ("std::plot::histogram", sig(plot_histogram)),
     ("std::plot::density", sig(plot_histogram)),
     ("std::plot::lines", sig(plot_lines)),
     ("std::plot::box", sig(plot_box)),
+    ("std::plot::scatter", sig(plot_scatter)),
     ("std::plot::axis_titles", sig(plot_axis_titles)),
     ("std::env::args", sig(env_args)),
     ("std::process::exit", sig(process_exit)),
@@ -2949,6 +3317,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     ("std::model::describe", sig(model_describe)),
     ("std::table::from_rows", sig(from_rows)),
+    (
+        "std::table::from_json",
+        sig_expected(table_from_json, table_from_json_result),
+    ),
     ("std::table::to_rows", sig(to_rows)),
     ("std::table::len", sig(table_len)),
     ("std::table::write_csv", sig(write_table)),
@@ -2983,6 +3355,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     ("std::io::print", sig(print)),
     ("std::io::println", sig(print)),
+    ("std::io::read_stdin", sig(read_stdin)),
     ("std::http::Response::new", sig(response_new)),
     ("std::http::Response::text", sig(response_text)),
     ("std::http::Response::html", sig(response_text)),
@@ -3012,6 +3385,8 @@ const FUNCTIONS: &[(&str, Sig)] = &[
 const METHODS: &[(&str, &str, Sig)] = &[
     ("Response", "status", sig(response_status)),
     ("Response", "header", sig(response_header)),
+    ("Response", "set_cookie", sig(response_set_cookie)),
+    ("Response", "set_cookie_with", sig(response_set_cookie_with)),
     ("HttpResponse", "status", sig(response_status_code)),
     ("HttpResponse", "ok", sig(bytes_is_empty)),
     ("HttpResponse", "header", sig(http_header)),
@@ -3036,6 +3411,22 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Features", "names", sig(no_args_texts)),
     ("Features", "width", sig(sparse_int)),
     ("Features", "target", sig(no_args_text)),
+    ("OnnxModel", "inputs", sig(onnx_io)),
+    ("OnnxModel", "outputs", sig(onnx_io)),
+    ("OnnxModel", "run", sig(onnx_run)),
+    ("OnnxValue", "shape", sig(onnx_shape)),
+    ("OnnxValue", "kind", sig(onnx_kind)),
+    ("OnnxValue", "floats", sig(onnx_floats)),
+    ("OnnxValue", "ints", sig(encoding_ids)),
+    ("OnnxValue", "top_k", sig(onnx_top_k)),
+    ("OnnxValue", "take_rows", sig(onnx_take_rows)),
+    ("Tokenizer", "encode", sig(tokenizer_encode)),
+    ("Tokenizer", "decode", sig(tokenizer_decode)),
+    ("Tokenizer", "id_of", sig(tokenizer_id_of)),
+    ("Encoding", "ids", sig(encoding_ids)),
+    ("Encoding", "tokens", sig(encoding_tokens)),
+    ("Encoding", "offsets", sig(encoding_offsets)),
+    ("Encoding", "words", sig(encoding_words)),
     ("Sparse", "rows", sig(sparse_int)),
     ("Sparse", "cols", sig(sparse_int)),
     ("Sparse", "nnz", sig(sparse_int)),
@@ -3060,6 +3451,17 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Generator", "choice", sig(generator_choice)),
     ("Generator", "shuffle", sig(generator_shuffle)),
     ("Generator", "sample", sig(generator_sample)),
+    ("Value", "get", sig(value_key)),
+    ("Value", "at", sig(value_index)),
+    ("Value", "as_text", sig(value_as_text)),
+    ("Value", "as_float", sig(value_as_float)),
+    ("Value", "as_int", sig(value_as_int)),
+    ("Value", "as_bool", sig(value_as_bool)),
+    ("Value", "is_null", sig(value_is_null)),
+    ("Value", "kind", sig(value_kind)),
+    ("Value", "keys", sig(value_keys)),
+    ("Value", "values", sig(value_values)),
+    ("Value", "len", sig(value_len)),
     ("Cache", "get", sig(cache_get)),
     ("Cache", "set", sig(cache_set)),
     ("Cache", "remove", sig(cache_get)),
@@ -3075,6 +3477,7 @@ const METHODS: &[(&str, &str, Sig)] = &[
         sig_expected(pg_query, pg_query_result),
     ),
     ("Request", "header", sig(request_header)),
+    ("Request", "cookie", sig(request_header)),
     ("Request", "method", sig(request_text)),
     ("Request", "path", sig(request_text)),
     ("Request", "body", sig(http_bytes)),
@@ -3126,10 +3529,15 @@ const TYPES: &[&str] = &[
     "std::cache::Cache",
     "std::random::Generator",
     "std::sparse::Sparse",
+    "std::onnx::OnnxModel",
+    "std::onnx::OnnxValue",
+    "std::tokenize::Tokenizer",
+    "std::tokenize::Encoding",
     "std::ml::Scaler",
     "std::ml::LabelEncoder",
     "std::ml::Features",
     "std::bytes::Bytes",
+    "std::json::Value",
     "std::http::client::HttpResponse",
     "std::ai::embeddings::OllamaEmbedder",
     "std::ai::llm::OpenAIClient",

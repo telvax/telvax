@@ -523,6 +523,17 @@ impl Loader<'_> {
         parts.join(".")
     }
 
+    /// The module as it is imported (`service`, `pkg.models.forest`).
+    fn module_name(&self, idx: usize) -> String {
+        let key = &self.modules[idx].key;
+        let mut parts = Vec::new();
+        if key.pkg != 0 {
+            parts.push(self.package_name(key.pkg));
+        }
+        parts.extend(key.path.iter().cloned());
+        parts.join(".")
+    }
+
     fn link(mut self) -> Loaded {
         let entry_parsed = self.modules[0].parsed;
         let order = std::mem::take(&mut self.order);
@@ -616,12 +627,15 @@ impl Loader<'_> {
                             std_imports.push(item.clone());
                         }
                     }
+                    // The block of an imported module is left out: only the entry file's is used. A test file can
+                    // then import the module of a service to call its endpoints, and a block in the wrong file is
+                    // still pointed out.
                     Item::Serve(serve) if idx != 0 => {
-                        self.diags.push(Diagnostic::error(
+                        self.diags.push(Diagnostic::warning(
                             serve.span.clone(),
                             format!(
-                                "`serve:` goes in the entry file, not in `{}`",
-                                self.display(idx, "")
+                                "`serve:` of `{}` is not used: only the block of the entry file counts",
+                                self.module_name(idx)
                             ),
                         ));
                     }

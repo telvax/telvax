@@ -482,9 +482,10 @@ At most the first `n` items.
 
 ```text
 std.iter.count(items: List[T]) -> u64
+std.iter.count(items: List[T], f: (T) -> Bool) -> u64
 ```
 
-The number of items.
+The number of items, or with `f` how many of them make `f` true (the method `xs.count(f)`).
 
 #### `std.iter.slice`
 
@@ -932,6 +933,14 @@ std.table.from_rows(rows: List[Row]) -> Table[Row]
 
 A table from a list of values of the row type.
 
+#### `std.table.from_json`
+
+```text
+std.table.from_json(values: List[Value]) -> Table[Row]
+```
+
+A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `"12.5"` becomes a `Float`, `12` a `Text`, `"true"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and pivot it with `sql`.
+
 #### `std.table.to_rows`
 
 ```text
@@ -1190,7 +1199,7 @@ A map with a size limit and an expiry.
 std.cache.new(max: Int, ttl_seconds: Float) -> Cache
 ```
 
-A cache that holds at most `max` entries and forgets an entry `ttl_seconds` after it was set. When it is full, `set` drops the entry that was used least recently. It is shared by every request like a top-level `Map`: each call is atomic. `max` and `ttl_seconds` must be above 0. The values are not type checked yet: `get` gives an `Option` of whatever was stored.
+A cache that holds at most `max` entries and forgets an entry `ttl_seconds` after it was set. When it is full, `set` drops the entry that was used least recently. It is shared by every request like a top-level `Map`: each call is atomic. `max` and `ttl_seconds` must be above 0. With the annotation `Cache[Text, V]` (`let sessions: Cache[Text, Session] = std.cache.new(1000, 3600.0)`) the values are checked: `set` takes a `V` and `get` and `remove` give a `V?`. Without it, `get` gives an `Option` of whatever was stored.
 
 ### `random`
 
@@ -1299,6 +1308,46 @@ std.ml.k_fold(n: Int, k: Int, seed: Int) -> List[(List[Int], List[Int])]
 ```
 
 The rows `0` to `n - 1` shuffled and cut in `k` folds, as scikit-learn's `KFold(k, shuffle=True)`: for each fold, the training rows and the test rows, each in increasing order, to give to `std.table.take`. The first `n % k` folds have one row more. At least 2 folds and a row for each.
+
+#### `std.ml.logistic_objective`
+
+```text
+std.ml.logistic_objective(x: Sparse, y: List[Int], theta: List[Float], classes: Int, c: Float) -> (Float, List[Float])
+```
+
+The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.
+
+#### `std.ml.grow_forest`
+
+```text
+std.ml.grow_forest(columns: List[List[Float]], y: List[Float], classes: Int, trees: Int, max_features: Int, max_depth: Int, seed: Int) -> List[(List[Int], List[Float], List[Int], List[Int], List[List[Float]])]
+```
+
+The trees of a random forest, grown in native code on every core: the inner loop of the forests of the `learn` package. `columns` has one list per feature; `y` holds the class numbers `0` to `classes - 1`, or the values when `classes` is 0 (regression). The seed of each tree is drawn from `seed` first, and each tree draws a bootstrap sample and, at each node, `max_features` features from its own generator; a node is split at the cut of the best decrease of gini impurity (classes) or squared error (values), half way between two values; `max_depth` 0 has no limit. Each tree is `(feature, threshold, left, right, value)`: node `i` splits on `feature[i]` at `threshold[i]` (`<=` goes to `left[i]`) or is a leaf when `feature[i]` is -1, and `value[i]` is the share of each class or the mean. The forest is the same on any number of cores.
+
+#### `std.ml.squared_hinge_objective`
+
+```text
+std.ml.squared_hinge_objective(x: Sparse, y: List[Float], w: List[Float], c: Float) -> (Float, List[Float])
+```
+
+The objective of a linear SVM with the squared hinge loss and its gradient: `|w|^2 / 2 + c * sum of max(0, 1 - y (w x + b))^2` for `y` of -1 or 1. `w` has one weight per feature and ends with the intercept `b`, which is penalized like the weights, as LinearSVC's `intercept_scaling=1`. The loop runs natively.
+
+#### `std.ml.lbfgs_direction`
+
+```text
+std.ml.lbfgs_direction(g: List[Float], steps: List[List[Float]], changes: List[List[Float]]) -> List[Float]
+```
+
+The search direction of L-BFGS for the gradient `g`, from the last steps of the parameters and the changes of the gradient that came with them, oldest first: the two-loop recursion of Nocedal, natively. With no step yet it is minus the gradient, scaled to at most 1 in each part. A solver written in Telvax keeps the steps and does the line search.
+
+#### `std.ml.lda_e_step`
+
+```text
+std.ml.lda_e_step(x: Sparse, exp_topic_word: List[Float], topics: Int, prior: Float, start: List[Float]) -> (List[Float], List[Float])
+```
+
+The variational E-step of Latent Dirichlet Allocation, as scikit-learn's: for each document of the counts `x`, from its `start` topic weights, at most 100 updates until they change by less than 1e-3 on average. `exp_topic_word` is exp(E[log beta]), one row of words per topic. Gives the topic weights of every document (row after row) and the statistics of every topic, which the M-step multiplies by `exp_topic_word`. The loop runs natively.
 
 #### `std.ml.mae`
 
@@ -1460,6 +1509,14 @@ std.io.println(text: Text)
 
 Writes the text and a new line. This is the `print` that needs no `std.` prefix.
 
+#### `std.io.read_stdin`
+
+```text
+std.io.read_stdin() -> Result[Text, Text]
+```
+
+Everything that comes on the standard input, until it ends, as text: a command that reads what is piped into it (`echo text | telvax run app.tvx`). An input that is not UTF-8 is an `Err`.
+
 ### `fs`
 
 Files. Needs the `fs.read` / `fs.write` permission.
@@ -1616,6 +1673,14 @@ std.env.get(name: Text) -> Text?
 
 The value of an environment variable, or `None` if it is not set. Needs `env`.
 
+#### `std.env.live`
+
+```text
+std.env.live() -> Bool
+```
+
+Whether the program runs against the real services (`--live`, or `TELVAX_LIVE=1` for a binary of `telvax build`) and not their offline stand-ins: a program can check a key as soon as it gets one, or say on its page which mode it is in. Needs no capability.
+
 ### `process`
 
 The running program.
@@ -1740,6 +1805,14 @@ std.plot.box(groups: Map[Text, List[Float]], title: Text) -> Text
 
 A box plot for each group, in the order of their names: the box from the first to the third quartile (linear interpolation, as NumPy's default), a line at the median, whiskers to the furthest values within 1.5 times the height of the box (Tukey), and the values beyond them as circles. Every group needs a value.
 
+#### `std.plot.scatter`
+
+```text
+std.plot.scatter(xs: List[Float], ys: List[Float], groups: List[Text], title: Text) -> Text
+```
+
+A point at each `(xs[i], ys[i])`. `groups` gives each point its group, as seaborn's `hue`: each group gets its own color and a line of the legend, in the order of their names. An empty `groups` draws every point in one color, with no legend. `xs`, `ys` and a non-empty `groups` have the same length. Petal length against width by species, for instance: `scatter(t.petal_length, t.petal_width, t.species, "Petals")`.
+
 #### `std.plot.axis_titles`
 
 ```text
@@ -1831,7 +1904,7 @@ The value as JSON text. `None` is `null` and `Some(x)` is just `x`. With `indent
 std.json.parse(text: Text) -> Result[T, Text]
 ```
 
-Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. The error says what did not fit.
+Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. A field typed `T?` may be left out of the object, and is `None`; any other missing field is an error. The error says what did not fit. Annotated `Result[Value, Text]` (`std.json.Value`), it reads any JSON, for data whose shape is only known as the program runs.
 
 ### `test`
 
@@ -1966,6 +2039,14 @@ std.http.client.put(url: Text, body: Text, headers: Map[Text, Text]) -> Result[H
 
 Like `post`, with a `PUT`. Needs `net`.
 
+#### `std.http.client.HttpResponse.new`
+
+```text
+std.http.client.HttpResponse.new(status: Int, body: Text | Bytes, headers: Map[Text, Text]) -> HttpResponse
+```
+
+An answer made by the program, for a test that replaces a call of `std.http.client` with `std.test.mock`: `std.test.mock("std.http.client.get", (url, headers) => Ok(HttpResponse.new(200, "{}", {})))`. The header names are kept in lower case, as an answer from a server has them.
+
 #### `std.http.Status.BadRequest`
 
 ```text
@@ -2094,6 +2175,48 @@ std.db.pgvector.PgVectorClient.connect(url: Text) -> PgVectorClient
 
 A vector store. With `--live` and a `postgres://` address it uses PostgreSQL with pgvector (needs `net`); otherwise it is a store in memory.
 
+### Other
+
+#### `std.onnx.load`
+
+```text
+std.onnx.load(path: Text) -> Result[OnnxModel, Text]
+```
+
+A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the telvax-onnx build only (the releases `telvax-onnx-*` and the image tag `-onnx`); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
+
+#### `std.onnx.ints`
+
+```text
+std.onnx.ints(values: List[Int], shape: List[Int]) -> OnnxValue
+```
+
+An `int64` tensor of `shape` with `values` in row-major order, for a model: token ids, attention masks, positions. The values fill the shape exactly, or it is an error that says both sizes.
+
+#### `std.onnx.floats`
+
+```text
+std.onnx.floats(values: List[Float], shape: List[Int]) -> OnnxValue
+```
+
+A `float32` tensor of `shape` with `values` in row-major order, for a model.
+
+#### `std.tokenize.load`
+
+```text
+std.tokenize.load(path: Text) -> Result[Tokenizer, Text]
+```
+
+A tokenizer from the `tokenizer.json` that Hugging Face models ship (WordPiece, BPE or unigram, with its normalization and special tokens), as `AutoTokenizer` loads it. In the telvax-onnx build only.
+
+#### `std.tokenize.sentencepiece`
+
+```text
+std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]
+```
+
+A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. In the telvax-onnx build only.
+
 ## Types
 
 ### `std.http.Request`
@@ -2103,6 +2226,7 @@ The request an `@endpoint` function is answering. Give the function a parameter 
 | Method | What it does |
 |---|---|
 | `header(name: Text) -> Text?` | The first value of the header, or `None`. The name is not case sensitive. |
+| `cookie(name: Text) -> Text?` | The value of a cookie the browser sent (from the `cookie` header), or `None`. The name is case sensitive, as cookies are. |
 | `method() -> Text` | The HTTP method, in capitals: `GET`, `POST`, ... |
 | `path() -> Text` | The path of the URL, as it was sent, without the query string. |
 | `body() -> Bytes` | The body as it came, whatever its content type (empty for `GET` and `DELETE`, and in a `@middleware`, which runs before the body is read). |
@@ -2131,6 +2255,8 @@ An answer with a status and headers, for an `@endpoint` function that returns mo
 |---|---|
 | `status(code: Int) -> Response` | The same answer with this status, from 100 to 599. Any other value is an HTTP 500. |
 | `header(name: Text, value: Text) -> Response` | The same answer with this header; it replaces one of the same name, `content-type` included. |
+| `set_cookie(name: Text, value: Text) -> Response` | The same answer with a cookie for the browser, with safe settings: `Path=/`, `HttpOnly` (scripts of the page cannot read it), `SameSite=Lax`, and no `Max-Age`, so it lasts until the browser closes. Each call adds one; `req.cookie(name)` reads it back on the next requests. The value is cookie text (no spaces, commas, semicolons, quotes or backslashes): encode anything else, with `std.encoding.base64` for instance. |
+| `set_cookie_with(name: Text, value: Text, max_age: Int, path: Text, http_only: Bool, secure: Bool, same_site: Text) -> Response` | `set_cookie` with every setting (RFC 6265): `max_age` in seconds (below 0 for a cookie of the session, 0 to delete it), the `path` it is sent for, `http_only`, `secure` (sent over HTTPS only), and `same_site` (`Strict`, `Lax`, or `None`, which needs `secure`). |
 
 ### `std.http.client.HttpResponse`
 
@@ -2144,6 +2270,24 @@ What `std.http.client` gives back: the status, the headers and the body. The bod
 | `headers() -> Map[Text, Text]` | Every header, with the names in lower case; one that came more than once is joined with a comma. |
 | `text() -> Result[Text, Text]` | The body read as UTF-8 text, or the position of the first byte that is not valid (use `bytes()` then). |
 | `bytes() -> Bytes` | The body as it came. |
+
+### `std.json.Value`
+
+Made by `std.json.parse` with the annotation `Result[Value, Text]`, or found inside another `Value`. JSON as it came: null, a Bool, a number, a text, a list or an object. Its methods read it without declaring a type first, for data whose fields change from one record to the next (a number in one, a text in another). `std.json.stringify` writes it as it is, and `std.table.from_json` turns a list of objects into a table.
+
+| Method | What it does |
+|---|---|
+| `get(key: Text) -> Value?` | The value of `key` in an object; `None` when it has no such key or is not an object. |
+| `at(i: Int) -> Value?` | The item at position `i` of a list; `None` when there is none or it is not a list. |
+| `as_text() -> Text?` | The text, when the value is a text. |
+| `as_float() -> Float?` | The number, when the value is a number. |
+| `as_int() -> Int?` | The number, when the value is a whole number (`3` or `3.0`). |
+| `as_bool() -> Bool?` | The Bool, when the value is one. |
+| `is_null() -> Bool` | Whether the value is `null`. |
+| `kind() -> Text` | What the value is: `null`, `bool`, `number`, `text`, `list` or `object`. |
+| `keys() -> List[Text]` | The keys of an object, in the order of the text; empty for anything else. |
+| `values() -> List[Value]` | The items of a list, or the values of an object in order; empty for anything else. |
+| `len() -> Int` | How many items a list has, keys an object has, or characters a text has; 0 for anything else. |
 
 ### `std.bytes.Bytes`
 
@@ -2191,6 +2335,50 @@ Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything l
 | `width() -> Int` | How many columns `transform` gives. |
 | `target() -> Text` | The column the model predicts. |
 
+### `std.onnx.OnnxModel`
+
+Made by `std.onnx.load(path)`: a model run by ONNX Runtime. In the telvax-onnx build only.
+
+| Method | What it does |
+|---|---|
+| `inputs() -> List[(Text, Text, List[Int])]` | The inputs of the model: name, element type (`float32`, `int64`...) and shape, `-1` for a dimension that is given at run time. |
+| `outputs() -> List[(Text, Text, List[Int])]` | The outputs of the model, as `inputs`. |
+| `run(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]` | Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other. |
+
+### `std.onnx.OnnxValue`
+
+A tensor for or from a model, kept as ONNX Runtime has it, so an output goes back in as an input (the cache of a decoder) without becoming a list. Made by `std.onnx.ints` and `std.onnx.floats`, or given by `run`.
+
+| Method | What it does |
+|---|---|
+| `shape() -> List[Int]` | The dimensions of the tensor. |
+| `kind() -> Text` | The element type: `float32`, `int64` or `bool`. |
+| `floats() -> List[Float]` | The values of a `float32` tensor, in row-major order. |
+| `ints() -> List[Int]` | The values of an `int64` or `bool` tensor, in row-major order. |
+| `top_k(k: Int, normalize: Text) -> List[List[(Int, Float)]]` | For each vector along the last dimension of a `float32` tensor (each row of the logits), its `k` largest values with their positions, largest first; a tie goes to the lower position. `normalize` is `none`, `softmax` or `log_softmax`, applied to each vector first. In native code: the step of a beam search over a vocabulary of 60,000 tokens, or the label of each token of a tagger. |
+| `take_rows(rows: List[Int]) -> OnnxValue` | The rows of the first dimension at `rows`, in that order, a row possibly more than once: the reordering of the cache of a decoder after a step of a beam search. |
+
+### `std.tokenize.Tokenizer`
+
+Made by `std.tokenize.load` or `std.tokenize.sentencepiece`: turns text into the ids a model takes, and back. In the telvax-onnx build only.
+
+| Method | What it does |
+|---|---|
+| `encode(text: Text) -> Result[Encoding, Text]` | The tokens of `text`, with the special tokens of the model. |
+| `decode(ids: List[Int], skip_special: Bool) -> Result[Text, Text]` | The text of `ids`, without the special tokens when `skip_special`. |
+| `id_of(token: Text) -> Int?` | The id of a token of the vocabulary (`</s>`, `<pad>`), or `None`. |
+
+### `std.tokenize.Encoding`
+
+What `Tokenizer.encode` made of a text: the ids, the tokens, where each one is in the text, and its word.
+
+| Method | What it does |
+|---|---|
+| `ids() -> List[Int]` | The ids of the tokens, for the model. |
+| `tokens() -> List[Text]` | The tokens as text. |
+| `offsets() -> List[(Int, Int)]` | Where each token is in the text: the position of its first character and of the one after its last, in characters (as spaCy's `start_char` and `end_char`). A special token has `(0, 0)`. |
+| `words() -> List[Int?]` | The word of the text each token belongs to, or `None` for a special token: the sub-words of one word have the same number. |
+
 ### `std.sparse.Sparse`
 
 Made by `std.sparse.from_rows`, `from_triplets` or `from_dense`. A matrix of `f32` in compressed sparse row form: each row keeps its values that are not zero, in order of column, so memory grows with the number of those and not with rows times columns. It does not change: each method gives a new matrix. The shape is not part of the type, so the sizes of `matvec` and `matmul` are checked when they run. The products, sums and scaling run in native code.
@@ -2231,7 +2419,7 @@ Made by `std.random.Generator.new(seed)`. The algorithm is documented and fixed:
 
 ### `std.cache.Cache`
 
-Made by `std.cache.new(max, ttl_seconds)`. Keys are `Text`. `get` and `set` count as a use of the key; an entry older than the ttl is not returned.
+Made by `std.cache.new(max, ttl_seconds)`. Keys are `Text`. Written `Cache[Text, V]` (or `Cache[V]`) in an annotation, its values are of type `V`: `set` checks them and `get` and `remove` give a `V?`. `get` and `set` count as a use of the key; an entry older than the ttl is not returned.
 
 | Method | What it does |
 |---|---|

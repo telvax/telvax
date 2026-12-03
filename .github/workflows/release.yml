@@ -6,7 +6,8 @@ name: Release
 # To release sooner, run this workflow by hand (Actions, Release, Run workflow). The pull request
 # titles (Conventional Commits) of everything since the latest tag pick the version, see
 # scripts/next-version.sh: `feat!:` is major, `feat:` minor, `fix:` and the rest patch. To choose a version yourself, raise `version` in the root
-# Cargo.toml above the latest tag. Put `[skip release]` in the title to merge without releasing.
+# Cargo.toml above the latest tag; a pre-release (1.0.0-rc.1) is chosen that way too, and the releases after it are
+# the next pre-releases (rc.2, ...) until Cargo.toml declares 1.0.0. Put `[skip release]` in the title to merge without releasing.
 # Pushing a `v*` tag by hand (or running the workflow) releases that tag.
 on:
   schedule:
@@ -34,8 +35,9 @@ jobs:
         with:
           fetch-depth: 0
       # The newest release before this run, for the documentation refresh of a week with nothing to release.
+      # SemVer precedence, not `git tag --sort=v:refname`, which puts v1.0.0-rc.1 above v1.0.0.
       - id: latest
-        run: echo "latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)" >> "$GITHUB_OUTPUT"
+        run: echo "latest=$(git tag -l 'v[0-9]*' | scripts/semver-max.sh)" >> "$GITHUB_OUTPUT"
       - id: tag
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
@@ -51,7 +53,7 @@ jobs:
           fi
           declared="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' Cargo.toml | head -n 1)"
           [ -n "$declared" ] || { echo "no workspace version found" >&2; exit 1; }
-          latest="$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)"
+          latest="$(git tag -l 'v[0-9]*' | scripts/semver-max.sh)"
           # Every commit since the latest tag counts, not only the head: a run that was cancelled while
           # it waited (see the concurrency above) leaves its commits to the next one.
           if [ -n "$latest" ]; then
@@ -91,12 +93,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: macos-latest, target: aarch64-apple-darwin }
+          # The profile of each system was chosen by measuring (#227, #235; run 45780369512 of "Build profiles"):
+          # Linux keeps `dist` (fat LTO), which is not on the critical path and gives the smallest binaries; macOS uses
+          # thin LTO, 2.5 to 3 times faster to build there for a binary about 10% larger, and rust-lld on arm64.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
+          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, lld: true }
           # Intel macOS is cross-compiled on the arm64 runner: the Intel runners are the scarcest and the slowest
           # (#230). Apple's toolchain builds for both architectures.
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin, lto: thin }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -118,7 +123,10 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
       # Every build names its target, so the cross-compiled one is built like the others.
       # Full build: SQL (DataFusion), Parquet and real services (about 50 MB).
-      - run: cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --target ${{ matrix.target }}
+      - run: cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --target ${{ matrix.target }} $LTO
+        env:
+          LTO: ${{ matrix.lto && format('--config=profile.dist.lto="{0}"', matrix.lto) || '' }}
+          RUSTFLAGS: ${{ matrix.lld && '-C linker=rust-lld -C linker-flavor=ld64.lld -C link-arg=--icf=safe' || '' }}
       # Lite build: no DataFusion or Parquet, so no SQL; tables, CSV and real services stay (about 10 MB).
       - run: >
           cargo build --release --locked -p telvax_cli --no-default-features --features live
@@ -171,8 +179,9 @@ jobs:
         run: scripts/set-version.sh "${TAG#v}"
         env:
           TAG: ${{ needs.plan.outputs.tag }}
-      # Full build: SQL (DataFusion), Parquet and real services (about 50 MB).
-      - run: cargo build --profile dist --locked -p telvax_cli -p telvax_pkg
+      # Full build: SQL (DataFusion), Parquet and real services. Thin LTO, measured faster here for a binary about 8%
+      # larger (#227).
+      - run: cargo build --profile dist --locked -p telvax_cli -p telvax_pkg '--config=profile.dist.lto="thin"'
       # Lite build: no DataFusion or Parquet, so no SQL; tables, CSV and real services stay (about 10 MB).
       - run: >
           cargo build --release --locked -p telvax_cli --no-default-features --features live
@@ -288,9 +297,11 @@ jobs:
   # Packages the VS Code extension at the release version, attaches the .vsix to the release and,
   # when the tokens exist, publishes it to the Visual Studio Marketplace and Open VSX.
   # Without VSCE_PAT / OVSX_PAT those two steps are skipped, so the job also works before the
-  # publisher accounts are set up.
+  # publisher accounts are set up. A pre-release (1.0.0-rc.1) has no extension: the Marketplace takes only
+  # MAJOR.MINOR.PATCH versions, and `vsce package` refuses the others.
   vscode:
     needs: [plan, publish]
+    if: ${{ !contains(needs.plan.outputs.tag, '-') }}
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.plan.outputs.tag }}
