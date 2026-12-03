@@ -58,9 +58,9 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "" }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
-          # No rust-lld here, unlike the Release workflow: the static ONNX Runtime needs ___isPlatformVersionAtLeast of the
-          # compiler runtime, which the linker of Apple has and rust-lld does not (undefined symbol, run 47206241664).
-          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin }
+          # The static ONNX Runtime needs ___isPlatformVersionAtLeast, which is in the clang runtime library that Rust does
+          # not link (undefined symbol with rust-lld in run 47206241664 and with the linker of Apple in run 47215244298).
+          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, clang_rt: true }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -80,10 +80,15 @@ jobs:
         env:
           TAG: ${{ needs.plan.outputs.tag }}
       - name: Build with the onnx feature
-        run: cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --features telvax_cli/onnx --target ${{ matrix.target }} $LTO
+        run: |
+          if [ "${{ matrix.clang_rt }}" = true ]; then
+            rt="$(clang --print-file-name=libclang_rt.osx.a)"
+            test -f "$rt" || { echo "::error::no libclang_rt.osx.a ($rt)"; exit 1; }
+            export RUSTFLAGS="-C link-arg=$rt"
+          fi
+          cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --features telvax_cli/onnx --target ${{ matrix.target }} $LTO
         env:
           LTO: ${{ matrix.lto && format('--config=profile.dist.lto="{0}"', matrix.lto) || '' }}
-          RUSTFLAGS: ${{ matrix.lld && '-C linker=rust-lld -C linker-flavor=ld64.lld -C link-arg=--icf=safe' || '' }}
       # A program that loads a model that is not there: in a build without the feature the error says it is not in
       # this build, in this one it says the file is missing.
       - name: The build has std.onnx
