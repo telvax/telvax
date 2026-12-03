@@ -8,11 +8,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
 # A minimal nightly; RUSTUP_TOOLCHAIN overrides rust-toolchain.toml so no other component is fetched.
 RUN rustup toolchain install nightly --profile minimal
 ENV RUSTUP_TOOLCHAIN=nightly
+# `--build-arg CARGO_FEATURES='--features telvax_cli/onnx'` builds the telvax-onnx image (release-onnx.yml).
+ARG CARGO_FEATURES=""
 WORKDIR /telvax
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/telvax/target \
-    cargo build --profile dist --locked -p telvax_cli -p telvax_pkg \
+    cargo build --profile dist --locked -p telvax_cli -p telvax_pkg ${CARGO_FEATURES} \
     && cp target/dist/telvax target/dist/tvpm /usr/local/bin/
 
 FROM debian:bookworm-slim
