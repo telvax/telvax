@@ -4086,7 +4086,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_accel"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "inkwell",
  "telvax_diagnostics",
@@ -4096,11 +4096,11 @@ dependencies = [
 
 [[package]]
 name = "telvax_ast"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 
 [[package]]
 name = "telvax_bench"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde_json",
  "telvax_hir",
@@ -4110,7 +4110,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_cli"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "rustyline",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_cluster"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "serde_json",
@@ -4153,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_codegen"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "inkwell",
  "libc",
@@ -4168,7 +4168,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_dap"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde_json",
  "telvax_diagnostics",
@@ -4180,14 +4180,14 @@ dependencies = [
 
 [[package]]
 name = "telvax_diagnostics"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "ariadne",
 ]
 
 [[package]]
 name = "telvax_doc"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "telvax_ast",
  "telvax_parser",
@@ -4195,14 +4195,14 @@ dependencies = [
 
 [[package]]
 name = "telvax_fmt"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "telvax_lexer",
 ]
 
 [[package]]
 name = "telvax_hir"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "telvax_ast",
  "telvax_diagnostics",
@@ -4211,14 +4211,14 @@ dependencies = [
 
 [[package]]
 name = "telvax_lexer"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "logos",
 ]
 
 [[package]]
 name = "telvax_lint"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "telvax_diagnostics",
  "telvax_hir",
@@ -4227,7 +4227,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_lsp"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_migrate"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "chumsky",
  "logos",
@@ -4255,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_mlir"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "melior",
  "telvax_diagnostics",
@@ -4266,7 +4266,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_modules"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde",
  "telvax_ast",
@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_parser"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "chumsky",
  "telvax_ast",
@@ -4289,7 +4289,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_pkg"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "flate2",
  "semver",
@@ -4308,7 +4308,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_repl"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "telvax_ast",
  "telvax_diagnostics",
@@ -4320,7 +4320,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_runtime"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "arrow",
  "arrow-flight",
@@ -4352,7 +4352,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_server"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "http-body-util",
@@ -4366,7 +4366,7 @@ dependencies = [
 
 [[package]]
 name = "telvax_wasm"
-version = "0.0.5"
+version = "1.0.0-rc.1"
 dependencies = [
  "serde_json",
  "telvax_diagnostics",
