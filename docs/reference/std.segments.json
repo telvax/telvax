@@ -584,7 +584,7 @@
 {"md": "\n\n### "},
 {"key": "heading.other", "en": "Other", "hash": "c9e494c8346b7cb5"},
 {"md": "\n\n#### `std.onnx.load`\n\n```text\nstd.onnx.load(path: Text) -> Result[OnnxModel, Text]\n```\n\n"},
-{"key": "fn.std::onnx::load", "en": "A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the build with the `onnx` feature only (`cargo install telvax_cli --features onnx`; there is no downloadable binary yet); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.", "hash": "e1b39fc5f5fcc8ca"},
+{"key": "fn.std::onnx::load", "en": "A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the `telvax-onnx` build only (the release assets `telvax-onnx-*` for Linux and macOS arm64, the image tag `-onnx`, or `cargo install telvax_cli --features onnx`); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.", "hash": "c1b9d1a35dda443f"},
 {"md": "\n\n#### `std.onnx.ints`\n\n```text\nstd.onnx.ints(values: List[Int], shape: List[Int]) -> OnnxValue\n```\n\n"},
 {"key": "fn.std::onnx::ints", "en": "An `int64` tensor of `shape` with `values` in row-major order, for a model: token ids, attention masks, positions. The values fill the shape exactly, or it is an error that says both sizes.", "hash": "5c25970ad6796db5"},
 {"md": "\n\n#### `std.onnx.floats`\n\n```text\nstd.onnx.floats(values: List[Float], shape: List[Int]) -> OnnxValue\n```\n\n"},
