@@ -1,0 +1,568 @@
+//! `std.onnx` and `std.tokenize` (#398): pretrained neural models run by ONNX Runtime, and the tokenizers they need.
+//!
+//! They are in the `telvax-onnx` build (the Cargo feature `onnx`), so the default and lite binaries do not grow; in
+//! another build every function is an error that names it, as `std.table.read_flight` does for `flight`.
+//!
+//! A model's inputs and outputs are `OnnxValue`s: tensors kept as ONNX Runtime has them, so an output goes back in as
+//! an input (the key-value cache of a decoder) without passing through Telvax lists. The operations a generation or a
+//! tagger needs on every step are native: `top_k` over the last dimension (a vocabulary of 60,000 at each step of a
+//! beam search) and `take_rows` (the reordering of the beams).
+
+use std::sync::Arc;
+
+use crate::RuntimeError;
+use crate::value::{Native, Value};
+
+fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
+    Err(RuntimeError::new(msg))
+}
+
+/// The data of a tensor: the element types the models of the ports use.
+#[derive(Debug, Clone)]
+pub enum Data {
+    F32(Arc<Vec<f32>>),
+    I64(Arc<Vec<i64>>),
+    Bool(Arc<Vec<bool>>),
+}
+
+/// A tensor for or from a model.
+#[derive(Debug, Clone)]
+pub struct OnnxValue {
+    pub shape: Vec<usize>,
+    pub data: Data,
+}
+
+impl OnnxValue {
+    fn len(&self) -> usize {
+        match &self.data {
+            Data::F32(v) => v.len(),
+            Data::I64(v) => v.len(),
+            Data::Bool(v) => v.len(),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match &self.data {
+            Data::F32(_) => "float32",
+            Data::I64(_) => "int64",
+            Data::Bool(_) => "bool",
+        }
+    }
+}
+
+fn ok(v: Value) -> Value {
+    Value::Ok(Box::new(v))
+}
+
+fn fail(v: Value) -> Value {
+    Value::Err(Box::new(v))
+}
+
+fn value(v: OnnxValue) -> Value {
+    Value::Native(Native::OnnxValue(Arc::new(v)))
+}
+
+fn want_onnx(v: &Value) -> Result<Arc<OnnxValue>, RuntimeError> {
+    match v {
+        Value::Native(Native::OnnxValue(t)) => Ok(t.clone()),
+        other => err(format!("expected an OnnxValue, found {}", other.type_name())),
+    }
+}
+
+fn want_shape(v: &Value, len: usize, what: &str) -> Result<Vec<usize>, RuntimeError> {
+    let dims: Vec<usize> = crate::std_impl::want_ints(v)?
+        .into_iter()
+        .map(|d| usize::try_from(d).map_err(|_| RuntimeError::new(format!("{what}: a dimension is {d}"))))
+        .collect::<Result<_, _>>()?;
+    let size: usize = dims.iter().product();
+    if size != len {
+        return err(format!("{what}: {len} value(s) for the shape {dims:?}, which holds {size}"));
+    }
+    Ok(dims)
+}
+
+/// `std.onnx.ints(values, shape)` and `std.onnx.floats(values, shape)`: the inputs of a model.
+pub fn make(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+    match name {
+        "ints" => {
+            let v = crate::std_impl::want_ints(&args[0])?;
+            let shape = want_shape(&args[1], v.len(), "std.onnx.ints")?;
+            Ok(value(OnnxValue { shape, data: Data::I64(Arc::new(v)) }))
+        }
+        "floats" => {
+            let v: Vec<f32> = crate::std_impl::want_floats(&args[0])?.into_iter().map(|x| x as f32).collect();
+            let shape = want_shape(&args[1], v.len(), "std.onnx.floats")?;
+            Ok(value(OnnxValue { shape, data: Data::F32(Arc::new(v)) }))
+        }
+        _ => err(format!("std.onnx has no function `{name}`")),
+    }
+}
+
+/// The methods of an `OnnxValue`.
+pub fn value_method(t: &OnnxValue, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+    let ints = |v: Vec<i64>| Value::vec(v.into_iter().map(Value::Int).collect());
+    match name {
+        "shape" => Ok(ints(t.shape.iter().map(|d| *d as i64).collect())),
+        "kind" => Ok(Value::str(t.kind())),
+        "floats" => match &t.data {
+            Data::F32(v) => Ok(Value::vec(v.iter().map(|x| Value::Float(f64::from(*x))).collect())),
+            _ => err(format!("OnnxValue.floats: the tensor is {}", t.kind())),
+        },
+        "ints" => match &t.data {
+            Data::I64(v) => Ok(ints(v.to_vec())),
+            Data::Bool(v) => Ok(ints(v.iter().map(|b| i64::from(*b)).collect())),
+            Data::F32(_) => err("OnnxValue.ints: the tensor is float32"),
+        },
+        "top_k" => {
+            let k = crate::std_impl::want_i64(&args[0])?;
+            let normalize = crate::std_impl::want_str(&args[1])?;
+            top_k(t, k, &normalize)
+        }
+        "take_rows" => {
+            let rows = crate::std_impl::want_ints(&args[0])?;
+            take_rows(t, &rows)
+        }
+        _ => err(format!("OnnxValue has no method `{name}`")),
+    }
+}
+
+/// For every vector along the last dimension, the `k` largest values and their positions, largest first (a tie goes
+/// to the lower position). `normalize` is "none", "softmax" or "log_softmax", applied to each vector first.
+fn top_k(t: &OnnxValue, k: i64, normalize: &str) -> Result<Value, RuntimeError> {
+    let Data::F32(data) = &t.data else {
+        return err(format!("OnnxValue.top_k: the tensor is {}, it has to be float32", t.kind()));
+    };
+    if !matches!(normalize, "none" | "softmax" | "log_softmax") {
+        return err(format!("OnnxValue.top_k: normalize is `{normalize}`; it is none, softmax or log_softmax"));
+    }
+    let width = *t.shape.last().unwrap_or(&1);
+    if width == 0 || k < 1 {
+        return err("OnnxValue.top_k: k has to be 1 or more, over a dimension that is not empty");
+    }
+    let k = (k as usize).min(width);
+    let mut out = Vec::new();
+    for row in data.chunks(width) {
+        let (shift, log_total) = match normalize {
+            "none" => (0.0f64, 0.0f64),
+            _ => {
+                let top = row.iter().fold(f32::NEG_INFINITY, |m, x| m.max(*x)) as f64;
+                let total: f64 = row.iter().map(|x| (f64::from(*x) - top).exp()).sum();
+                (top, total.ln())
+            }
+        };
+        let mut idx: Vec<usize> = (0..width).collect();
+        idx.select_nth_unstable_by(k - 1, |a, b| row[*b].total_cmp(&row[*a]).then(a.cmp(b)));
+        idx.truncate(k);
+        idx.sort_by(|a, b| row[*b].total_cmp(&row[*a]).then(a.cmp(b)));
+        let pairs = idx
+            .into_iter()
+            .map(|i| {
+                let x = f64::from(row[i]);
+                let v = match normalize {
+                    "none" => x,
+                    "softmax" => (x - shift - log_total).exp(),
+                    _ => x - shift - log_total,
+                };
+                Value::Tuple(Arc::new(vec![Value::Int(i as i64), Value::Float(v)]))
+            })
+            .collect();
+        out.push(Value::vec(pairs));
+    }
+    Ok(Value::vec(out))
+}
+
+/// The rows of the first dimension at `rows`, in that order (a row may come more than once).
+fn take_rows(t: &OnnxValue, rows: &[i64]) -> Result<Value, RuntimeError> {
+    let first = *t.shape.first().unwrap_or(&0);
+    let size = if first == 0 { 0 } else { t.len() / first };
+    for r in rows {
+        if *r < 0 || *r as usize >= first {
+            return err(format!("OnnxValue.take_rows: row {r} of a tensor of {first} row(s)"));
+        }
+    }
+    fn pick<T: Clone>(v: &[T], rows: &[i64], size: usize) -> Vec<T> {
+        let mut out = Vec::with_capacity(rows.len() * size);
+        for r in rows {
+            let r = *r as usize;
+            out.extend_from_slice(&v[r * size..(r + 1) * size]);
+        }
+        out
+    }
+    let data = match &t.data {
+        Data::F32(v) => Data::F32(Arc::new(pick(v, rows, size))),
+        Data::I64(v) => Data::I64(Arc::new(pick(v, rows, size))),
+        Data::Bool(v) => Data::Bool(Arc::new(pick(v, rows, size))),
+    };
+    let mut shape = t.shape.clone();
+    if let Some(d) = shape.first_mut() {
+        *d = rows.len();
+    }
+    Ok(value(OnnxValue { shape, data }))
+}
+
+#[cfg(feature = "onnx")]
+pub use enabled::*;
+#[cfg(not(feature = "onnx"))]
+pub use disabled::*;
+
+#[cfg(not(feature = "onnx"))]
+mod disabled {
+    use super::*;
+
+    const NEEDS: &str =
+        "std.onnx and std.tokenize are in the telvax-onnx build of Telvax (releases `telvax-onnx-*`, image tag `-onnx`)";
+
+    #[derive(Debug)]
+    pub struct ModelVal;
+    #[derive(Debug)]
+    pub struct TokenizerVal;
+    #[derive(Debug)]
+    pub struct EncodingVal;
+
+    pub fn call(_name: &str, _args: &[Value]) -> Result<Value, RuntimeError> {
+        err(NEEDS)
+    }
+    pub fn model_method(_m: &ModelVal, _name: &str, _args: &[Value]) -> Result<Value, RuntimeError> {
+        err(NEEDS)
+    }
+    pub fn tokenizer_method(_t: &TokenizerVal, _name: &str, _args: &[Value]) -> Result<Value, RuntimeError> {
+        err(NEEDS)
+    }
+    pub fn encoding_method(_e: &EncodingVal, _name: &str, _args: &[Value]) -> Result<Value, RuntimeError> {
+        err(NEEDS)
+    }
+}
+
+#[cfg(feature = "onnx")]
+mod enabled {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    use ort::session::Session;
+    use ort::session::builder::GraphOptimizationLevel;
+    use ort::value::{DynValue, Tensor, TensorElementType, ValueType};
+
+    /// A model loaded by ONNX Runtime. `run` takes `&mut Session`, so calls on one model wait for each other; a
+    /// service that needs more at once loads the model more than once.
+    pub struct ModelVal {
+        session: Mutex<Session>,
+        inputs: Vec<(String, String, Vec<i64>)>,
+        outputs: Vec<(String, String, Vec<i64>)>,
+    }
+
+    impl std::fmt::Debug for ModelVal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "OnnxModel({} inputs, {} outputs)", self.inputs.len(), self.outputs.len())
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct TokenizerVal(pub tokenizers::Tokenizer);
+
+    #[derive(Debug)]
+    pub struct EncodingVal {
+        ids: Vec<i64>,
+        tokens: Vec<String>,
+        offsets: Vec<(i64, i64)>,
+        words: Vec<Option<i64>>,
+    }
+
+    fn environment() -> Result<&'static ort::environment::Environment, RuntimeError> {
+        static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+        ENV.get_or_init(|| ort::init().with_name("telvax").build().map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| RuntimeError::new(format!("ONNX Runtime did not start: {e}")))
+    }
+
+    fn describe(t: &ValueType) -> (String, Vec<i64>) {
+        match t {
+            ValueType::Tensor { ty, shape, .. } => (format!("{ty:?}").to_lowercase(), shape.iter().copied().collect()),
+            other => (format!("{other:?}"), Vec::new()),
+        }
+    }
+
+    pub fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        match name {
+            "std::onnx::load" => {
+                let path = crate::std_impl::want_str(&args[0])?;
+                let threads = std::thread::available_parallelism().map_or(1, |p| p.get());
+                let built = (|| -> Result<Session, String> {
+                    let b = Session::builder(environment().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                    let b = b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|e| e.to_string())?;
+                    let mut b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
+                    b.commit_from_file(&*path).map_err(|e| e.to_string())
+                })();
+                Ok(match built {
+                    Ok(session) => {
+                        let io = |outlets: &[ort::value::Outlet]| {
+                            outlets
+                                .iter()
+                                .map(|o| {
+                                    let (ty, shape) = describe(o.dtype());
+                                    (o.name().to_string(), ty, shape)
+                                })
+                                .collect()
+                        };
+                        let (inputs, outputs) = (io(session.inputs()), io(session.outputs()));
+                        ok(Value::Native(Native::OnnxModel(Arc::new(ModelVal {
+                            session: Mutex::new(session),
+                            inputs,
+                            outputs,
+                        }))))
+                    }
+                    Err(e) => fail(Value::str(format!("cannot load the model {path}: {e}"))),
+                })
+            }
+            "std::tokenize::load" => {
+                let path = crate::std_impl::want_str(&args[0])?;
+                Ok(match tokenizers::Tokenizer::from_file(&*path) {
+                    Ok(t) => ok(Value::Native(Native::Tokenizer(Arc::new(TokenizerVal(t))))),
+                    Err(e) => fail(Value::str(format!("cannot read the tokenizer {path}: {e}"))),
+                })
+            }
+            "std::tokenize::sentencepiece" => {
+                let (model, vocab) = (crate::std_impl::want_str(&args[0])?, crate::std_impl::want_str(&args[1])?);
+                Ok(match sentencepiece(&model, &vocab) {
+                    Ok(t) => ok(Value::Native(Native::Tokenizer(Arc::new(TokenizerVal(t))))),
+                    Err(e) => fail(Value::str(e)),
+                })
+            }
+            _ => err(format!("no function `{name}`")),
+        }
+    }
+
+    /// A unigram tokenizer from a SentencePiece model (`source.spm`) and the vocabulary of the model (`vocab.json`), as
+    /// Marian ships them: the pieces and their scores come from the `.spm`, the ids from `vocab.json` (Marian numbers
+    /// the pieces its own way), and `</s>` is added at the end, as `MarianTokenizer` does.
+    fn sentencepiece(model: &str, vocab: &str) -> Result<tokenizers::Tokenizer, String> {
+        use tokenizers::models::unigram::Unigram;
+        let bytes = std::fs::read(model).map_err(|e| format!("cannot read {model}: {e}"))?;
+        let pieces = spm_pieces(&bytes).map_err(|e| format!("{model} is not a SentencePiece model: {e}"))?;
+        let ids: std::collections::HashMap<String, u32> =
+            serde_json::from_slice(&std::fs::read(vocab).map_err(|e| format!("cannot read {vocab}: {e}"))?)
+                .map_err(|e| format!("{vocab} is not a vocabulary: {e}"))?;
+        let unk = ids.get("<unk>").copied().unwrap_or(1);
+        // The unigram model of the tokenizers crate numbers pieces by position: lay them out by their Marian id.
+        let size = ids.values().max().map_or(0, |m| *m as usize + 1);
+        let mut vocab_scores = vec![("<unused>".to_string(), -1e9f64); size];
+        for (piece, score) in &pieces {
+            if let Some(id) = ids.get(piece) {
+                vocab_scores[*id as usize] = (piece.clone(), *score);
+            }
+        }
+        for (piece, id) in &ids {
+            if vocab_scores[*id as usize].0 == "<unused>" {
+                vocab_scores[*id as usize] = (piece.clone(), -1e9);
+            }
+        }
+        let unigram = Unigram::from(vocab_scores, Some(unk as usize), true).map_err(|e| e.to_string())?;
+        let mut t = tokenizers::Tokenizer::new(unigram);
+        t.with_pre_tokenizer(Some(tokenizers::pre_tokenizers::metaspace::Metaspace::default()));
+        t.with_decoder(Some(tokenizers::decoders::metaspace::Metaspace::default()));
+        let eos = ids.get("</s>").copied().unwrap_or(0);
+        let post = tokenizers::processors::template::TemplateProcessing::builder()
+            .try_single("$A </s>")
+            .and_then(|b| b.special_tokens(vec![("</s>", eos)]).build().map_err(|e| e.to_string()))
+            .map_err(|e| e.to_string())?;
+        t.with_post_processor(Some(post));
+        Ok(t)
+    }
+
+    /// The pieces and scores of a SentencePiece `ModelProto` (field 1, repeated `SentencePiece` with `piece` = 1 and
+    /// `score` = 2), read from the protobuf bytes.
+    fn spm_pieces(b: &[u8]) -> Result<Vec<(String, f64)>, String> {
+        fn varint(b: &[u8], i: &mut usize) -> Result<u64, String> {
+            let (mut v, mut s) = (0u64, 0);
+            loop {
+                let byte = *b.get(*i).ok_or("truncated")?;
+                *i += 1;
+                v |= u64::from(byte & 0x7f) << s;
+                if byte & 0x80 == 0 {
+                    return Ok(v);
+                }
+                s += 7;
+            }
+        }
+        fn skip(b: &[u8], i: &mut usize, wire: u64) -> Result<(), String> {
+            match wire {
+                0 => varint(b, i).map(|_| ()),
+                1 => {
+                    *i += 8;
+                    Ok(())
+                }
+                2 => {
+                    let n = varint(b, i)? as usize;
+                    *i += n;
+                    Ok(())
+                }
+                5 => {
+                    *i += 4;
+                    Ok(())
+                }
+                _ => Err(format!("wire type {wire}")),
+            }
+        }
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            let key = varint(b, &mut i)?;
+            let (field, wire) = (key >> 3, key & 7);
+            if field == 1 && wire == 2 {
+                let n = varint(b, &mut i)? as usize;
+                let end = i + n;
+                let (mut piece, mut score) = (String::new(), 0f64);
+                while i < end {
+                    let k = varint(b, &mut i)?;
+                    match (k >> 3, k & 7) {
+                        (1, 2) => {
+                            let m = varint(b, &mut i)? as usize;
+                            piece = String::from_utf8_lossy(&b[i..i + m]).into_owned();
+                            i += m;
+                        }
+                        (2, 5) => {
+                            score = f64::from(f32::from_le_bytes(b[i..i + 4].try_into().map_err(|_| "score")?));
+                            i += 4;
+                        }
+                        (_, w) => skip(b, &mut i, w)?,
+                    }
+                }
+                out.push((piece, score));
+            } else {
+                skip(b, &mut i, wire)?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn io_list(io: &[(String, String, Vec<i64>)]) -> Value {
+        Value::vec(
+            io.iter()
+                .map(|(n, t, s)| {
+                    Value::Tuple(Arc::new(vec![
+                        Value::str(n.as_str()),
+                        Value::str(t.as_str()),
+                        Value::vec(s.iter().map(|d| Value::Int(*d)).collect()),
+                    ]))
+                })
+                .collect(),
+        )
+    }
+
+    fn to_ort(v: &OnnxValue) -> Result<DynValue, RuntimeError> {
+        let shape: Vec<i64> = v.shape.iter().map(|d| *d as i64).collect();
+        let made = match &v.data {
+            Data::F32(d) => Tensor::from_array((shape, d.to_vec())).map(|t| t.into_dyn()),
+            Data::I64(d) => Tensor::from_array((shape, d.to_vec())).map(|t| t.into_dyn()),
+            Data::Bool(d) => Tensor::from_array((shape, d.to_vec())).map(|t| t.into_dyn()),
+        };
+        made.map_err(|e| RuntimeError::new(format!("OnnxModel.run: an input could not be made: {e}")))
+    }
+
+    fn from_ort(name: &str, v: &DynValue) -> Result<OnnxValue, String> {
+        let ValueType::Tensor { ty, .. } = v.dtype() else {
+            return Err(format!("the output {name} is not a tensor"));
+        };
+        let shape_of = |s: &ort::value::Shape| s.iter().map(|d| *d as usize).collect::<Vec<_>>();
+        match ty {
+            TensorElementType::Float32 => {
+                let (s, d) = v.try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+                Ok(OnnxValue { shape: shape_of(s), data: Data::F32(Arc::new(d.to_vec())) })
+            }
+            TensorElementType::Int64 => {
+                let (s, d) = v.try_extract_tensor::<i64>().map_err(|e| e.to_string())?;
+                Ok(OnnxValue { shape: shape_of(s), data: Data::I64(Arc::new(d.to_vec())) })
+            }
+            TensorElementType::Bool => {
+                let (s, d) = v.try_extract_tensor::<bool>().map_err(|e| e.to_string())?;
+                Ok(OnnxValue { shape: shape_of(s), data: Data::Bool(Arc::new(d.to_vec())) })
+            }
+            other => Err(format!("the output {name} is {other:?}; float32, int64 and bool are supported")),
+        }
+    }
+
+    pub fn model_method(m: &ModelVal, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        match name {
+            "inputs" => Ok(io_list(&m.inputs)),
+            "outputs" => Ok(io_list(&m.outputs)),
+            "run" => {
+                let Value::Map(map) = &args[0] else {
+                    return err("OnnxModel.run takes a Map[Text, OnnxValue]");
+                };
+                let mut inputs: Vec<(String, DynValue)> = Vec::new();
+                for (k, v) in map.entries() {
+                    let crate::value::MapKey::Str(key) = k else {
+                        return err("OnnxModel.run: the names of the inputs are Text");
+                    };
+                    let key = key.to_string();
+                    inputs.push((key, to_ort(&*want_onnx(&v)?)?));
+                }
+                let mut session = m.session.lock().unwrap_or_else(|e| e.into_inner());
+                let ran = session.run(inputs);
+                Ok(match ran {
+                    Ok(outputs) => {
+                        let mut pairs = Vec::new();
+                        for (name, v) in outputs.iter() {
+                            match from_ort(name, &v) {
+                                Ok(t) => pairs.push((crate::value::MapKey::Str(Arc::from(name)), value(t))),
+                                Err(e) => return Ok(fail(Value::str(e))),
+                            }
+                        }
+                        ok(Value::map(pairs))
+                    }
+                    Err(e) => fail(Value::str(format!("the model failed: {e}"))),
+                })
+            }
+            _ => err(format!("OnnxModel has no method `{name}`")),
+        }
+    }
+
+    pub fn tokenizer_method(t: &TokenizerVal, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        match name {
+            "encode" => {
+                let text = crate::std_impl::want_str(&args[0])?;
+                Ok(match t.0.encode(&*text, true) {
+                    Ok(e) => {
+                        // Character offsets, as spaCy's start_char and end_char: the tokenizer gives bytes.
+                        let chars: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+                        let to_char = |b: usize| chars.partition_point(|x| *x < b) as i64;
+                        ok(Value::Native(Native::Encoding(Arc::new(EncodingVal {
+                            ids: e.get_ids().iter().map(|i| i64::from(*i)).collect(),
+                            tokens: e.get_tokens().to_vec(),
+                            offsets: e.get_offsets().iter().map(|(a, b)| (to_char(*a), to_char(*b))).collect(),
+                            words: e.get_word_ids().iter().map(|w| w.map(i64::from)).collect(),
+                        }))))
+                    }
+                    Err(e) => fail(Value::str(format!("cannot encode the text: {e}"))),
+                })
+            }
+            "decode" => {
+                let ids: Vec<u32> = crate::std_impl::want_ints(&args[0])?.into_iter().map(|i| i as u32).collect();
+                let skip = crate::std_impl::want_bool(&args[1])?;
+                Ok(match t.0.decode(&ids, skip) {
+                    Ok(s) => ok(Value::str(s)),
+                    Err(e) => fail(Value::str(format!("cannot decode the ids: {e}"))),
+                })
+            }
+            "id_of" => {
+                let token = crate::std_impl::want_str(&args[0])?;
+                Ok(Value::option(t.0.token_to_id(&token).map(|i| Value::Int(i64::from(i)))))
+            }
+            _ => err(format!("Tokenizer has no method `{name}`")),
+        }
+    }
+
+    pub fn encoding_method(e: &EncodingVal, name: &str, _args: &[Value]) -> Result<Value, RuntimeError> {
+        Ok(match name {
+            "ids" => Value::vec(e.ids.iter().map(|i| Value::Int(*i)).collect()),
+            "tokens" => Value::vec(e.tokens.iter().map(|t| Value::str(t.as_str())).collect()),
+            "offsets" => Value::vec(
+                e.offsets
+                    .iter()
+                    .map(|(a, b)| Value::Tuple(Arc::new(vec![Value::Int(*a), Value::Int(*b)])))
+                    .collect(),
+            ),
+            "words" => Value::vec(e.words.iter().map(|w| Value::option(w.map(Value::Int))).collect()),
+            _ => return err(format!("Encoding has no method `{name}`")),
+        })
+    }
+}

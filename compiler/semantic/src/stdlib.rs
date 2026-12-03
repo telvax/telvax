@@ -1031,6 +1031,138 @@ fn sparse() -> Ty {
     named("Sparse")
 }
 
+// ---- std.onnx and std.tokenize (#398) ----
+
+/// `std.io.read_stdin()`.
+fn read_stdin(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(result_of(s(), s()))
+}
+
+fn onnx_value() -> Ty {
+    named("OnnxValue")
+}
+
+fn ints_ty() -> Ty {
+    vec_of(Ty::Prim(Prim::I64))
+}
+
+/// `std.onnx.ints(values, shape)` / `floats(values, shape)`.
+fn onnx_make_ints(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &ints_ty())?;
+    want(args, 1, &ints_ty())?;
+    Ok(onnx_value())
+}
+
+fn onnx_make_floats(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_number_list(args, 0)?;
+    want(args, 1, &ints_ty())?;
+    Ok(onnx_value())
+}
+
+/// `std.onnx.load(path)`.
+fn onnx_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("OnnxModel"), s()))
+}
+
+/// `std.tokenize.load(path)`.
+fn tokenize_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Tokenizer"), s()))
+}
+
+/// `std.tokenize.sentencepiece(model, vocab)`.
+fn tokenize_spm(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(named("Tokenizer"), s()))
+}
+
+fn onnx_io(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(Ty::Tuple(vec![s(), s(), ints_ty()])))
+}
+
+fn onnx_run(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    let inputs = Ty::Map(Box::new(s()), Box::new(onnx_value()));
+    want(args, 0, &inputs)?;
+    Ok(result_of(inputs, s()))
+}
+
+fn onnx_shape(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(ints_ty())
+}
+
+fn onnx_kind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(s())
+}
+
+fn onnx_floats(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+fn onnx_top_k(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(vec_of(vec_of(Ty::Tuple(vec![Ty::Prim(Prim::I64), Ty::Prim(Prim::F64)]))))
+}
+
+fn onnx_take_rows(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &ints_ty())?;
+    Ok(onnx_value())
+}
+
+fn tokenizer_encode(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Encoding"), s()))
+}
+
+fn tokenizer_decode(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &ints_ty())?;
+    want(args, 1, &Ty::Prim(Prim::Bool))?;
+    Ok(result_of(s(), s()))
+}
+
+fn tokenizer_id_of(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(option_of(Ty::Prim(Prim::I64)))
+}
+
+fn encoding_ids(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(ints_ty())
+}
+
+fn encoding_tokens(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
+}
+
+fn encoding_offsets(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(Ty::Tuple(vec![Ty::Prim(Prim::I64), Ty::Prim(Prim::I64)])))
+}
+
+fn encoding_words(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(option_of(Ty::Prim(Prim::I64))))
+}
+
 fn f32_tensor(dims: Vec<Dim>) -> Ty {
     Ty::Tensor {
         elem: Box::new(Ty::Prim(Prim::F32)),
@@ -2977,6 +3109,11 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
     ("std::ml::lda_e_step", sig(ml_lda_e_step)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
+    ("std::onnx::load", sig(onnx_load)),
+    ("std::onnx::ints", sig(onnx_make_ints)),
+    ("std::onnx::floats", sig(onnx_make_floats)),
+    ("std::tokenize::load", sig(tokenize_load)),
+    ("std::tokenize::sentencepiece", sig(tokenize_spm)),
     ("std::ml::lbfgs_direction", sig(ml_lbfgs_direction)),
     ("std::ml::mae", sig(ml_regression)),
     ("std::ml::mse", sig(ml_regression)),
@@ -3212,6 +3349,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     ("std::io::print", sig(print)),
     ("std::io::println", sig(print)),
+    ("std::io::read_stdin", sig(read_stdin)),
     ("std::http::Response::new", sig(response_new)),
     ("std::http::Response::text", sig(response_text)),
     ("std::http::Response::html", sig(response_text)),
@@ -3267,6 +3405,22 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Features", "names", sig(no_args_texts)),
     ("Features", "width", sig(sparse_int)),
     ("Features", "target", sig(no_args_text)),
+    ("OnnxModel", "inputs", sig(onnx_io)),
+    ("OnnxModel", "outputs", sig(onnx_io)),
+    ("OnnxModel", "run", sig(onnx_run)),
+    ("OnnxValue", "shape", sig(onnx_shape)),
+    ("OnnxValue", "kind", sig(onnx_kind)),
+    ("OnnxValue", "floats", sig(onnx_floats)),
+    ("OnnxValue", "ints", sig(encoding_ids)),
+    ("OnnxValue", "top_k", sig(onnx_top_k)),
+    ("OnnxValue", "take_rows", sig(onnx_take_rows)),
+    ("Tokenizer", "encode", sig(tokenizer_encode)),
+    ("Tokenizer", "decode", sig(tokenizer_decode)),
+    ("Tokenizer", "id_of", sig(tokenizer_id_of)),
+    ("Encoding", "ids", sig(encoding_ids)),
+    ("Encoding", "tokens", sig(encoding_tokens)),
+    ("Encoding", "offsets", sig(encoding_offsets)),
+    ("Encoding", "words", sig(encoding_words)),
     ("Sparse", "rows", sig(sparse_int)),
     ("Sparse", "cols", sig(sparse_int)),
     ("Sparse", "nnz", sig(sparse_int)),
@@ -3369,6 +3523,10 @@ const TYPES: &[&str] = &[
     "std::cache::Cache",
     "std::random::Generator",
     "std::sparse::Sparse",
+    "std::onnx::OnnxModel",
+    "std::onnx::OnnxValue",
+    "std::tokenize::Tokenizer",
+    "std::tokenize::Encoding",
     "std::ml::Scaler",
     "std::ml::LabelEncoder",
     "std::ml::Features",
