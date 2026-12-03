@@ -1,6 +1,33 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
+
+Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
+criterion was that every repository of [thentsation](https://github.com/thentsation) (except `eigrel` and
+`eigrel-planning`) runs in Telvax and each port is faster than its Python: they do, measured by `benchmarks/ports/`.
+This section lists everything since 0.49.0.
+
+* **Pretrained models: `std.onnx` and `std.tokenize`, in a build with the `onnx` feature:** `std.onnx.load` runs a model
+  exported to ONNX (with Optimum, from PyTorch or Hugging Face) on ONNX Runtime, on the CPU and on every core; the tensors
+  stay native between calls (`OnnxValue`, with `top_k` and `take_rows` for the steps of a beam search), and
+  `std.tokenize` reads a `tokenizer.json` or a SentencePiece model. The default and `lite` builds leave them out, and in
+  them every function is an error that says so. Build it with `cargo install telvax_cli --features onnx`; a downloadable
+  binary and image are not published yet. See the guide "Running pretrained models". This closes #398.
+
+* **The packages `marian` and `ner`, over `std.onnx`:** `marian` translates with the `opus-mt` MarianMT models (the beam
+  search of `generate`, with the key-value cache of the decoder), identical to `transformers` on 50 of 50 sentences
+  English to Spanish; `ner` finds named entities with a token-classification model (the `simple` aggregation of the
+  pipeline), with the same spans, labels and scores. They are the repositories `telvax/marian` and `telvax/ner`. This
+  closes #399 and #400.
+
+* **Bedrock, DynamoDB and SQS in the `aws` package:** `aws.bedrock` (`converse` and `converse_stream`), `aws.dynamodb`
+  (`get_item`, `put_item`, `query`) and `aws.sqs` (`send_message`, `receive_messages`, `delete_message`), over the same
+  SigV4 signer and credential chain as S3, and each with `AWS_ENDPOINT_URL_<SERVICE>` for a stand-in. This closes #389.
+
+* **Every repository of thentsation runs in Telvax, and faster than its Python:** the eleven ports (sentiment analysis,
+  tweets, sales prediction, BNDES, the Gemini chat, the serverless chatbot, the three iris projects, the translator and
+  the pseudonymizer) are measured by `benchmarks/ports/` end to end, from 1.3 times (the tweets) to far more (the chat's
+  cold start, 26 s against 0.05 s). This is the criterion of #251 for 1.0.0.
 
 * **The Dockerfiles of `--dockerfile` run on `distroless/base-nossl-debian12`:** the binary links only libc, libm and
   libgcc_s, and the libssl3 of `cc-debian12` carries a HIGH CVE that image scanners stop on (the first deploy of a
