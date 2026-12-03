@@ -22,6 +22,7 @@ pub mod rich;
 mod services;
 mod show;
 mod sparse;
+mod onnx;
 mod std_impl;
 mod table;
 mod tensor;

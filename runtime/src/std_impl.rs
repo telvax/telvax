@@ -283,7 +283,7 @@ fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
     Err(RuntimeError::new(msg))
 }
 
-fn want_str(v: &Value) -> Result<Arc<str>, RuntimeError> {
+pub(crate) fn want_str(v: &Value) -> Result<Arc<str>, RuntimeError> {
     match v {
         Value::Str(s) => Ok(s.clone()),
         other => err(format!("expected a Text, found {}", other.type_name())),
@@ -300,7 +300,7 @@ fn portable(path: String) -> String {
     }
 }
 
-fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
+pub(crate) fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
     match v {
         Value::Vec(items) => Ok(items.snapshot()),
         other => err(format!("expected a List, found {}", other.type_name())),
@@ -676,7 +676,7 @@ fn cookie_line(
     Ok(line)
 }
 
-fn want_bool(v: &Value) -> Result<bool, RuntimeError> {
+pub(crate) fn want_bool(v: &Value) -> Result<bool, RuntimeError> {
     match v {
         Value::Bool(b) => Ok(*b),
         other => err(format!("expected a Bool, found {}", other.type_name())),
@@ -766,6 +766,14 @@ pub(crate) fn call_function(
     interp.require(path)?;
     if path.starts_with("std::ml::") {
         return crate::ml::call(path, &args);
+    }
+    if let Some(f) = path.strip_prefix("std::onnx::")
+        && matches!(f, "ints" | "floats")
+    {
+        return crate::onnx::make(f, &args);
+    }
+    if path.starts_with("std::onnx::") || path.starts_with("std::tokenize::") {
+        return crate::onnx::call(path, &args);
     }
     if path.starts_with("std::sparse::") {
         return crate::sparse::call(path, &args);
@@ -1801,6 +1809,13 @@ pub(crate) fn call_function(
         "std::io::println" => interp
             .write_out(&format!("{}\n", want_str(&args[0])?))
             .map(|()| Value::Unit),
+        "std::io::read_stdin" => {
+            let mut text = String::new();
+            Ok(match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                Ok(_) => Value::Ok(Box::new(Value::str(text))),
+                Err(e) => Value::Err(Box::new(Value::str(format!("cannot read the standard input: {e}")))),
+            })
+        }
         "std::http::Response::new" => Ok(Value::Native(Native::Response(Arc::new(
             crate::value::ResponseVal {
                 status: 200,
@@ -1982,7 +1997,7 @@ fn postgres_params(v: Option<&Value>) -> Result<Vec<crate::value::PgParam>, Runt
     }
 }
 
-fn want_i64(v: &Value) -> Result<i64, RuntimeError> {
+pub(crate) fn want_i64(v: &Value) -> Result<i64, RuntimeError> {
     match v {
         Value::Int(i) => Ok(*i),
         other => err(format!("expected an Int, found {}", other.type_name())),
@@ -1999,7 +2014,17 @@ fn random_fill(_: &mut [u8]) -> Result<(), RuntimeError> {
     err("std.random is not available in the browser")
 }
 
-fn want_f64(v: &Value) -> Result<f64, RuntimeError> {
+/// A `List[Int]`.
+pub(crate) fn want_ints(v: &Value) -> Result<Vec<i64>, RuntimeError> {
+    want_vec(v)?.iter().map(want_i64).collect()
+}
+
+/// A `List[Float]` (whole numbers too).
+pub(crate) fn want_floats(v: &Value) -> Result<Vec<f64>, RuntimeError> {
+    want_vec(v)?.iter().map(want_f64).collect()
+}
+
+pub(crate) fn want_f64(v: &Value) -> Result<f64, RuntimeError> {
     match v {
         Value::Int(i) => Ok(*i as f64),
         Value::Float(x) => Ok(*x),
@@ -2550,6 +2575,10 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             _ => err(format!("Bytes has no method `{name}`")),
         },
         Value::Native(Native::Sparse(m)) => crate::sparse::method(m, name, &args),
+        Value::Native(Native::OnnxValue(t)) => crate::onnx::value_method(t, name, &args),
+        Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
+        Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
+        Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
         Value::Native(Native::Json(j)) => json_method(j, name, &args),
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),

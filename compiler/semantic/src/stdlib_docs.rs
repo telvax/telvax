@@ -851,6 +851,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.io.println(text: Text)",
         "Writes the text and a new line. This is the `print` that needs no `std.` prefix.",
     ),
+    f(
+        "std::io::read_stdin",
+        "std.io.read_stdin() -> Result[Text, Text]",
+        "Everything that comes on the standard input, until it ends, as text: a command that reads what is piped into it (`echo text | telvax run app.tvx`). An input that is not UTF-8 is an `Err`.",
+    ),
     // ---- fs
     f(
         "std::fs::read",
@@ -1071,6 +1076,31 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::ml::logistic_objective",
         "std.ml.logistic_objective(x: Sparse, y: List[Int], theta: List[Float], classes: Int, c: Float) -> (Float, List[Float])",
         "The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.",
+    ),
+    f(
+        "std::onnx::load",
+        "std.onnx.load(path: Text) -> Result[OnnxModel, Text]",
+        "A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the telvax-onnx build only (the releases `telvax-onnx-*` and the image tag `-onnx`); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.",
+    ),
+    f(
+        "std::onnx::ints",
+        "std.onnx.ints(values: List[Int], shape: List[Int]) -> OnnxValue",
+        "An `int64` tensor of `shape` with `values` in row-major order, for a model: token ids, attention masks, positions. The values fill the shape exactly, or it is an error that says both sizes.",
+    ),
+    f(
+        "std::onnx::floats",
+        "std.onnx.floats(values: List[Float], shape: List[Int]) -> OnnxValue",
+        "A `float32` tensor of `shape` with `values` in row-major order, for a model.",
+    ),
+    f(
+        "std::tokenize::load",
+        "std.tokenize.load(path: Text) -> Result[Tokenizer, Text]",
+        "A tokenizer from the `tokenizer.json` that Hugging Face models ship (WordPiece, BPE or unigram, with its normalization and special tokens), as `AutoTokenizer` loads it. In the telvax-onnx build only.",
+    ),
+    f(
+        "std::tokenize::sentencepiece",
+        "std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]",
+        "A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. In the telvax-onnx build only.",
     ),
     f(
         "std::ml::grow_forest",
@@ -1300,7 +1330,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::json::parse",
         "std.json.parse(text: Text) -> Result[T, Text]",
-        "Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. The error says what did not fit. Annotated `Result[Value, Text]` (`std.json.Value`), it reads any JSON, for data whose shape is only known as the program runs.",
+        "Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. A field typed `T?` may be left out of the object, and is `None`; any other missing field is an error. The error says what did not fit. Annotated `Result[Value, Text]` (`std.json.Value`), it reads any JSON, for data whose shape is only known as the program runs.",
     ),
     // ---- test
     f(
@@ -1467,6 +1497,22 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::ml::Features",
         "Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything learned from the training rows that turns a row into the input of a model. Because it is one value, the same scaling and encoding go wherever the model goes: an endpoint calls `transform` on its request, so a prediction cannot skip the preprocessing. `transform` gives the columns in the order of `names()`: the numeric ones, then one per class of each categorical one (`region=north`). A class not seen in training gives zeros, as scikit-learn's `OneHotEncoder(handle_unknown=\"ignore\")`.",
+    ),
+    (
+        "std::onnx::OnnxModel",
+        "Made by `std.onnx.load(path)`: a model run by ONNX Runtime. In the telvax-onnx build only.",
+    ),
+    (
+        "std::onnx::OnnxValue",
+        "A tensor for or from a model, kept as ONNX Runtime has it, so an output goes back in as an input (the cache of a decoder) without becoming a list. Made by `std.onnx.ints` and `std.onnx.floats`, or given by `run`.",
+    ),
+    (
+        "std::tokenize::Tokenizer",
+        "Made by `std.tokenize.load` or `std.tokenize.sentencepiece`: turns text into the ids a model takes, and back. In the telvax-onnx build only.",
+    ),
+    (
+        "std::tokenize::Encoding",
+        "What `Tokenizer.encode` made of a text: the ids, the tokens, where each one is in the text, and its word.",
     ),
     (
         "std::sparse::Sparse",
@@ -1845,6 +1891,22 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "() -> Text",
         "The column the model predicts.",
     ),
+    ("OnnxModel", "inputs", "() -> List[(Text, Text, List[Int])]", "The inputs of the model: name, element type (`float32`, `int64`...) and shape, `-1` for a dimension that is given at run time."),
+    ("OnnxModel", "outputs", "() -> List[(Text, Text, List[Int])]", "The outputs of the model, as `inputs`."),
+    ("OnnxModel", "run", "(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]", "Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other."),
+    ("OnnxValue", "shape", "() -> List[Int]", "The dimensions of the tensor."),
+    ("OnnxValue", "kind", "() -> Text", "The element type: `float32`, `int64` or `bool`."),
+    ("OnnxValue", "floats", "() -> List[Float]", "The values of a `float32` tensor, in row-major order."),
+    ("OnnxValue", "ints", "() -> List[Int]", "The values of an `int64` or `bool` tensor, in row-major order."),
+    ("OnnxValue", "top_k", "(k: Int, normalize: Text) -> List[List[(Int, Float)]]", "For each vector along the last dimension of a `float32` tensor (each row of the logits), its `k` largest values with their positions, largest first; a tie goes to the lower position. `normalize` is `none`, `softmax` or `log_softmax`, applied to each vector first. In native code: the step of a beam search over a vocabulary of 60,000 tokens, or the label of each token of a tagger."),
+    ("OnnxValue", "take_rows", "(rows: List[Int]) -> OnnxValue", "The rows of the first dimension at `rows`, in that order, a row possibly more than once: the reordering of the cache of a decoder after a step of a beam search."),
+    ("Tokenizer", "encode", "(text: Text) -> Result[Encoding, Text]", "The tokens of `text`, with the special tokens of the model."),
+    ("Tokenizer", "decode", "(ids: List[Int], skip_special: Bool) -> Result[Text, Text]", "The text of `ids`, without the special tokens when `skip_special`."),
+    ("Tokenizer", "id_of", "(token: Text) -> Int?", "The id of a token of the vocabulary (`</s>`, `<pad>`), or `None`."),
+    ("Encoding", "ids", "() -> List[Int]", "The ids of the tokens, for the model."),
+    ("Encoding", "tokens", "() -> List[Text]", "The tokens as text."),
+    ("Encoding", "offsets", "() -> List[(Int, Int)]", "Where each token is in the text: the position of its first character and of the one after its last, in characters (as spaCy's `start_char` and `end_char`). A special token has `(0, 0)`."),
+    ("Encoding", "words", "() -> List[Int?]", "The word of the text each token belongs to, or `None` for a special token: the sub-words of one word have the same number."),
     ("Sparse", "rows", "() -> Int", "The number of rows."),
     ("Sparse", "cols", "() -> Int", "The number of columns."),
     (

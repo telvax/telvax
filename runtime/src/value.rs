@@ -660,6 +660,14 @@ pub enum Native {
     Bytes(Arc<Vec<u8>>),
     /// A matrix in compressed sparse row form (`std.sparse`).
     Sparse(Arc<crate::sparse::SparseVal>),
+    /// A tensor for or from a model of `std.onnx`.
+    OnnxValue(Arc<crate::onnx::OnnxValue>),
+    /// A model loaded by ONNX Runtime (`std.onnx.load`, in the telvax-onnx build).
+    OnnxModel(Arc<crate::onnx::ModelVal>),
+    /// A tokenizer (`std.tokenize`).
+    Tokenizer(Arc<crate::onnx::TokenizerVal>),
+    /// What a tokenizer made of a text.
+    Encoding(Arc<crate::onnx::EncodingVal>),
     /// `std.json.Value`: JSON whose shape is only known at run time.
     Json(Arc<Json>),
     /// `std.ml.Scaler`, fitted on training values.
@@ -1209,9 +1217,15 @@ pub fn from_json(
             let obj = json.as_object().ok_or_else(|| bad("an object"))?;
             let mut out = Vec::new();
             for (fname, fty) in fields {
-                let v = obj
-                    .get(fname)
-                    .ok_or_else(|| format!("missing field `{fname}`"))?;
+                // A field typed `T?` may be left out, as in the body of a request: it is `None`.
+                let v = match obj.get(fname) {
+                    Some(v) => v,
+                    None if matches!(fty, Ty::Option(_)) => {
+                        out.push((fname.clone(), Value::none()));
+                        continue;
+                    }
+                    None => return Err(format!("missing field `{fname}`")),
+                };
                 out.push((
                     fname.clone(),
                     from_json(fty, v, structs, enums).map_err(|e| format!("{fname}: {e}"))?,
