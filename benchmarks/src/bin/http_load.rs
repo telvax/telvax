@@ -166,9 +166,15 @@ fn main() {
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().expect("thread")).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("thread"))
+            .collect()
     });
-    let mut all: Vec<f64> = results.iter().flat_map(|(ms, _)| ms.iter().copied()).collect();
+    let mut all: Vec<f64> = results
+        .iter()
+        .flat_map(|(ms, _)| ms.iter().copied())
+        .collect();
     let bad: usize = results.iter().map(|(_, b)| b).sum();
     all.sort_by(f64::total_cmp);
     println!(
