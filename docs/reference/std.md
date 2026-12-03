@@ -1509,6 +1509,14 @@ std.io.println(text: Text)
 
 Writes the text and a new line. This is the `print` that needs no `std.` prefix.
 
+#### `std.io.read_stdin`
+
+```text
+std.io.read_stdin() -> Result[Text, Text]
+```
+
+Everything that comes on the standard input, until it ends, as text: a command that reads what is piped into it (`echo text | telvax run app.tvx`). An input that is not UTF-8 is an `Err`.
+
 ### `fs`
 
 Files. Needs the `fs.read` / `fs.write` permission.
@@ -1896,7 +1904,7 @@ The value as JSON text. `None` is `null` and `Some(x)` is just `x`. With `indent
 std.json.parse(text: Text) -> Result[T, Text]
 ```
 
-Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. The error says what did not fit. Annotated `Result[Value, Text]` (`std.json.Value`), it reads any JSON, for data whose shape is only known as the program runs.
+Reads JSON into the type written in the annotation: `let q: Result[Query, Text] = std.json.parse(body)`. A field typed `T?` may be left out of the object, and is `None`; any other missing field is an error. The error says what did not fit. Annotated `Result[Value, Text]` (`std.json.Value`), it reads any JSON, for data whose shape is only known as the program runs.
 
 ### `test`
 
@@ -2167,6 +2175,48 @@ std.db.pgvector.PgVectorClient.connect(url: Text) -> PgVectorClient
 
 A vector store. With `--live` and a `postgres://` address it uses PostgreSQL with pgvector (needs `net`); otherwise it is a store in memory.
 
+### Other
+
+#### `std.onnx.load`
+
+```text
+std.onnx.load(path: Text) -> Result[OnnxModel, Text]
+```
+
+A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the telvax-onnx build only (the releases `telvax-onnx-*` and the image tag `-onnx`); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
+
+#### `std.onnx.ints`
+
+```text
+std.onnx.ints(values: List[Int], shape: List[Int]) -> OnnxValue
+```
+
+An `int64` tensor of `shape` with `values` in row-major order, for a model: token ids, attention masks, positions. The values fill the shape exactly, or it is an error that says both sizes.
+
+#### `std.onnx.floats`
+
+```text
+std.onnx.floats(values: List[Float], shape: List[Int]) -> OnnxValue
+```
+
+A `float32` tensor of `shape` with `values` in row-major order, for a model.
+
+#### `std.tokenize.load`
+
+```text
+std.tokenize.load(path: Text) -> Result[Tokenizer, Text]
+```
+
+A tokenizer from the `tokenizer.json` that Hugging Face models ship (WordPiece, BPE or unigram, with its normalization and special tokens), as `AutoTokenizer` loads it. In the telvax-onnx build only.
+
+#### `std.tokenize.sentencepiece`
+
+```text
+std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]
+```
+
+A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. In the telvax-onnx build only.
+
 ## Types
 
 ### `std.http.Request`
@@ -2284,6 +2334,50 @@ Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything l
 | `names() -> List[Text]` | The name of each column of `transform`: the numeric features, then `column=class` for each class of each categorical one. |
 | `width() -> Int` | How many columns `transform` gives. |
 | `target() -> Text` | The column the model predicts. |
+
+### `std.onnx.OnnxModel`
+
+Made by `std.onnx.load(path)`: a model run by ONNX Runtime. In the telvax-onnx build only.
+
+| Method | What it does |
+|---|---|
+| `inputs() -> List[(Text, Text, List[Int])]` | The inputs of the model: name, element type (`float32`, `int64`...) and shape, `-1` for a dimension that is given at run time. |
+| `outputs() -> List[(Text, Text, List[Int])]` | The outputs of the model, as `inputs`. |
+| `run(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]` | Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other. |
+
+### `std.onnx.OnnxValue`
+
+A tensor for or from a model, kept as ONNX Runtime has it, so an output goes back in as an input (the cache of a decoder) without becoming a list. Made by `std.onnx.ints` and `std.onnx.floats`, or given by `run`.
+
+| Method | What it does |
+|---|---|
+| `shape() -> List[Int]` | The dimensions of the tensor. |
+| `kind() -> Text` | The element type: `float32`, `int64` or `bool`. |
+| `floats() -> List[Float]` | The values of a `float32` tensor, in row-major order. |
+| `ints() -> List[Int]` | The values of an `int64` or `bool` tensor, in row-major order. |
+| `top_k(k: Int, normalize: Text) -> List[List[(Int, Float)]]` | For each vector along the last dimension of a `float32` tensor (each row of the logits), its `k` largest values with their positions, largest first; a tie goes to the lower position. `normalize` is `none`, `softmax` or `log_softmax`, applied to each vector first. In native code: the step of a beam search over a vocabulary of 60,000 tokens, or the label of each token of a tagger. |
+| `take_rows(rows: List[Int]) -> OnnxValue` | The rows of the first dimension at `rows`, in that order, a row possibly more than once: the reordering of the cache of a decoder after a step of a beam search. |
+
+### `std.tokenize.Tokenizer`
+
+Made by `std.tokenize.load` or `std.tokenize.sentencepiece`: turns text into the ids a model takes, and back. In the telvax-onnx build only.
+
+| Method | What it does |
+|---|---|
+| `encode(text: Text) -> Result[Encoding, Text]` | The tokens of `text`, with the special tokens of the model. |
+| `decode(ids: List[Int], skip_special: Bool) -> Result[Text, Text]` | The text of `ids`, without the special tokens when `skip_special`. |
+| `id_of(token: Text) -> Int?` | The id of a token of the vocabulary (`</s>`, `<pad>`), or `None`. |
+
+### `std.tokenize.Encoding`
+
+What `Tokenizer.encode` made of a text: the ids, the tokens, where each one is in the text, and its word.
+
+| Method | What it does |
+|---|---|
+| `ids() -> List[Int]` | The ids of the tokens, for the model. |
+| `tokens() -> List[Text]` | The tokens as text. |
+| `offsets() -> List[(Int, Int)]` | Where each token is in the text: the position of its first character and of the one after its last, in characters (as spaCy's `start_char` and `end_char`). A special token has `(0, 0)`. |
+| `words() -> List[Int?]` | The word of the text each token belongs to, or `None` for a special token: the sub-words of one word have the same number. |
 
 ### `std.sparse.Sparse`
 
