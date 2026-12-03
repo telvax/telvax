@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
+
+Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
+criterion was that every repository of [thentsation](https://github.com/thentsation) (except `eigrel` and
+`eigrel-planning`) runs in Telvax and each port is faster than its Python: they do, measured by `benchmarks/ports/`.
+This section lists everything since 0.49.0.
 
 * **Pretrained models: `std.onnx` and `std.tokenize`, in a build with the `onnx` feature:** `std.onnx.load` runs a model
   exported to ONNX (with Optimum, from PyTorch or Hugging Face) on ONNX Runtime, on the CPU and on every core; the tensors
