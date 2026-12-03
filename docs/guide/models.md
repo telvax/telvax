@@ -8,14 +8,24 @@ named entities (BERT, DistilBERT) are packages written in Telvax over these two 
 ## The build
 
 `std.onnx` and `std.tokenize` link ONNX Runtime into the binary, so the default and `lite` builds leave them out: there,
-every function of the two modules is an error that says so. They are in the build with the `onnx` feature, which runs on
-the CPU:
+every function of the two modules is an error that says so. They are in the `telvax-onnx` build, which runs on the CPU.
+Each release has it for Linux (x86_64 and arm64) and macOS (Apple silicon), as `telvax-onnx-<target>.tar.gz` with its
+`.sha256`, and as the image `ghcr.io/telvax/telvax:<version>-onnx` (or `latest-onnx`):
+
+```sh
+# the release assets: telvax-onnx-x86_64-unknown-linux-gnu, telvax-onnx-aarch64-unknown-linux-gnu,
+# telvax-onnx-aarch64-apple-darwin
+curl -fsSLO https://github.com/telvax/telvax/releases/latest/download/telvax-onnx-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf telvax-onnx-x86_64-unknown-linux-gnu.tar.gz        # telvax and tvpm
+
+docker run --rm ghcr.io/telvax/telvax:latest-onnx --version
+```
+
+On other systems (Windows, Intel Macs) build it from source with the `onnx` feature:
 
 ```sh
 cargo install telvax_cli --features onnx
 ```
-
-A downloadable `telvax-onnx` binary and image are not published yet; until they are, this is how to get the build.
 
 ## Export a model
 

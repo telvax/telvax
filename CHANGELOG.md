@@ -11,8 +11,8 @@ This section lists everything since 0.49.0.
   exported to ONNX (with Optimum, from PyTorch or Hugging Face) on ONNX Runtime, on the CPU and on every core; the tensors
   stay native between calls (`OnnxValue`, with `top_k` and `take_rows` for the steps of a beam search), and
   `std.tokenize` reads a `tokenizer.json` or a SentencePiece model. The default and `lite` builds leave them out, and in
-  them every function is an error that says so. Build it with `cargo install telvax_cli --features onnx`; a downloadable
-  binary and image are not published yet. See the guide "Running pretrained models". This closes #398.
+  them every function is an error that says so. Each release has the `telvax-onnx` binaries for Linux (x86_64, arm64) and macOS (Apple silicon) and the image
+  tag `-onnx`; elsewhere build it with `cargo install telvax_cli --features onnx`. See the guide "Running pretrained models". This closes #398.
 
 * **The packages `marian` and `ner`, over `std.onnx`:** `marian` translates with the `opus-mt` MarianMT models (the beam
   search of `generate`, with the key-value cache of the decoder), identical to `transformers` on 50 of 50 sentences

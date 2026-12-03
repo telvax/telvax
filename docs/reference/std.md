@@ -2183,7 +2183,7 @@ A vector store. With `--live` and a `postgres://` address it uses PostgreSQL wit
 std.onnx.load(path: Text) -> Result[OnnxModel, Text]
 ```
 
-A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the build with the `onnx` feature only (`cargo install telvax_cli --features onnx`; there is no downloadable binary yet); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
+A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the `telvax-onnx` build only (the release assets `telvax-onnx-*` for Linux and macOS arm64, the image tag `-onnx`, or `cargo install telvax_cli --features onnx`); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
 
 #### `std.onnx.ints`
 
