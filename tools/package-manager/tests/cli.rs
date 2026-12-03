@@ -477,8 +477,11 @@ fn the_commands_reach_telvax_with_the_file_and_the_build_mode() {
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", text(&o));
+        // `tvpm` prints the real path of the package: on macOS the temporary folder is behind a link (`/private`).
+        let real = app.canonicalize().unwrap();
         String::from_utf8_lossy(&o.stdout)
             .trim()
+            .replace(real.to_str().unwrap(), "APP")
             .replace(app.to_str().unwrap(), "APP")
     };
     assert_eq!(
