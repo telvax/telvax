@@ -58,7 +58,9 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "" }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
-          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, lld: true }
+          # No rust-lld here, unlike the Release workflow: the static ONNX Runtime needs ___isPlatformVersionAtLeast of the
+          # compiler runtime, which the linker of Apple has and rust-lld does not (undefined symbol, run 47206241664).
+          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
