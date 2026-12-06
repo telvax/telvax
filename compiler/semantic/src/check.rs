@@ -1671,6 +1671,26 @@ impl Checker {
         self.anon_table(columns, span)
     }
 
+    /// The columns of a SQL query over the tables of a `sql` call (`tys` are the receiver, the
+    /// query and the tables after it).
+    fn sql_columns(&self, query: &str, tys: &[Ty]) -> Result<Vec<(String, Ty)>, String> {
+        let mut tables: Vec<(&'static str, &[(String, Ty)])> = Vec::new();
+        for (name, ty) in ["t", "", "u", "v", "w"].into_iter().zip(tys) {
+            if name.is_empty() {
+                continue;
+            }
+            let Ty::Table(row) = self.resolve(ty) else {
+                return Err(format!("the table `{name}` has no known rows"));
+            };
+            let fields = self
+                .struct_fields
+                .get(&row)
+                .ok_or_else(|| format!("the table `{name}` has no known rows"))?;
+            tables.push((name, fields.as_slice()));
+        }
+        crate::sql_infer::infer_columns(query, &tables)
+    }
+
     /// The table type whose row has exactly these columns, registering the row on first use.
     fn anon_table(&mut self, columns: Vec<(String, Ty)>, span: &Span) -> Ty {
         let name = format!(
@@ -6194,7 +6214,43 @@ impl Checker {
         };
         if let Some(from_expected) = sig.from_expected {
             let want = expected.map(|e| self.resolve(e));
+            // `read_csv("file.csv")` with no row type asked for: the columns of the file.
+            let csv_columns = match (&callee.kind, checked.first().map(|a| &a.kind)) {
+                (hir::ExprKind::Extern(path), Some(hir::ExprKind::Lit(hir::Lit::Str(file))))
+                    if want.is_none() && path.join("::") == "std::table::read_csv" =>
+                {
+                    crate::csv_infer::infer_columns(file)
+                }
+                _ => None,
+            };
+            // `t.sql("SELECT ...")` with no row type asked for: the columns of the query.
+            let sql_columns = match (&callee.kind, checked.get(1).map(|a| &a.kind)) {
+                (hir::ExprKind::Extern(path), Some(hir::ExprKind::Lit(hir::Lit::Str(query))))
+                    if want.is_none() && path.join("::") == "std::table::sql" =>
+                {
+                    Some(self.sql_columns(query, &tys))
+                }
+                _ => None,
+            };
+            if let Some(Err(msg)) = &sql_columns {
+                self.err(
+                    span.clone(),
+                    format!(
+                        "cannot work out the columns of this query: {msg}; write the row type, e.g. `let r: Table[{{n: Int}}] = ...`"
+                    ),
+                );
+            }
             ty = match want {
+                _ if matches!(sql_columns, Some(Err(_))) => Ty::Unknown,
+                _ if matches!(sql_columns, Some(Ok(_))) => {
+                    let Some(Ok(columns)) = sql_columns else {
+                        unreachable!()
+                    };
+                    self.anon_table(columns, span)
+                }
+                _ if csv_columns.is_some() => {
+                    self.anon_table(csv_columns.unwrap_or_default(), span)
+                }
                 // The context knows nothing about the type; the runtime checks the real shape.
                 Some(Ty::Unknown | Ty::Never) => Ty::Unknown,
                 other => match from_expected(&tys, &other.unwrap_or(Ty::Unknown)) {

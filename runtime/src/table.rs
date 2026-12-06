@@ -612,31 +612,87 @@ fn table(schema: String, batch: RecordBatch) -> Res {
     Ok(Value::Table(Arc::new(TableVal { schema, batch })))
 }
 
+/// The header line of a CSV file: the names of its columns.
+fn csv_header(path: &str) -> Result<Vec<String>, RuntimeError> {
+    use arrow::csv::reader::Format;
+    let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
+    let (schema, _) = Format::default()
+        .with_header(true)
+        .infer_schema(file, Some(1))
+        .map_err(io("reading CSV"))?;
+    Ok(schema.fields().iter().map(|f| f.name().clone()).collect())
+}
+
 /// The rows of a CSV file in batches of at most `size` rows (not yet conformed to `fields`).
+///
+/// The columns are matched to `fields` by the names in the header, in any order, and the columns
+/// the type does not name are not read. A file whose header does not have every name of `fields`
+/// but has as many columns as `fields` is read by position, as it always was.
 fn csv_batches(
     path: &str,
     fields: &[(String, Ty)],
     size: usize,
 ) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeError> {
-    // Read every column as nullable so `conform` can report an empty value in a required column
-    // with the Telvax type, instead of Arrow's message.
-    let schema = Arc::new(Schema::new(
-        schema_of(fields)?
+    let header = csv_header(path)?;
+    let by_name = fields.iter().all(|(n, _)| header.contains(n));
+    // The columns of the file, in file order: the declared type of a column the type names, and
+    // text for the rest (not read). Every column is nullable so `conform` can report an empty
+    // value in a required column with the Telvax type, instead of Arrow's message.
+    let (file_fields, projection): (Vec<Field>, Option<Vec<usize>>) = if by_name {
+        let declared = schema_of(fields)?;
+        let mut projection = Vec::with_capacity(fields.len());
+        let file_fields = header
+            .iter()
+            .enumerate()
+            .map(|(i, name)| match declared.field_with_name(name) {
+                Ok(f) => {
+                    projection.push(i);
+                    f.clone().with_nullable(true)
+                }
+                Err(_) => Field::new(name, DataType::Utf8, true),
+            })
+            .collect();
+        (file_fields, Some(projection))
+    } else if header.len() == fields.len() {
+        let positional = schema_of(fields)?
             .fields()
             .iter()
             .map(|f| f.as_ref().clone().with_nullable(true))
-            .collect::<Vec<_>>(),
-    ));
+            .collect();
+        (positional, None)
+    } else {
+        let missing = fields
+            .iter()
+            .find(|(n, _)| !header.contains(n))
+            .map(|(n, _)| n.as_str())
+            .unwrap_or("");
+        return err(format!(
+            "the file `{path}` has no column `{missing}`; its columns are {}",
+            header.join(", ")
+        ));
+    };
+    let schema = Arc::new(Schema::new(file_fields));
     let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
-    let reader = arrow::csv::ReaderBuilder::new(schema.clone())
+    let read_schema = match &projection {
+        Some(p) => Arc::new(schema.project(p).map_err(io("reading CSV"))?),
+        None => schema.clone(),
+    };
+    let mut builder = arrow::csv::ReaderBuilder::new(schema.clone())
         .with_header(true)
-        .with_batch_size(size)
-        .build(file)
-        .map_err(io("reading CSV"))?;
+        .with_batch_size(size);
+    if let Some(p) = projection {
+        builder = builder.with_projection(p);
+    }
+    let reader = builder.build(file).map_err(io("reading CSV"))?;
     let batches = reader
         .collect::<Result<Vec<_>, _>>()
-        .map_err(io("reading CSV"))?;
-    Ok((schema, batches))
+        .map_err(|e| csv_error(path, e))?;
+    Ok((read_schema, batches))
+}
+
+/// A CSV error with the name of the file; Arrow's message says the column by number.
+fn csv_error(path: &str, e: arrow::error::ArrowError) -> RuntimeError {
+    RuntimeError::new(format!("reading CSV `{path}`: {e}"))
 }
 
 /// The rows per chunk: at least one.
@@ -797,7 +853,11 @@ fn write_parquet(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
 /// Runs `query` with the table registered as `t`. DataFusion needs a Tokio runtime, so the
 /// query runs on its own short-lived thread and works from any calling context.
 #[cfg(feature = "tables")]
-fn run_sql(batch: &RecordBatch, query: &str) -> Result<RecordBatch, RuntimeError> {
+fn run_sql(
+    batch: &RecordBatch,
+    query: &str,
+    others: &[&RecordBatch],
+) -> Result<RecordBatch, RuntimeError> {
     use datafusion::datasource::MemTable;
     use datafusion::prelude::SessionContext;
 
@@ -813,6 +873,13 @@ fn run_sql(batch: &RecordBatch, query: &str) -> Result<RecordBatch, RuntimeError
                     .map_err(|e| e.to_string())?;
                 ctx.register_table("t", Arc::new(provider))
                     .map_err(|e| e.to_string())?;
+                // The tables after the first are `u`, `v` and `w`, for joins.
+                for (name, other) in ["u", "v", "w"].into_iter().zip(others) {
+                    let provider = MemTable::try_new(other.schema(), vec![vec![(*other).clone()]])
+                        .map_err(|e| e.to_string())?;
+                    ctx.register_table(name, Arc::new(provider))
+                        .map_err(|e| e.to_string())?;
+                }
                 let df = ctx.sql(query).await.map_err(|e| e.to_string())?;
                 let schema = Arc::new(df.schema().as_arrow().clone());
                 let batches = df.collect().await.map_err(|e| e.to_string())?;
@@ -1107,7 +1174,11 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             {
                 let schema = schema_name(result, path)?;
                 let t = want_table(&args[0])?;
-                let out = run_sql(&t.batch, &want_str(&args[1])?)?;
+                let others = args[2..]
+                    .iter()
+                    .map(|a| want_table(a).map(|t| &t.batch))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let out = run_sql(&t.batch, &want_str(&args[1])?, &others)?;
                 table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
             }
             #[cfg(not(feature = "tables"))]
