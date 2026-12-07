@@ -24,7 +24,7 @@ release() {
 }
 
 install() {
-  HOME="$tmp/home" SHELL="$shell" PATH="/usr/bin:/bin" TELVAX_HOME="" TELVAX_LITE="" ZDOTDIR="" \
+  HOME="$tmp/home" SHELL="$shell" PATH="/usr/bin:/bin" TELVAX_HOME="" TELVAX_LITE="" ZDOTDIR="" XDG_CONFIG_HOME="" TELVAX_NO_MODIFY_PATH="" \
     TELVAX_DOWNLOAD_BASE="file://$tmp/releases" sh "$here/install.sh" "$@" >"$tmp/log" 2>&1
 }
 
