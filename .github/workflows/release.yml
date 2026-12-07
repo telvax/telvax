@@ -305,6 +305,72 @@ jobs:
     permissions:
       contents: read
 
+  # The wheels of `telvax-cli`, made from the archives of the release (scripts/build-wheels.py). Off until the
+  # repository variable PYPI_PUBLISH is `true`; PyPI must first trust this workflow (packaging/README.md).
+  pypi:
+    needs: [plan, publish, publish-windows]
+    if: >-
+      always() && needs.publish.result == 'success' && vars.PYPI_PUBLISH == 'true' &&
+      !contains(needs.plan.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+      - name: Wheels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          gh release download "$TAG" -D assets -p 'telvax-*.tar.gz' -p 'telvax-*.zip' --repo "$GITHUB_REPOSITORY"
+          python3 scripts/build-wheels.py "${TAG#v}" assets wheels
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels
+
+  # The Homebrew formula, the Scoop manifest and the winget manifests. They are always kept as an artifact of
+  # the run; with the secret PACKAGES_TOKEN, the first two are also pushed to their repositories.
+  package-managers:
+    needs: [plan, publish, publish-windows]
+    if: always() && needs.publish.result == 'success' && !contains(needs.plan.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+      - name: Manifests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$TAG" -D assets -p '*.sha256' --repo "$GITHUB_REPOSITORY"
+          python3 scripts/package-manifests.py "${TAG#v}" assets manifests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-manifests
+          path: manifests
+      - name: Homebrew tap and Scoop bucket
+        if: env.PACKAGES_TOKEN != ''
+        run: |
+          for pair in homebrew:homebrew-tap scoop:scoop-bucket; do
+            from="manifests/${pair%:*}"
+            repo="${pair#*:}"
+            [ -d "$from" ] || continue
+            git clone -q "https://x-access-token:$PACKAGES_TOKEN@github.com/telvax/$repo" "$repo"
+            cp -r "$from/." "$repo/"
+            git -C "$repo" add -A
+            git -C "$repo" diff --cached --quiet && continue
+            git -C "$repo" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "telvax ${TAG#v}"
+            git -C "$repo" push -q
+          done
+
   # Packages the VS Code extension at the release version, attaches the .vsix to the release and,
   # when the tokens exist, publishes it to the Visual Studio Marketplace and Open VSX.
   # Without VSCE_PAT / OVSX_PAT those two steps are skipped, so the job also works before the
