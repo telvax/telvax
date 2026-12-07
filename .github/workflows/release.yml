@@ -530,7 +530,7 @@ jobs:
   # same numbers as the artifact release-timing.json (scripts/release-timing.py). It only reads the
   # run, so a failure here never fails the release.
   timing:
-    needs: [plan, build, build-windows, publish, publish-windows, verify, verify-windows, vscode, site, image, image-manifest]
+    needs: [plan, build, build-windows, publish, publish-windows, verify, verify-windows, vscode, site, image, image-manifest, pypi, package-managers]
     if: always() && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -570,7 +570,7 @@ jobs:
   # on the one that is open), and GitHub tells the people who watch the repository. The experimental Windows
   # build has `continue-on-error`, so it does not count as a failure here; the upload of its files does.
   notify-failure:
-    needs: [plan, build, publish, publish-windows, verify, verify-windows, vscode, site, site-refresh, image, image-manifest]
+    needs: [plan, build, publish, publish-windows, verify, verify-windows, vscode, site, site-refresh, image, image-manifest, pypi, package-managers]
     # Also when `publish` did not run in a run that was to release: a build that GitHub could not give a runner
     # to ends as cancelled, not as failed, and the release is not made. A run that somebody cancelled is left alone.
     if: >-
