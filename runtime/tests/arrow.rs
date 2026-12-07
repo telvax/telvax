@@ -1392,3 +1392,151 @@ fn json_values_become_a_typed_table_and_parquet() {
         "{e}"
     );
 }
+
+const BY_NAME_SRC: &str = r#"
+type Pick:
+    name: Text
+    score: f32
+
+type Joined:
+    name: Text
+    score: f32
+    grade: Text
+
+type Grade:
+    id: Int
+    grade: Text
+
+type Ids:
+    id: Int
+    name: Text
+
+fn pick(path: Text) -> Table[Pick]:
+    std.table.read_csv(path)
+
+fn joined(path: Text, grades: Text) -> Table[Joined]:
+    let rows: Table[Ids] = std.table.read_csv(path)
+    let g: Table[Grade] = std.table.read_csv(grades)
+    rows.sql("SELECT t.name AS name, CAST(1.5 AS FLOAT) AS score, u.grade AS grade FROM t JOIN u ON t.id = u.id ORDER BY t.id", g)
+
+fn twice(path: Text) -> Table[Pick]:
+    let a: Table[Pick] = std.table.read_csv(path)
+    a.concat(std.table.read_csv(path))
+"#;
+
+#[test]
+fn csv_columns_are_matched_by_name_and_extra_columns_are_skipped() {
+    let i = load(BY_NAME_SRC);
+    // `Pick` names two of the four columns, in another order than the file.
+    let t = i.call("pick", vec![Value::str(csv())]).unwrap();
+    assert_eq!(
+        t.to_json(),
+        json!([
+            {"name": "ann", "score": 1.0},
+            {"name": "bob", "score": 2.5},
+            {"name": "cy", "score": 3.5},
+        ])
+    );
+}
+
+#[test]
+fn csv_with_a_missing_column_names_it() {
+    let i = load(BY_NAME_SRC);
+    let path = scratch("no_score.csv");
+    std::fs::write(&path, "id,name,ok,extra\n1,ann,true,x\n").unwrap();
+    let e = i.call("pick", vec![Value::str(path)]).unwrap_err();
+    assert!(e.message.contains("no column `score`"), "{e}");
+    assert!(e.message.contains("id, name, ok, extra"), "{e}");
+}
+
+#[test]
+fn csv_without_the_names_is_still_read_by_position() {
+    let i = load(BY_NAME_SRC);
+    let path = scratch("renamed.csv");
+    std::fs::write(&path, "a,b\nann,1.0\nbob,2.0\n").unwrap();
+    let t = i.call("pick", vec![Value::str(path)]).unwrap();
+    assert_eq!(
+        t.to_json(),
+        json!([{"name": "ann", "score": 1.0}, {"name": "bob", "score": 2.0}])
+    );
+}
+
+#[test]
+fn sql_joins_the_extra_tables_named_u() {
+    let i = load(BY_NAME_SRC);
+    let ids = scratch("ids.csv");
+    std::fs::write(&ids, "id,name\n2,bob\n1,ann\n").unwrap();
+    let grades = scratch("grades.csv");
+    std::fs::write(&grades, "id,grade\n1,A\n2,B\n3,C\n").unwrap();
+    let t = i
+        .call("joined", vec![Value::str(ids), Value::str(grades)])
+        .unwrap();
+    assert_eq!(
+        t.to_json(),
+        json!([
+            {"name": "ann", "score": 1.5, "grade": "A"},
+            {"name": "bob", "score": 1.5, "grade": "B"},
+        ])
+    );
+}
+
+#[test]
+fn concat_takes_a_reader_without_an_annotation() {
+    let i = load(BY_NAME_SRC);
+    let t = i.call("twice", vec![Value::str(csv())]).unwrap();
+    let Value::Table(table) = &t else { panic!() };
+    assert_eq!(table.batch.num_rows(), 6);
+}
+
+#[test]
+fn read_csv_of_a_literal_path_takes_its_columns_from_the_file() {
+    let path = scratch("inferred.csv");
+    std::fs::write(
+        &path,
+        "id,score,name,ok,note\n1,1.5,ann,true,\n2,,\"b,c\",false,x\n",
+    )
+    .unwrap();
+    // The path is a literal, so the row type is the file's: no `Table[Row]` is written.
+    let i = load(&format!(
+        "fn rows() -> List[Text]:\n    let t = std.table.read_csv(\"{path}\")\n    t.to_rows().map(r => f\"{{r.id}} {{r.score}} {{r.name}} {{r.ok}}\")\n\nfn both() -> u64:\n    let a = std.table.read_csv(\"{path}\")\n    a.concat(std.table.read_csv(\"{path}\")).len()\n"
+    ));
+    let Value::Vec(rows) = i.call("rows", vec![]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        rows.snapshot()
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+        [
+            "Some(1) Some(1.5) Some(\"ann\") Some(True)",
+            "Some(2) None Some(\"b,c\") Some(False)"
+        ]
+    );
+    assert_eq!(int(i.call("both", vec![]).unwrap()), 4);
+}
+
+#[test]
+fn sql_without_a_row_type_takes_the_columns_from_the_query() {
+    let ids = scratch("q_ids.csv");
+    std::fs::write(&ids, "id,name\n2,bob\n1,ann\n3,cy\n").unwrap();
+    let grades = scratch("q_grades.csv");
+    std::fs::write(&grades, "id,grade\n1,A\n2,B\n").unwrap();
+    let i = load(&format!(
+        "fn rows() -> List[Text]:\n    let a = std.table.read_csv(\"{ids}\")\n    let g = std.table.read_csv(\"{grades}\")\n    let j = a.sql(\"SELECT n.name, g.grade, n.id * 10 AS tens FROM t n JOIN u g ON n.id = g.id ORDER BY n.id\", g)\n    j.to_rows().map(r => f\"{{r.name}} {{r.grade}} {{r.tens}}\")\n\nfn counts() -> List[Text]:\n    let a = std.table.read_csv(\"{ids}\")\n    let c = a.sql(\"SELECT COUNT(*) AS n, MAX(id) AS top FROM t\")\n    c.to_rows().map(r => f\"{{r.n}} {{r.top}}\")\n"
+    ));
+    let strings = |name: &str| -> Vec<String> {
+        let Value::Vec(v) = i.call(name, vec![]).unwrap() else {
+            panic!()
+        };
+        v.snapshot().iter().map(|x| x.to_string()).collect()
+    };
+    assert_eq!(
+        strings("rows"),
+        [
+            "Some(\"ann\") Some(\"A\") Some(10)",
+            "Some(\"bob\") Some(\"B\") Some(20)"
+        ]
+    );
+    assert_eq!(strings("counts"), ["3 Some(3)"]);
+}

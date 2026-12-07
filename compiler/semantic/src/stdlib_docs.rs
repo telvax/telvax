@@ -661,7 +661,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::table::read_csv",
         "std.table.read_csv(path: Text) -> Table[Row]",
-        "Reads a CSV file with a header line. The columns are read in the order of the fields of `Row`. An empty cell in a column that is not `T?` is an error. Needs `fs.read`.",
+        "Reads a CSV file with a header line. A column is matched to the field of `Row` with the same name, in any order, and the columns that `Row` does not name are not read, so a type with the five columns you use reads a file of two hundred. When the header does not have every name of `Row` but has as many columns as `Row` has fields, the columns are read by position. Otherwise it is an error that names the missing column. Without a row type (`let t = read_csv(\"data.csv\")`, with the path written in the program) the columns are the ones of the file, read when the program is checked: `Int`, `Float`, `Bool` or `Text` by what every value is, each one `T?` because another file read into the same table may have empty values (whole numbers with empty values are `Float?`); a column whose name is not an identifier or is a reserved word is left out. `a.concat(read_csv(path))` takes the rows of `a`. An empty cell in a column that is not `T?` is an error. Needs `fs.read`.",
     ),
     f(
         "std::table::read_parquet",
@@ -695,8 +695,8 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::table::sql",
-        "std.table.sql(t: Table[Row], query: Text) -> Table[Out]",
-        "Runs a SQL query on the table, which is named `t` in the query. The result type is written in the annotation and its fields are matched to the columns by name. Not in `telvax-lite`.",
+        "std.table.sql(t: Table[Row], query: Text) -> Table[Out]\nstd.table.sql(t: Table[Row], query: Text, u: Table[U], v: Table[V], w: Table[W]) -> Table[Out]",
+        "Runs a SQL query on the table, which is named `t` in the query. Up to three more tables can follow the query; they are named `u`, `v` and `w`, in order, so a query can join them (`t.sql(\"SELECT ... FROM t JOIN u ON t.id = u.id\", other)`). The result type is written in the annotation and its fields are matched to the columns by name. With no annotation, and the query written as a literal text, the columns are worked out from the query and the types of the tables: a plain `SELECT` with its `JOIN`s, `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, the usual aggregates, arithmetic, `CAST`, `CASE` and `COALESCE`. A column that is not a name needs `AS name`, a name that is no column is an error of the check, and a query this cannot read (a `WITH`, a `UNION`, a subquery, a window function, a query built with an f-string) is an error that says so, and the program writes the row type. Not in `telvax-lite`.",
     ),
     f(
         "std::table::from_rows",

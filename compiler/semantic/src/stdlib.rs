@@ -2593,9 +2593,17 @@ fn json_parse_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
 }
 
 fn sql_check(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 2)?;
+    if !(2..=5).contains(&args.len()) {
+        return Err(format!(
+            "expected 2 to 5 arguments (the table, the query and up to 3 more tables), found {}",
+            args.len()
+        ));
+    }
     want_table(args, 0)?;
     want(args, 1, &s())?;
+    for i in 2..args.len() {
+        want_table(args, i)?;
+    }
     Ok(Ty::Unknown)
 }
 
@@ -2670,6 +2678,15 @@ fn table_group_by(args: &[Ty]) -> Result<Ty, String> {
     want(args, 2, &vec_of(s()))?;
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
+/// `a.concat(read_csv(..))`: the second table has the rows of the first, so a reader needs no
+/// annotation there.
+fn concat_hint(i: usize, previous: &[Ty]) -> Option<Ty> {
+    match (i, previous.first()) {
+        (1, Some(Ty::Table(rows))) => Some(Ty::Table(rows.clone())),
+        _ => None,
+    }
+}
+
 fn table_concat(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let a = want_table(args, 0)?;
@@ -3331,7 +3348,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::table::tail", sig(table_head)),
     ("std::table::sort_by", sig(table_sort)),
     ("std::table::sort_by_desc", sig(table_sort)),
-    ("std::table::concat", sig(table_concat)),
+    ("std::table::concat", hinted(table_concat, concat_hint)),
     ("std::table::select", sig(table_select)),
     ("std::table::dropna", sig(table_select)),
     ("std::table::sample", sig(table_sample)),
@@ -3729,7 +3746,10 @@ const TABLE_METHODS: &[BuiltinMethod] = &[
     ("len", "() -> u64"),
     ("is_empty", "() -> Bool"),
     ("to_rows", "() -> List[row]"),
-    ("sql", "(query: Text) -> Table"),
+    (
+        "sql",
+        "(query: Text, u: Table, v: Table, w: Table) -> Table",
+    ),
     ("filter", "(keep: (row) -> Bool) -> Table"),
     ("head", "(n: Int) -> Table"),
     ("tail", "(n: Int) -> Table"),
