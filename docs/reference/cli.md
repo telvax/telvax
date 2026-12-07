@@ -20,6 +20,7 @@ usage:
   telvax profile <file.tvx> [function] [args...] [--allow list] [--top N] [--json f] [--collapsed f] [--speedscope f]
                                                             time per function, line and std operation, and memory
   telvax doctor                                             what this build can do and how it is set up
+  telvax self update [version] | self uninstall             update or remove what the install script installed
   telvax repl [file.tvx...] [--allow list]                  type definitions, variables and expressions and see the result
   telvax dap                                                debug adapter over stdio (breakpoints, stepping, variables)
   telvax lsp                                                language server over stdio
@@ -156,6 +157,13 @@ Prints the version, the syntax editions it reads, what this build can do (`table
 backend) and the environment variables that matter (`TELVAX_LIVE`, `OLLAMA_HOST`, `OPENAI_API_KEY`,
 `TELVAX_WORKERS`, `TELVAX_CLUSTER_TOKEN`). A key or a token is shown as `set` or `not set`, never its value. Put the
 output in a bug report.
+
+### `telvax self`
+
+For what `scripts/install.sh` or `scripts/install.ps1` installed. `telvax self update` installs the latest stable
+release in the same folder, keeping the build (full or lite); `telvax self update 1.0.0` installs that version.
+`telvax self uninstall` removes `telvax`, `tvpm` and the `PATH` line the installer added, and nothing else. A
+program installed another way (cargo, a package manager) is left to that tool, and the command says so.
 
 ### `telvax repl`
 

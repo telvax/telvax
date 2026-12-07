@@ -5,6 +5,7 @@ mod migrate;
 mod native;
 mod profile;
 mod repl;
+mod selfcmd;
 mod serve;
 mod watch;
 
@@ -30,6 +31,7 @@ usage:
   telvax profile <file.tvx> [function] [args...] [--allow list] [--top N] [--json f] [--collapsed f] [--speedscope f]
                                                             time per function, line and std operation, and memory
   telvax doctor                                             what this build can do and how it is set up
+  telvax self update [version] | self uninstall             update or remove what the install script installed
   telvax repl [file.tvx...] [--allow list]                  type definitions, variables and expressions and see the result
   telvax dap                                                debug adapter over stdio (breakpoints, stepping, variables)
   telvax lsp                                                language server over stdio
@@ -124,6 +126,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             Ok(())
         }
         ["check", rest @ ..] => check::run(rest),
+        ["self", rest @ ..] => selfcmd::run(rest),
         // Without a function name, `main` runs: `telvax run app.tvx --allow fs`.
         ["run", file, rest @ ..] => match rest {
             [func, args @ ..] if !func.starts_with('-') => run(file, func, args),
