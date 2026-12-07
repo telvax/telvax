@@ -4,7 +4,7 @@
 /// The commands `telvax` knows, for the "did you mean" of an unknown one.
 pub const COMMANDS: &[&str] = &[
     "check", "lint", "fmt", "test", "run", "profile", "repl", "dap", "lsp", "worker", "serve",
-    "build", "jit", "doctor", "version", "help",
+    "build", "jit", "doctor", "self", "version", "help",
 ];
 
 /// The closest command to `word`, if one is near enough to be a typing slip.

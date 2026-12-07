@@ -96,8 +96,9 @@ jobs:
           # The profile of each system was chosen by measuring (#227, #235; run 45780369512 of "Build profiles"):
           # Linux keeps `dist` (fat LTO), which is not on the critical path and gives the smallest binaries; macOS uses
           # thin LTO, 2.5 to 3 times faster to build there for a binary about 10% larger, and rust-lld on arm64.
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "" }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
+          # Linux is built on the oldest Ubuntu of GitHub: a binary needs at least the glibc of the system that built it (#463).
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, lto: "" }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
           - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, lld: true }
           # Intel macOS is cross-compiled on the arm64 runner: the Intel runners are the scarcest and the slowest
           # (#230). Apple's toolchain builds for both architectures.
@@ -138,6 +139,15 @@ jobs:
           for f in target/${{ matrix.target }}/dist/telvax target/lite/${{ matrix.target }}/release/telvax; do
             file "$f"
             file "$f" | grep -q "$want"
+          done
+      - name: The binaries run on glibc 2.35 and newer
+        if: runner.os == 'Linux'
+        run: |
+          out=target/${{ matrix.target }}
+          for f in $out/dist/telvax $out/dist/tvpm target/lite/${{ matrix.target }}/release/telvax; do
+            need="$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | cut -d_ -f2 | sort -uV | tail -n 1)"
+            echo "$f needs glibc $need"
+            [ "$(printf '%s\n2.35\n' "$need" | sort -V | tail -n 1)" = 2.35 ]
           done
       - name: Package
         run: |
@@ -270,6 +280,7 @@ jobs:
       tag: ${{ needs.plan.outputs.tag }}
       matrix: >-
         [
+        {"os": "ubuntu-22.04", "variant": "full"},
         {"os": "ubuntu-latest", "variant": "full"},
         {"os": "ubuntu-latest", "variant": "lite"},
         {"os": "ubuntu-24.04-arm", "variant": "full"},
