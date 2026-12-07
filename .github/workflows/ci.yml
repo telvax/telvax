@@ -41,6 +41,8 @@ jobs:
         run: sh scripts/test-next-version.sh
       - name: Release paths
         run: sh scripts/test-release-paths.sh
+      - name: Install script
+        run: sh scripts/test-install.sh
 
   check:
     needs: changes
