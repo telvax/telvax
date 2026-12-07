@@ -43,6 +43,8 @@ jobs:
         run: sh scripts/test-release-paths.sh
       - name: Install script
         run: sh scripts/test-install.sh
+      - name: Packaging scripts
+        run: python3 scripts/test-packaging.py
 
   check:
     needs: changes
