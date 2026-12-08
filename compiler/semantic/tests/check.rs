@@ -2362,9 +2362,17 @@ fn sets_are_typed_with_methods() {
     assert_clean(
         r#"
 fn f(xs: List[Text]) -> u64:
-    let s: Set[Text] = std.set.new()
+    let s: Set[Text] = {}
     for x in xs:
         s.insert(x)
+    s.len()
+"#,
+    );
+    assert_clean(
+        r#"
+fn f() -> u64:
+    let s = {1, 2, 3}
+    s.insert(4)
     s.len()
 "#,
     );

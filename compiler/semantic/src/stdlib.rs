@@ -2332,9 +2332,9 @@ fn zeros_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
 
 fn map_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     match expected {
-        Ty::Map(..) | Ty::Unknown => Ok(expected.clone()),
+        Ty::Map(..) | Ty::Set(..) | Ty::Unknown => Ok(expected.clone()),
         other => Err(format!(
-            "`std.map.new()` and `{{}}` make a `Map[K, V]` but the context expects `{other}`; \
+            "`std.map.new()` and `{{}}` make a `Map[K, V]` or a `Set[T]` but the context expects `{other}`; \
              write `let m: Map[Text, Int] = {{}}`"
         )),
     }

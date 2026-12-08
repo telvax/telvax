@@ -905,6 +905,17 @@ fn map_literals() {
 }
 
 #[test]
+fn set_literals() {
+    let ExprKind::Call { callee, args } = ok_expr("{1, 2, 3,}") else {
+        panic!()
+    };
+    assert_eq!(show(&callee), "std.set.from_items");
+    assert!(matches!(&args[0].node, ExprKind::Array(items) if items.len() == 3));
+    // A block is still a block, and `{}` is still an empty map.
+    assert_eq!(sexp("{}"), "std.map.new()");
+}
+
+#[test]
 fn fstring_formats_conversions_and_debug_form() {
     let ExprKind::FString(parts) = ok_expr(
         r#"f"{x:.2f}|{y=}|{z=:>5}|{a == b}|{m["k"]}|{xs[1:2]}|{s!r}|{s!s}|{n:>{w}}|{q = }""#,

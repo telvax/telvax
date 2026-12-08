@@ -10,8 +10,8 @@ This section lists everything since 0.49.0.
 * **A `Set[T]` type and `std.set`:** `let s: Set[Text] = std.set.new()` gives a set of unique values with the element
   types a `Map` key has; `insert`, `remove`, `contains`, `len`, `is_empty`, `to_list`, iteration with `for x in s` and
   `union`, `intersection`, `difference` and `is_subset` are methods (`s.insert(x)`, `s.contains(x)`, `a.union(b)`),
-  with the same names as functions in `std.set`. It has the element types of a `Map` key and the same deterministic
-  order. This closes #446.
+  with the same names as functions in `std.set`. A set is written `let s = {1, 2, 3}` (or `{}` with an annotation),
+  with no `std.` prefix. It has the element types of a `Map` key and the same deterministic order. This closes #446.
 
 * **`std.time` has dates, durations and time zones:** `std.time.date` and `std.time.datetime` build the ISO text a
   `Date`/`Timestamp` column holds, `year`, `month`, `day`, `minute` and `second` read its parts, `add_days` does date

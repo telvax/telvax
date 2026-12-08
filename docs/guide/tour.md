@@ -38,7 +38,8 @@ fn main() -> i32:
 * A `Map` key — and a `Set` element — can be a `Text`, an integer, a `Bool`, an enum, a tuple or a
   struct whose fields are themselves keys. `Map[(Int, Int), Int]` counts a grid, `Map[(Text, Int), Int]` a
   counter by user and day; they compare by value, not by identity. `Float` is not a key: `NaN` would not
-  equal itself. Sets are used like Python's: `s.insert(x)`, `x in s`, `a.union(b)`, `for x in s`.
+  equal itself. A set is written like Python's: `let s = {1, 2, 3}`, or `let s: Set[Int] = {}` for
+  an empty one; `s.insert(x)`, `x in s`, `a.union(b)` and `for x in s` need no `std.` prefix.
 * A function without `->` returns the type of its last expression: `fn double(x: Int): x * 2` returns
   an `Int`. It works for methods too (`fn area(self): self.r * self.r`), and a method that implements a
   trait returns what the trait declares for it. Write the `->` for `main`, tests, endpoints and generic

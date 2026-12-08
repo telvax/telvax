@@ -2026,7 +2026,12 @@ pub(crate) fn call_function(
         p if p.starts_with("std::math::saturating_") => {
             int_math(path, &args, result, IntMode::Saturating)
         }
-        "std::map::new" => Ok(Value::map(Vec::new())),
+        // `{}` is an empty map, or an empty set when the annotation says `Set[T]`.
+        "std::map::new" => Ok(if matches!(result, Ty::Set(_)) {
+            Value::set(Vec::new())
+        } else {
+            Value::map(Vec::new())
+        }),
         "std::set::new" => Ok(Value::set(Vec::new())),
         "std::set::from_items" => {
             let items = want_vec(&args[0])?

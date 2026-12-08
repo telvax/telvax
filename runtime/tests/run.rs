@@ -5591,28 +5591,28 @@ fn talk(id: Text, said: Text) -> Text:
 fn sets_have_unique_items_and_set_algebra() {
     let src = r#"
 fn words() -> Text:
-    let s: Set[Text] = std.set.new()
+    let s: Set[Text] = {}
     s.insert("a")
     s.insert("b")
     s.insert("a")
     f"{s.len()} {s.contains("a")} {s.contains("z")}"
 
 fn algebra() -> Text:
-    let a: Set[Int] = std.set.from_items([1, 2, 3])
-    let b: Set[Int] = std.set.from_items([2, 3, 4])
+    let a = {1, 2, 3}
+    let b = {2, 3, 4}
     let u = a.union(b)
     let i = a.intersection(b)
     let d = a.difference(b)
     f"{u.to_list()} {i.to_list()} {d.to_list()} {i.is_subset(a)}"
 
 fn removed() -> Text:
-    let s: Set[Int] = std.set.from_items([1, 2, 3])
+    let s = {1, 2, 3}
     s.remove(2)
     let xs = s.to_list()
     f"{xs} {s.is_empty()} {s.len()}"
 
 fn iterated() -> Text:
-    let s: Set[Text] = std.set.from_items(["b", "a", "b"])
+    let s = {"b", "a", "b"}
     var out = ""
     for x in s:
         out = out + x

@@ -518,6 +518,15 @@ fn map_literal(pairs: Vec<(Expr, Expr)>, span: Span) -> ExprKind {
     std_call(&["map", "from_entries"], vec![list], span).node
 }
 
+/// `{x, y, ...}` is `std.set.from_items([x, y, ...])`: no `std.` in the program.
+fn set_literal(items: Vec<Expr>, span: Span) -> ExprKind {
+    let list = Spanned {
+        node: ExprKind::Array(items),
+        span: span.clone(),
+    };
+    std_call(&["set", "from_items"], vec![list], span).node
+}
+
 /// A closure from parsed parameters: a name, the names a tuple parameter is taken apart into, and
 /// an optional type. The parts of a tuple parameter are bound at the top of the body.
 fn closure_of(params: Vec<(Ident, Vec<Name>, Option<Type>)>, body: Expr, span: Span) -> Expr {
@@ -1660,6 +1669,17 @@ where
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
             .map_with(|pairs, e| map_literal(pairs, rng(e.span())));
 
+        // `{x, y, ...}` builds a `Set`. `{}` stays an empty `Map`; written where a `Set[T]` is
+        // expected it becomes an empty set, so neither form needs `std.` in the program.
+        let set_lit = expr
+            .clone()
+            .separated_by(just(Token::Comma))
+            .at_least(1)
+            .allow_trailing()
+            .collect::<Vec<_>>()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace))
+            .map_with(|items, e| set_literal(items, rng(e.span())));
+
         let macro_ctx = heads.clone();
         let macro_call = select! { Token::MacroOpen(n) => n }
             .then(
@@ -1689,6 +1709,7 @@ where
             paren,
             array,
             map_lit,
+            set_lit,
         ))
         .map_with(|k, e| spanned(k, e.span()));
 
