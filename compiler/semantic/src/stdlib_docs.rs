@@ -589,7 +589,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::iter::group_by",
         "std.iter.group_by(items: List[T], f: (T) -> K) -> Map[K, List[T]]",
-        "Groups the items by `f(item)`: each key maps to the items that produced it, in order. A key is a `Text`, an integer, a `Bool` or an enum without data.",
+        "Groups the items by `f(item)`: each key maps to the items that produced it, in order. A key is a `Text`, an integer, a `Bool`, an enum, a tuple or a struct whose fields are themselves keys; a `Float` is not a key.",
     ),
     f(
         "std::iter::sort_by",
@@ -655,7 +655,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::map::from_entries",
         "std.map.from_entries(entries: List[(K, V)]) -> Map[K, V]",
-        "A map from `(key, value)` pairs. A key is a `Text`, an integer, a `Bool` or an enum without data; a later pair replaces an earlier one with the same key.",
+        "A map from `(key, value)` pairs. A key is a `Text`, an integer, a `Bool`, an enum, a tuple or a struct whose fields are themselves keys; a `Float` is not a key. Two equal keys compare by value, so `(1, 2)` is a key for a grid. A later pair replaces an earlier one with the same key.",
     ),
     f(
         "std::map::get_or",

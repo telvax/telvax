@@ -313,12 +313,12 @@ fn iter_flat_map(args: &[Ty]) -> Result<Ty, String> {
 
 /// The key of a `group_by` or `min_by`/`max_by` result must be one a `Map` can hold.
 fn map_key_type(t: &Ty, what: &str) -> Result<(), String> {
-    if matches!(t, Ty::Prim(p) if p.is_text() || p.is_numeric() || *p == Prim::Bool)
-        || matches!(t, Ty::Named(_) | Ty::Unknown | Ty::IntVar(_))
-    {
+    if map_key_ok(t) || matches!(t, Ty::Named(_)) {
         Ok(())
     } else {
-        Err(format!("the key of `{what}` must be a Text, an Int, a Bool or an enum, found `{t}`"))
+        Err(format!(
+            "the key of `{what}` must be a Text, an Int, a Bool, an enum, a tuple or a struct, found `{t}`"
+        ))
     }
 }
 
@@ -1970,7 +1970,9 @@ fn time_now(args: &[Ty]) -> Result<Ty, String> {
 fn map_key_ok(t: &Ty) -> bool {
     match t {
         Ty::Prim(p) => !p.is_float(),
-        // The variants of an enum, when none of them holds a value (checked when the map is used).
+        Ty::Tuple(parts) => parts.iter().all(map_key_ok),
+        Ty::Struct(_) => true,
+        // The fields of a struct or an enum are checked where their declarations are known.
         Ty::Enum(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
         _ => false,
     }
@@ -1980,7 +1982,7 @@ fn map_from_entries(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     match elem(args, 0)? {
         Ty::Tuple(parts) if parts.len() == 2 && !map_key_ok(&parts[0]) => Err(format!(
-            "a `Map` key must be a `Text`, an integer, a `Bool` or an enum, found `{}`",
+            "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct, found `{}`",
             parts[0]
         )),
         Ty::Tuple(parts) if parts.len() == 2 => Ok(Ty::Map(

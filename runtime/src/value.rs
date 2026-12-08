@@ -159,6 +159,12 @@ pub enum MapKey {
     /// The enum and the variant.
     /// The enum, where it declares the variant, and the variant: keys go in the order declared.
     Variant(Arc<str>, u32, Arc<str>),
+    /// A tuple key, with the keys of its parts.
+    Tuple(Arc<Vec<MapKey>>),
+    /// A struct key: its type and its field names and keys, in declaration order.
+    Struct(Arc<str>, Arc<Vec<(Arc<str>, MapKey)>>),
+    /// An enum key whose variant holds values.
+    EnumWith(Arc<str>, u32, Arc<str>, Arc<Vec<MapKey>>),
 }
 
 impl MapKey {
@@ -168,15 +174,40 @@ impl MapKey {
             Value::Int(i) => Ok(MapKey::Int(*i)),
             Value::Str(s) => Ok(MapKey::Str(s.clone())),
             Value::Enum(e) if e.name != "Option" && e.fields.is_empty() => Ok(MapKey::Variant(
-                (&*e.name).into(),
+                e.name.to_string().into(),
                 e.index,
-                (&*e.variant).into(),
+                e.variant.to_string().into(),
             )),
-            Value::Enum(e) if e.name != "Option" => Err(format!(
-                "a Map key that is an enum cannot have values, found {v}"
+            Value::Enum(e) if e.name != "Option" => Ok(MapKey::EnumWith(
+                e.name.to_string().into(),
+                e.index,
+                e.variant.to_string().into(),
+                Arc::new(
+                    e.fields
+                        .iter()
+                        .map(MapKey::from_value)
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
+            )),
+            Value::Tuple(items) => Ok(MapKey::Tuple(Arc::new(
+                items
+                    .iter()
+                    .map(MapKey::from_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ))),
+            Value::Struct(s) => Ok(MapKey::Struct(
+                s.name.clone().into(),
+                Arc::new(
+                    s.fields
+                        .iter()
+                        .map(|(name, value)| {
+                            MapKey::from_value(value).map(|key| (name.clone().into(), key))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
             )),
             other => Err(format!(
-                "a Map key must be a Text, an Int, a Bool or a variant without values, found {}",
+                "a Map key must be a Text, an Int, a Bool, an enum, a tuple or a struct, found {}",
                 other.type_name()
             )),
         }
@@ -193,6 +224,22 @@ impl MapKey {
                 index: *index,
                 fields: Default::default(),
             })),
+            MapKey::Tuple(parts) => Value::Tuple(Arc::new(
+                parts.iter().map(|k| k.to_value()).collect(),
+            )),
+            MapKey::Struct(name, fields) => Value::Struct(Arc::new(StructVal {
+                name: name.to_string(),
+                fields: fields
+                    .iter()
+                    .map(|(n, k)| (n.to_string(), k.to_value()))
+                    .collect(),
+            })),
+            MapKey::EnumWith(name, index, variant, fields) => Value::Enum(Arc::new(EnumVal {
+                name: name.to_string().into(),
+                variant: variant.to_string().into(),
+                index: *index,
+                fields: fields.iter().map(|k| k.to_value()).collect(),
+            })),
         }
     }
 
@@ -203,6 +250,8 @@ impl MapKey {
             MapKey::Int(i) => i.to_string(),
             MapKey::Str(s) => s.to_string(),
             MapKey::Variant(_, _, variant) => variant.to_string(),
+            // JSON objects only have string keys: a composite key is shown by its structure.
+            key => format!("{key:?}"),
         }
     }
 }

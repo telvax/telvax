@@ -2815,15 +2815,11 @@ enum Shape:
     Empty
 
 fn f() -> u64:
-    let m = {Shape.Circle(1): 1}
+    let m = {Shape.Circle(1): 1, Shape.Circle(1): 2, Shape.Empty: 3}
     m.len()
 "#;
-    let e = load(src).call("f", vec![]).unwrap_err();
-    assert!(
-        e.message
-            .contains("a Map key that is an enum cannot have values"),
-        "{e}"
-    );
+    // A variant that holds a value is now a key (#447); two equal ones are one entry.
+    assert_eq!(int(run(src, "f", vec![])), 2);
 }
 
 #[test]
@@ -5053,6 +5049,39 @@ fn the_added_math_functions_and_tensor_methods() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
+}
+
+const COMPOSITE_KEYS: &str = r#"
+type Key:
+    x: Int
+    y: Text
+
+enum Tag:
+    A(Int)
+    B
+
+fn keys() -> Text:
+    let grid: Map[(Int, Int), Int] = std.map.new()
+    grid.insert((1, 2), 3)
+    let by_user: Map[(Text, Int), Int] = std.map.new()
+    by_user.insert(("ana", 3), 2)
+    let named: Map[Key, Int] = std.map.new()
+    named.insert(Key(x: 1, y: "a"), 7)
+    let tagged: Map[Tag, Int] = std.map.new()
+    tagged.insert(Tag.A(5), 9)
+    let a = grid.get((1, 2)).unwrap_or(0)
+    let b = grid.get((2, 1)).unwrap_or(0)
+    let c = by_user.get(("ana", 3)).unwrap_or(0)
+    let d = named.get(Key(x: 1, y: "a")).unwrap_or(0)
+    let e = tagged.get(Tag.A(5)).unwrap_or(0)
+    let f = tagged.get(Tag.B).unwrap_or(0)
+    f"{a} {b} {c} {d} {e} {f}"
+"#;
+
+/// Tuple, struct and enum keys of #447 compare by value.
+#[test]
+fn composite_map_keys_compare_by_value() {
+    assert_eq!(text(run(COMPOSITE_KEYS, "keys", vec![])), "3 0 2 7 9 0");
 }
 
 const INT_METHODS: &str = r#"

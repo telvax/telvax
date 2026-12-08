@@ -3779,11 +3779,11 @@ fn f() -> Int:
     );
     assert_err(
         "fn f():\n    let v = {[1]: 2}\n",
-        "a `Map` key must be a `Text`, an integer, a `Bool` or an enum",
+        "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct",
     );
     assert_err(
         "fn f():\n    let v = {1.5: 2}\n",
-        "a `Map` key must be a `Text`, an integer, a `Bool` or an enum",
+        "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct",
     );
     // Slices, comprehensions and `??` need a value that has them.
     assert_err(
@@ -4137,7 +4137,7 @@ fn enums_as_keys_and_in_comparisons() {
     );
     assert_err(
         "fn f():\n    let m = {[1]: 2}\n",
-        "a `Map` key must be a `Text`, an integer, a `Bool` or an enum",
+        "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct",
     );
 }
 
@@ -4677,6 +4677,17 @@ fn the_new_fs_and_path_functions_are_typed() {
     assert_err(
         "fn f() -> Int:\n    std.fs.temp_dir(\"a\")\n",
         "expected 0 argument(s)",
+    );
+}
+
+#[test]
+fn composite_map_keys_are_typed() {
+    assert_clean(
+        "type Key:\n    x: Int\n    y: Text\n\nenum Tag:\n    A(Int)\n    B\n\nfn f() -> Int:\n    let grid: Map[(Int, Int), Int] = std.map.new()\n    let named: Map[Key, Int] = std.map.new()\n    let tagged: Map[Tag, Int] = std.map.new()\n    grid.insert((1, 2), 3)\n    named.insert(Key(x: 1, y: \"a\"), 4)\n    tagged.insert(Tag.A(5), 6)\n    grid.get((1, 2)).unwrap_or(0) + named.get(Key(x: 1, y: \"a\")).unwrap_or(0) + tagged.get(Tag.B).unwrap_or(0)\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    let m: Map[Float, Int] = std.map.new()\n    1\n",
+        "`Map` keys must be",
     );
 }
 

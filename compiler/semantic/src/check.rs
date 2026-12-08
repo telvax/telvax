@@ -285,6 +285,27 @@ fn is_param_segment(seg: &str) -> bool {
 }
 
 /// An arithmetic method with an explicit overflow behaviour.
+/// Whether a type can be used as a `Map` key: numbers (not floats), text, bools and any tuple,
+/// struct or enum whose fields are themselves allowed as keys.
+impl Checker {
+    fn key_type_ok(&self, ty: &Ty) -> bool {
+        match self.resolve(ty) {
+            Ty::Prim(p) => !p.is_float(),
+            Ty::Tuple(parts) => parts.iter().all(|t| self.key_type_ok(t)),
+            Ty::Struct(name) => self
+                .struct_fields
+                .get(&name)
+                .is_none_or(|fields| fields.iter().all(|(_, t)| self.key_type_ok(t))),
+            Ty::Enum(name) => self
+                .enums
+                .get(&name)
+                .is_none_or(|vs| vs.iter().all(|(_, fields)| fields.iter().all(|t| self.key_type_ok(t)))),
+            Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
+            _ => false,
+        }
+    }
+}
+
 fn int_math_method(name: &str) -> bool {
     matches!(
         name,
@@ -1595,12 +1616,12 @@ impl Checker {
             "Map" => match type_args.as_slice() {
                 [k, v] if t.args.len() == 2 => {
                     let key = self.resolve_type(k);
-                    if !matches!(&key, Ty::Prim(p) if p.is_int() || p.is_text() || *p == Prim::Bool)
-                        && !matches!(key, Ty::Unknown)
-                    {
+                    if !self.key_type_ok(&key) {
                         self.err(
                             k.span.clone(),
-                            format!("`Map` keys must be a Text, an Int or a Bool, found `{key}`"),
+                            format!(
+                                "`Map` keys must be a Text, an Int, a Bool, an enum, a tuple or a struct, found `{key}`"
+                            ),
                         );
                     }
                     Ty::Map(Box::new(key), Box::new(self.resolve_type(v)))
