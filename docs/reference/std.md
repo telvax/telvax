@@ -522,6 +522,112 @@ std.math.to_int(x) -> Int
 
 A number as an `Int`, dropping the fraction (toward zero). `NaN` and infinity are errors.
 
+#### `std.math.checked_add`
+
+```text
+std.math.checked_add(a: Int, b: Int) -> Int?
+std.math.wrapping_add(a: Int, b: Int) -> Int
+std.math.saturating_add(a: Int, b: Int) -> Int
+```
+
+Addition that reports the result in an option, wraps around the integer's size, or saturates at its largest and smallest values. The same three forms exist for `sub`, `mul`, `div` and `rem` (`checked_sub` / `wrapping_sub` / `saturating_sub`, and so on). `div` and `rem` by zero are `None` when checked and an error otherwise. A `None` means the exact result did not fit in the type; an ordinary `+` is still an error on overflow.
+
+#### `std.math.checked_sub`
+
+```text
+std.math.checked_sub(a: Int, b: Int) -> Int?
+```
+
+The difference in an option, `None` when it does not fit.
+
+#### `std.math.checked_mul`
+
+```text
+std.math.checked_mul(a: Int, b: Int) -> Int?
+```
+
+The product in an option, `None` when it does not fit.
+
+#### `std.math.checked_div`
+
+```text
+std.math.checked_div(a: Int, b: Int) -> Int?
+```
+
+The quotient in an option; a zero divisor gives `None`.
+
+#### `std.math.checked_rem`
+
+```text
+std.math.checked_rem(a: Int, b: Int) -> Int?
+```
+
+The remainder in an option; a zero divisor gives `None`.
+
+#### `std.math.wrapping_add`
+
+```text
+std.math.wrapping_add(a: Int, b: Int) -> Int
+```
+
+Addition that wraps around the integer's size.
+
+#### `std.math.wrapping_sub`
+
+```text
+std.math.wrapping_sub(a: Int, b: Int) -> Int
+```
+
+Subtraction that wraps around the integer's size.
+
+#### `std.math.wrapping_mul`
+
+```text
+std.math.wrapping_mul(a: Int, b: Int) -> Int
+```
+
+Multiplication that wraps around the integer's size.
+
+#### `std.math.wrapping_div`
+
+```text
+std.math.wrapping_div(a: Int, b: Int) -> Int
+```
+
+Division by a non-zero number; a zero divisor is an error.
+
+#### `std.math.wrapping_rem`
+
+```text
+std.math.wrapping_rem(a: Int, b: Int) -> Int
+```
+
+The remainder of division by a non-zero number; a zero divisor is an error.
+
+#### `std.math.saturating_add`
+
+```text
+std.math.saturating_add(a: Int, b: Int) -> Int
+```
+
+Addition that stops at the largest or smallest value of the integer.
+
+#### `std.math.saturating_sub`
+
+```text
+std.math.saturating_sub(a: Int, b: Int) -> Int
+```
+
+Subtraction that stops at the largest or smallest value of the integer.
+
+#### `std.math.saturating_mul`
+
+```text
+std.math.saturating_mul(a: Int, b: Int) -> Int
+```
+
+Multiplication that stops at the largest or smallest value of the integer.
+
 ### `iter`
 
 Lists: `map`, `filter`, `fold` and the rest. Every function here is also a method of `List` (`xs.map(f)`).

@@ -5055,6 +5055,26 @@ fn the_added_math_functions_and_tensor_methods() {
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
 }
 
+const INT_METHODS: &str = r#"
+fn ints() -> Text:
+    let max: Int = 9223372036854775807
+    let a = max.checked_add(1)
+    let b = max.wrapping_add(1)
+    let c = 0.saturating_sub(1)
+    let small: u8 = 200
+    let d = small.wrapping_add(100)
+    f"{a}|{b}|{c}|{d}|{-5 % 3}|{-7 / 2}|{7 // 2}"
+"#;
+
+/// Checked, wrapping and saturating integer arithmetic, and the documented remainder rules.
+#[test]
+fn checked_wrapping_and_saturating_integer_methods() {
+    assert_eq!(
+        text(run(INT_METHODS, "ints", vec![])),
+        "None|-9223372036854775808|-1|44|-2|-3|3"
+    );
+}
+
 const RECURSION_PROGRAM: &str = "
 fn down(n: Int) -> Int:
     if n == 0:

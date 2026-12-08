@@ -4681,6 +4681,17 @@ fn the_new_fs_and_path_functions_are_typed() {
 }
 
 #[test]
+fn checked_wrapping_and_saturating_methods_are_typed() {
+    assert_clean(
+        "fn f(a: Int, b: Int, c: u8) -> Text:\n    let x: Int? = a.checked_mul(b)\n    let y = a.wrapping_add(b)\n    let z = a.saturating_sub(b)\n    let w: u8 = c.wrapping_add(100)\n    f\"{x} {y} {z} {w}\"\n",
+    );
+    assert_err(
+        "fn f(a: Int) -> Int?:\n    a.checked_mul(1.5)\n",
+        "must be an integer",
+    );
+}
+
+#[test]
 fn bitwise_operators_are_checked() {
     assert_clean(
         "fn f(a: Int, b: Int) -> Int:\n    (a & b) | (a ^ b) << 2 >> 1 | ~a\n",

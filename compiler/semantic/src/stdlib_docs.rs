@@ -463,6 +463,23 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.math.to_int(x) -> Int",
         "A number as an `Int`, dropping the fraction (toward zero). `NaN` and infinity are errors.",
     ),
+    f(
+        "std::math::checked_add",
+        "std.math.checked_add(a: Int, b: Int) -> Int?\nstd.math.wrapping_add(a: Int, b: Int) -> Int\nstd.math.saturating_add(a: Int, b: Int) -> Int",
+        "Addition that reports the result in an option, wraps around the integer's size, or saturates at its largest and smallest values. The same three forms exist for `sub`, `mul`, `div` and `rem` (`checked_sub` / `wrapping_sub` / `saturating_sub`, and so on). `div` and `rem` by zero are `None` when checked and an error otherwise. A `None` means the exact result did not fit in the type; an ordinary `+` is still an error on overflow.",
+    ),
+    f("std::math::checked_sub", "std.math.checked_sub(a: Int, b: Int) -> Int?", "The difference in an option, `None` when it does not fit."),
+    f("std::math::checked_mul", "std.math.checked_mul(a: Int, b: Int) -> Int?", "The product in an option, `None` when it does not fit."),
+    f("std::math::checked_div", "std.math.checked_div(a: Int, b: Int) -> Int?", "The quotient in an option; a zero divisor gives `None`."),
+    f("std::math::checked_rem", "std.math.checked_rem(a: Int, b: Int) -> Int?", "The remainder in an option; a zero divisor gives `None`."),
+    f("std::math::wrapping_add", "std.math.wrapping_add(a: Int, b: Int) -> Int", "Addition that wraps around the integer's size."),
+    f("std::math::wrapping_sub", "std.math.wrapping_sub(a: Int, b: Int) -> Int", "Subtraction that wraps around the integer's size."),
+    f("std::math::wrapping_mul", "std.math.wrapping_mul(a: Int, b: Int) -> Int", "Multiplication that wraps around the integer's size."),
+    f("std::math::wrapping_div", "std.math.wrapping_div(a: Int, b: Int) -> Int", "Division by a non-zero number; a zero divisor is an error."),
+    f("std::math::wrapping_rem", "std.math.wrapping_rem(a: Int, b: Int) -> Int", "The remainder of division by a non-zero number; a zero divisor is an error."),
+    f("std::math::saturating_add", "std.math.saturating_add(a: Int, b: Int) -> Int", "Addition that stops at the largest or smallest value of the integer."),
+    f("std::math::saturating_sub", "std.math.saturating_sub(a: Int, b: Int) -> Int", "Subtraction that stops at the largest or smallest value of the integer."),
+    f("std::math::saturating_mul", "std.math.saturating_mul(a: Int, b: Int) -> Int", "Multiplication that stops at the largest or smallest value of the integer."),
     // ---- iter
     f(
         "std::iter::map",

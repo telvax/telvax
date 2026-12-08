@@ -102,6 +102,7 @@ M-series laptop. Things that could not be exercised on this hardware are called 
 
 ## Known gaps
 
+* `Int` stays 64 bits and an overflow is an error. The decision for #445 was to add `checked_*`, `wrapping_*` and `saturating_*` methods instead of a `BigInt` or an arbitrary precision `Int`, so `Int`'s semantics and the edition do not change: the methods are in `std.math` and work as methods on every integer type. No RFC was needed because the language's `Int` itself is unchanged. Remainder follows the dividend (`-5 % 3` is `-2`), division truncates toward zero, and `//` is floor division.
 * The full `telvax` is about 51 MB because of Arrow, DataFusion and Parquet. `telvax-lite` (about 10 MB) leaves out DataFusion and Parquet: `std.table.sql` and `read_parquet` report an error there, while in-memory tables, CSV and everything else work.
 * The native backend supports a subset (see the README); tables, SQL, closures and most of `std` are interpreter-only.
 * Strings, vectors and tensors allocated by native code are never freed.

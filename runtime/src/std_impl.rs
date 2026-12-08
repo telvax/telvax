@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::interp::{Interp, RuntimeError};
 use crate::value::{Db, MapKey, MapVal, Native, Query, StructVal, TensorVal, Value};
-use telvax_hir::Ty;
+use telvax_hir::{Prim, Ty};
 use telvax_hir::stdlib::EMBEDDING_DIM;
 
 type Res = Result<Value, RuntimeError>;
@@ -1904,6 +1904,15 @@ pub(crate) fn call_function(
             Value::Float(x) if x.is_finite() => Ok(Value::Int(*x as i64)),
             other => err(format!("cannot turn {other} into an Int")),
         },
+        p if p.starts_with("std::math::checked_") => {
+            int_math(path, &args, result, IntMode::Checked)
+        }
+        p if p.starts_with("std::math::wrapping_") => {
+            int_math(path, &args, result, IntMode::Wrapping)
+        }
+        p if p.starts_with("std::math::saturating_") => {
+            int_math(path, &args, result, IntMode::Saturating)
+        }
         "std::map::new" => Ok(Value::map(Vec::new())),
         "std::iter::any" | "std::iter::all" | "std::iter::find" => {
             let items = want_vec(&args[0])?;
@@ -2696,6 +2705,83 @@ fn math_sign(v: &Value) -> Res {
             Ok(Value::Float(if x == 0.0 { x } else { x.signum() }))
         }
     }
+}
+
+/// The range of an integer type, in a wide enough signed integer to check every operation.
+fn int_bounds(ty: &Ty) -> Option<(i128, i128)> {
+    if let Ty::Option(inner) = ty {
+        return int_bounds(inner);
+    }
+    Some(match ty {
+        Ty::Prim(Prim::I8) => (i8::MIN as i128, i8::MAX as i128),
+        Ty::Prim(Prim::I16) => (i16::MIN as i128, i16::MAX as i128),
+        Ty::Prim(Prim::I32) => (i32::MIN as i128, i32::MAX as i128),
+        Ty::Prim(Prim::I64) | Ty::IntVar(_) | Ty::Unknown => {
+            (i64::MIN as i128, i64::MAX as i128)
+        }
+        Ty::Prim(Prim::U8) => (0, u8::MAX as i128),
+        Ty::Prim(Prim::U16) => (0, u16::MAX as i128),
+        Ty::Prim(Prim::U32) => (0, u32::MAX as i128),
+        Ty::Prim(Prim::U64) => (0, u64::MAX as i128),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum IntMode {
+    Checked,
+    Wrapping,
+    Saturating,
+}
+
+/// The checked, wrapping and saturating arithmetic of #445 on `Int` and the sized integers.
+fn int_math(path: &str, args: &[Value], result: &Ty, mode: IntMode) -> Res {
+    let op = path.rsplit("::").next().unwrap_or(path);
+    let op = op
+        .strip_prefix("checked_")
+        .or_else(|| op.strip_prefix("wrapping_"))
+        .or_else(|| op.strip_prefix("saturating_"))
+        .unwrap_or(op);
+    let bounds = int_bounds(result).ok_or_else(|| {
+        RuntimeError::new(format!("`{path}` needs an integer result type, found `{result}`"))
+    })?;
+    let a = want_i64(&args[0])? as i128;
+    let b = want_i64(&args[1])? as i128;
+    let exact = match op {
+        "add" => Some(a + b),
+        "sub" => Some(a - b),
+        "mul" => Some(a * b),
+        "div" | "rem" if b == 0 => None,
+        "div" => Some(a / b),
+        "rem" => Some(a % b),
+        _ => return err(format!("unknown integer operation `{op}`")),
+    };
+    let value = match mode {
+        IntMode::Checked => match exact {
+            Some(v) if (bounds.0..=bounds.1).contains(&v) => v,
+            _ => return Ok(Value::none()),
+        },
+        IntMode::Wrapping => {
+            let width = bounds.1 - bounds.0 + 1;
+            (exact.unwrap_or(0) - bounds.0).rem_euclid(width) + bounds.0
+        }
+        IntMode::Saturating => match exact {
+            Some(v) => v.clamp(bounds.0, bounds.1),
+            None => {
+                if b == 0 {
+                    return err("division by zero");
+                }
+                bounds.1
+            }
+        },
+    };
+    let value = i64::try_from(value)
+        .map(Value::Int)
+        .map_err(|_| RuntimeError::new("integer overflow"))?;
+    Ok(match mode {
+        IntMode::Checked => Value::some(value),
+        _ => value,
+    })
 }
 
 /// `{value:spec}` in an f-string: `[[fill]align][sign][#][0][width][grouping][.precision][type]`.

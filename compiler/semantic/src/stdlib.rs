@@ -1039,6 +1039,21 @@ fn math_predicate(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Prim(Prim::Bool))
 }
 
+/// `checked_*` gives an option: `None` when the result does not fit the integer's size.
+fn math_checked_binary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Option(Box::new(args[0].clone())))
+}
+
+fn math_wrapping_binary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(args[0].clone())
+}
+
 fn text_to_text(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     Ok(s())
@@ -3633,6 +3648,19 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::math::round", sig(math_float_fn)),
     ("std::math::to_float", sig(math_to_float)),
     ("std::math::to_int", sig(math_to_int)),
+    ("std::math::checked_add", sig(math_checked_binary)),
+    ("std::math::checked_sub", sig(math_checked_binary)),
+    ("std::math::checked_mul", sig(math_checked_binary)),
+    ("std::math::checked_div", sig(math_checked_binary)),
+    ("std::math::checked_rem", sig(math_checked_binary)),
+    ("std::math::wrapping_add", sig(math_wrapping_binary)),
+    ("std::math::wrapping_sub", sig(math_wrapping_binary)),
+    ("std::math::wrapping_mul", sig(math_wrapping_binary)),
+    ("std::math::wrapping_div", sig(math_wrapping_binary)),
+    ("std::math::wrapping_rem", sig(math_wrapping_binary)),
+    ("std::math::saturating_add", sig(math_wrapping_binary)),
+    ("std::math::saturating_sub", sig(math_wrapping_binary)),
+    ("std::math::saturating_mul", sig(math_wrapping_binary)),
     ("std::map::from_entries", sig(map_from_entries)),
     ("std::map::get_or", sig(map_get_or)),
     ("std::map::update", hinted(map_update, map_update_hint)),

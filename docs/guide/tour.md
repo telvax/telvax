@@ -73,6 +73,15 @@ From tightest to loosest: `**`, unary `-` and `~`, `* / // %`, `+ -`, `<< >>`, c
 is the pipeline (one token), and a `match` pattern uses `|` for alternatives. `&&` and `||` are not
 Telvax operators: write `and` and `or`.
 
+An integer operation that does not fit stops with `integer overflow`; there is no `BigInt`. To
+choose another behaviour, use a method: `x.checked_mul(y)` gives an `Int?` (`None` on overflow),
+`x.wrapping_add(y)` wraps around the size of the integer, and `x.saturating_sub(y)` stops at its
+largest or smallest value. The same three forms exist for `sub`, `mul`, `div` and `rem`.
+
+Unlike Python, the sign of a remainder follows the dividend and division truncates toward zero:
+`-5 % 3` is `-2` and `-7 / 2` is `-3`. Floor division is a separate operator: `7 // 2` is `3`
+(and `-7 // 2` is `-4`).
+
 ## Named arguments and defaults
 
 A call can name its arguments, and a parameter or a field can have a default, so a configuration

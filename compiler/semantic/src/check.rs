@@ -284,8 +284,30 @@ fn is_param_segment(seg: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '_')
 }
 
+/// An arithmetic method with an explicit overflow behaviour.
+fn int_math_method(name: &str) -> bool {
+    matches!(
+        name,
+        "checked_add"
+            | "checked_sub"
+            | "checked_mul"
+            | "checked_div"
+            | "checked_rem"
+            | "wrapping_add"
+            | "wrapping_sub"
+            | "wrapping_mul"
+            | "wrapping_div"
+            | "wrapping_rem"
+            | "saturating_add"
+            | "saturating_sub"
+            | "saturating_mul"
+    )
+}
+
 fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
     match ty {
+        Ty::Prim(p) if p.is_int() && int_math_method(name) => Some("math"),
+        Ty::IntVar(_) if int_math_method(name) => Some("math"),
         Ty::Tensor { .. }
             if matches!(
                 name,
