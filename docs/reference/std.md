@@ -2753,6 +2753,19 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `is_empty() -> Bool` | Whether the text has no characters. |
 | `len() -> u64` | The length in bytes (a letter with an accent is more than one). |
 | `trim() -> Text` | Removes whitespace at both ends. |
+| `trim_start() -> Text` | Removes whitespace at the start. |
+| `trim_end() -> Text` | Removes whitespace at the end. |
+| `strip_prefix(prefix: Text) -> Text?` | The text without `prefix`, or `None` when it does not begin with it. |
+| `strip_suffix(suffix: Text) -> Text?` | The text without `suffix`, or `None` when it does not end with it. |
+| `split_once(sep: Text) -> (Text, Text)?` | The text before and after the first `sep` as a pair in an option, or `None` when `sep` is absent. An empty separator is an error. |
+| `rsplit(sep: Text) -> List[Text]` | The pieces separated by `sep`, from the right: the last piece comes first. `len()` counts bytes but the separator is compared as text; an empty separator is an error. |
+| `pad_left(n, fill: Text) -> Text` | Pads on the left with the one-character `fill` until the text has `n` characters (`len()` still counts bytes). A text already that long is unchanged; a negative `n` or a `fill` of another length is an error. |
+| `pad_right(n, fill: Text) -> Text` | Pads on the right with the one-character `fill` until the text has `n` characters. The same limits as `pad_left` apply. |
+| `count(part: Text) -> u64` | How many times `part` appears without overlapping. An empty `part` is an error. |
+| `is_digit() -> Bool` | Whether the text is exactly one Unicode numeric character (`'7'`, `'²'`). An empty or longer text is false. |
+| `is_alpha() -> Bool` | Whether the text is exactly one Unicode alphabetic character (`'a'`, `'é'`). An empty or longer text is false. |
+| `is_upper() -> Bool` | Whether the text is exactly one uppercase character (`'A'`, `'É'`). An empty or longer text is false. |
+| `to_title() -> Text` | The text in title case: each word starts with an uppercase character and the rest is lower case. `len()` counts bytes, not characters. |
 | `to_lowercase() -> Text` | The text in lower case. |
 | `to_uppercase() -> Text` | The text in upper case. |
 | `contains(part: Text) -> Bool` | Whether `part` appears in the text. |

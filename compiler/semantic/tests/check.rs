@@ -4640,6 +4640,17 @@ fn the_added_math_functions_are_typed() {
 }
 
 #[test]
+fn the_everyday_text_methods_are_typed() {
+    assert_clean(
+        "fn f(s: Text) -> Text:\n    let a = s.trim_start().trim_end().to_title().pad_left(6, \" \").pad_right(6, \" \")\n    let b = s.strip_prefix(\"a\").unwrap_or(s)\n    let c = s.split_once(\":\").unwrap_or((\"\", \"\")).0\n    let d = s.rsplit(\":\")\n    let e = s.count(\"a\")\n    let ok = s.is_digit() or s.is_alpha() or s.is_upper()\n    f\"{a} {b} {c} {d[0]} {e} {ok}\"\n",
+    );
+    assert_err(
+        "fn f(s: Text) -> Text:\n    s.strip_prefix()\n",
+        "expected 1 argument(s)",
+    );
+}
+
+#[test]
 fn json_values_and_from_json_are_typed() {
     assert_clean(
         "from std.json import Value\n\ntype R:\n    a: Int\n\nfn f(text: Text) -> Float:\n    let v: Result[Value, Text] = std.json.parse(text)\n    let x = v.unwrap()\n    let t: Table[R] = std.table.from_json(x.values())\n    x.get(\"a\").unwrap().as_float().unwrap_or(0.0) + std.math.to_float(t.len())\n",

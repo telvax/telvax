@@ -5642,7 +5642,30 @@ impl Checker {
             Ty::Prim(p) if p.is_text() => match n {
                 "is_empty" => Ty::Fn(vec![], Box::new(Ty::bool())),
                 "len" => Ty::Fn(vec![], Box::new(Ty::Prim(Prim::U64))),
-                "trim" | "to_lowercase" | "to_uppercase" => Ty::Fn(vec![], Box::new(Ty::str())),
+                "trim"
+                | "trim_start"
+                | "trim_end"
+                | "to_lowercase"
+                | "to_uppercase"
+                | "to_title" => Ty::Fn(vec![], Box::new(Ty::str())),
+                "is_digit" | "is_alpha" | "is_upper" => Ty::Fn(vec![], Box::new(Ty::bool())),
+                "strip_prefix" | "strip_suffix" => Ty::Fn(
+                    vec![Ty::str()],
+                    Box::new(Ty::Option(Box::new(Ty::str()))),
+                ),
+                "split_once" => Ty::Fn(
+                    vec![Ty::str()],
+                    Box::new(Ty::Option(Box::new(Ty::Tuple(vec![
+                        Ty::str(),
+                        Ty::str(),
+                    ])))),
+                ),
+                "rsplit" => Ty::Fn(vec![Ty::str()], Box::new(Ty::Vec(Box::new(Ty::str())))),
+                "pad_left" | "pad_right" => {
+                    let n = self.fresh(false);
+                    Ty::Fn(vec![n, Ty::str()], Box::new(Ty::str()))
+                }
+                "count" => Ty::Fn(vec![Ty::str()], Box::new(Ty::Prim(Prim::U64))),
                 "contains" | "starts_with" | "ends_with" => {
                     Ty::Fn(vec![Ty::str()], Box::new(Ty::bool()))
                 }

@@ -2446,6 +2446,63 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The length in bytes (a letter with an accent is more than one).",
     ),
     ("Text", "trim", "Removes whitespace at both ends."),
+    ("Text", "trim_start", "Removes whitespace at the start."),
+    ("Text", "trim_end", "Removes whitespace at the end."),
+    (
+        "Text",
+        "strip_prefix",
+        "The text without `prefix`, or `None` when it does not begin with it.",
+    ),
+    (
+        "Text",
+        "strip_suffix",
+        "The text without `suffix`, or `None` when it does not end with it.",
+    ),
+    (
+        "Text",
+        "split_once",
+        "The text before and after the first `sep` as a pair in an option, or `None` when `sep` is absent. An empty separator is an error.",
+    ),
+    (
+        "Text",
+        "rsplit",
+        "The pieces separated by `sep`, from the right: the last piece comes first. `len()` counts bytes but the separator is compared as text; an empty separator is an error.",
+    ),
+    (
+        "Text",
+        "pad_left",
+        "Pads on the left with the one-character `fill` until the text has `n` characters (`len()` still counts bytes). A text already that long is unchanged; a negative `n` or a `fill` of another length is an error.",
+    ),
+    (
+        "Text",
+        "pad_right",
+        "Pads on the right with the one-character `fill` until the text has `n` characters. The same limits as `pad_left` apply.",
+    ),
+    (
+        "Text",
+        "count",
+        "How many times `part` appears without overlapping. An empty `part` is an error.",
+    ),
+    (
+        "Text",
+        "is_digit",
+        "Whether the text is exactly one Unicode numeric character (`'7'`, `'²'`). An empty or longer text is false.",
+    ),
+    (
+        "Text",
+        "is_alpha",
+        "Whether the text is exactly one Unicode alphabetic character (`'a'`, `'é'`). An empty or longer text is false.",
+    ),
+    (
+        "Text",
+        "is_upper",
+        "Whether the text is exactly one uppercase character (`'A'`, `'É'`). An empty or longer text is false.",
+    ),
+    (
+        "Text",
+        "to_title",
+        "The text in title case: each word starts with an uppercase character and the rest is lower case. `len()` counts bytes, not characters.",
+    ),
     ("Text", "to_lowercase", "The text in lower case."),
     ("Text", "to_uppercase", "The text in upper case."),
     ("Text", "contains", "Whether `part` appears in the text."),

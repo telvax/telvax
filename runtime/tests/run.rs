@@ -5055,6 +5055,49 @@ fn the_added_math_functions_and_tensor_methods() {
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
 }
 
+const TEXT_METHODS_PROGRAM: &str = r#"
+fn everyday(s: Text) -> Text:
+    let t = s.trim()
+    let a = s.trim_start()
+    let b = s.trim_end()
+    let c = t.strip_prefix("he").unwrap_or("no")
+    let d = t.strip_suffix("lo").unwrap_or("no")
+    f"{a}|{b}|{c}|{d}"
+
+fn splits() -> Text:
+    let once = "a:b:c".split_once(":").unwrap_or(("", ""))
+    let back = "a:b:c".rsplit(":")
+    let padded = "é".pad_left(3, "*")
+    f"{once.0}/{once.1}|{back[0]}/{back[1]}/{back[2]}|{padded}|{padded.len()}"
+
+fn characters() -> Text:
+    let title = "hello, WORLD! éLAN".to_title()
+    let counted = "banana".count("ana")
+    let seven = "7"
+    let superscript = "²"
+    let accented = "é"
+    let capital = "É"
+    let word = "hello"
+    f"{title}|{counted}|{seven.is_digit()}|{superscript.is_digit()}|{accented.is_alpha()}|{capital.is_upper()}|{word.is_upper()}"
+"#;
+
+/// The everyday Text methods of #449, including the byte-versus-character rule for padding.
+#[test]
+fn the_everyday_text_methods() {
+    assert_eq!(
+        text(run(TEXT_METHODS_PROGRAM, "everyday", vec![Value::str("  hello  ")])),
+        "hello  |  hello|llo|hel"
+    );
+    assert_eq!(
+        text(run(TEXT_METHODS_PROGRAM, "splits", vec![])),
+        "a/b:c|c/b/a|**é|4"
+    );
+    assert_eq!(
+        text(run(TEXT_METHODS_PROGRAM, "characters", vec![])),
+        "Hello, World! Élan|1|True|True|True|True|False"
+    );
+}
+
 const TWEET_GAPS: &str = r#"
 type Report:
     zeta: Int

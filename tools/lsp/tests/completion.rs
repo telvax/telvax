@@ -177,7 +177,7 @@ fn offers_the_methods_of_every_builtin_type() {
         &["sql", "len", "id", "score", "label"],
     );
     let items = complete_after_edit(&src, "s.sp");
-    assert_eq!(labels(&items), ["split"]);
+    assert_eq!(labels(&items), ["split", "split_once"]);
     assert!(items[0].detail.as_deref().unwrap().contains("List[Text]"));
 }
 

@@ -2508,6 +2508,88 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
                 }
                 Ok(Value::vec(s.split(&*sep).map(Value::str).collect()))
             }
+            "trim_start" => Ok(Value::str(s.trim_start())),
+            "trim_end" => Ok(Value::str(s.trim_end())),
+            "strip_prefix" => {
+                let prefix = want_str(arg(&args, 0)?)?;
+                Ok(Value::option(s.strip_prefix(&*prefix).map(Value::str)))
+            }
+            "strip_suffix" => {
+                let suffix = want_str(arg(&args, 0)?)?;
+                Ok(Value::option(s.strip_suffix(&*suffix).map(Value::str)))
+            }
+            "split_once" => {
+                let sep = want_str(arg(&args, 0)?)?;
+                if sep.is_empty() {
+                    return err("`split_once` needs a separator that is not empty");
+                }
+                Ok(Value::option(s.split_once(&*sep).map(|(a, b)| {
+                    Value::Tuple(vec![Value::str(a), Value::str(b)].into())
+                })))
+            }
+            "rsplit" => {
+                let sep = want_str(arg(&args, 0)?)?;
+                if sep.is_empty() {
+                    return err("`rsplit` needs a separator that is not empty");
+                }
+                Ok(Value::vec(s.rsplit(&*sep).map(Value::str).collect()))
+            }
+            "pad_left" | "pad_right" => {
+                let n = want_i64(arg(&args, 0)?)?;
+                if n < 0 {
+                    return err(format!("`{name}` needs a width that is not negative"));
+                }
+                let fill = want_str(arg(&args, 1)?)?;
+                let mut chars = fill.chars();
+                let Some(ch) = chars.next() else {
+                    return err(format!("`{name}` needs a fill of one character"));
+                };
+                if chars.next().is_some() {
+                    return err(format!("`{name}` needs a fill of one character"));
+                }
+                let width = n as usize;
+                let have = s.chars().count();
+                if have >= width {
+                    return Ok(receiver.clone());
+                }
+                let pad: String = std::iter::repeat(ch).take(width - have).collect();
+                Ok(Value::str(if name == "pad_left" {
+                    format!("{pad}{s}")
+                } else {
+                    format!("{s}{pad}")
+                }))
+            }
+            "count" => {
+                let part = want_str(arg(&args, 0)?)?;
+                if part.is_empty() {
+                    return err("`count` needs a part that is not empty");
+                }
+                Ok(Value::Int(s.match_indices(&*part).count() as i64))
+            }
+            "is_digit" | "is_alpha" | "is_upper" => {
+                let mut chars = s.chars();
+                let (Some(ch), None) = (chars.next(), chars.next()) else {
+                    return Ok(Value::Bool(false));
+                };
+                Ok(Value::Bool(match name {
+                    "is_digit" => ch.is_numeric(),
+                    "is_alpha" => ch.is_alphabetic(),
+                    _ => ch.is_uppercase(),
+                }))
+            }
+            "to_title" => {
+                let mut out = String::new();
+                let mut after_word = true;
+                for ch in s.to_lowercase().chars() {
+                    if after_word && ch.is_alphabetic() {
+                        out.extend(ch.to_uppercase());
+                    } else {
+                        out.push(ch);
+                    }
+                    after_word = !ch.is_alphanumeric();
+                }
+                Ok(Value::str(out))
+            }
             _ => err(format!("Text has no method `{name}`")),
         },
         Value::Table(t) => match name {
