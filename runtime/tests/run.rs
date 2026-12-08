@@ -5055,6 +5055,60 @@ fn the_added_math_functions_and_tensor_methods() {
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
 }
 
+const LIST_MAP_METHODS: &str = r#"
+fn lists() -> Text:
+    var xs: List[Int] = [3, 1, 2, 1]
+    xs.insert(0, 4)
+    let removed = xs.remove(2)
+    let ys = [9]
+    xs.append(ys)
+    xs.push_all([8])
+    let u = xs.unique()
+    let flat = xs.flat_map(x => [x, x])
+    let groups = xs.group_by(x => x % 2)
+    let odd = groups.get(1).unwrap_or([])
+    let even = groups.get(0).unwrap_or([])
+    let a = xs.slice(0, xs.len())
+    a.sort_by((x, y) => x < y)
+    let b = xs.slice(0, xs.len())
+    b.sort_by_key(x => -x)
+    f"{xs}|{removed}|{u}|{flat}|{odd}|{even}|{a}|{b}"
+
+fn more() -> Text:
+    let xs = [3, 1, 4, 1, 5]
+    let ch = xs.chunks(2)
+    let win = xs.windows(2)
+    let lo = xs.min_by(x => x)
+    let hi = xs.max_by(x => x)
+    let i = xs.index_of(4)
+    let missing = xs.index_of(9)
+    f"{ch}|{win}|{lo}|{hi}|{i}|{missing}"
+
+fn maps() -> Text:
+    var m: Map[Text, Int] = std.map.new()
+    let words = ["a", "b", "a", "c"]
+    for w in words:
+        m.update(w, o => Some(o.unwrap_or(0) + 1))
+    let a = m.get_or("a", 0)
+    let z = m.get_or("z", 0)
+    let b = m.get("b").unwrap_or(0)
+    f"{a}|{z}|{b}"
+"#;
+
+/// The everyday List and Map methods of #448.
+#[test]
+fn the_everyday_list_and_map_methods() {
+    assert_eq!(
+        text(run(LIST_MAP_METHODS, "lists", vec![])),
+        "[4, 3, 2, 1, 9, 8]|Some(1)|[4, 3, 2, 1, 9, 8]|[4, 4, 3, 3, 2, 2, 1, 1, 9, 9, 8, 8]|[3, 1, 9]|[4, 2, 8]|[1, 2, 3, 4, 8, 9]|[9, 8, 4, 3, 2, 1]"
+    );
+    assert_eq!(
+        text(run(LIST_MAP_METHODS, "more", vec![])),
+        "[[3, 1], [4, 1], [5]]|[[3, 1], [1, 4], [4, 1], [1, 5]]|Some(1)|Some(5)|Some(2)|None"
+    );
+    assert_eq!(text(run(LIST_MAP_METHODS, "maps", vec![])), "2|0|1");
+}
+
 const TEXT_METHODS_PROGRAM: &str = r#"
 fn everyday(s: Text) -> Text:
     let t = s.trim()

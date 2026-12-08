@@ -307,6 +307,29 @@ pub(crate) fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
     }
 }
 
+/// The order of the values a `Map` key or a `sort_by_key` can hold. Other kinds cannot be compared.
+fn value_cmp(a: &Value, b: &Value) -> Result<std::cmp::Ordering, RuntimeError> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
+        (Value::Float(x), Value::Float(y)) => Ok(x.total_cmp(y)),
+        (Value::Int(x), Value::Float(y)) => Ok((*x as f64).total_cmp(y)),
+        (Value::Float(x), Value::Int(y)) => Ok(x.total_cmp(&(*y as f64))),
+        (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
+        (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        (Value::Enum(x), Value::Enum(y)) if x.name == y.name => Ok(x.index.cmp(&y.index)),
+        _ => err(format!(
+            "cannot compare {} against {}: the key must be a number, text, bool or enum",
+            a.type_name(),
+            b.type_name()
+        )),
+    }
+}
+
+fn list_index(v: &Value) -> Result<usize, RuntimeError> {
+    let i = want_i64(v)?;
+    usize::try_from(i).map_err(|_| RuntimeError::new("a list index is not negative"))
+}
+
 /// `std.http.client.get(url, headers)`, `head`, `delete`, and `post(url, body, headers)`, `put`: the request goes out
 /// and the answer is an `HttpResponse`, whatever its status; only a request that did not get an answer (no
 /// connection, a timeout, a bad URL) is an `Err`.
@@ -1825,6 +1848,189 @@ pub(crate) fn call_function(
                 }
             }
             Ok(Value::Int(n))
+        }
+        "std::iter::insert" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`insert` needs a List");
+            };
+            let i = list_index(&args[1])?;
+            if !v.insert_at(i, args[2].clone()) {
+                return err("`insert`: the index is past the end of the list");
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::remove" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`remove` needs a List");
+            };
+            Ok(Value::option(v.remove_at(list_index(&args[1])?)))
+        }
+        "std::iter::append" | "std::iter::push_all" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`append` needs a List");
+            };
+            for item in want_vec(&args[1])? {
+                v.push(item);
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::unique" => {
+            let mut out: Vec<Value> = Vec::new();
+            for item in want_vec(&args[0])? {
+                if !out.iter().any(|v| v.equals(&item)) {
+                    out.push(item);
+                }
+            }
+            Ok(Value::vec(out))
+        }
+        "std::iter::flat_map" => {
+            let mut out: Vec<Value> = Vec::new();
+            for item in want_vec(&args[0])? {
+                out.extend(want_vec(&interp.apply(&args[1], vec![item])?)?);
+            }
+            Ok(Value::vec(out))
+        }
+        "std::iter::group_by" => {
+            let groups = Value::map(Vec::new());
+            let Value::Map(m) = &groups else { unreachable!() };
+            for item in want_vec(&args[0])? {
+                let key = interp.apply(&args[1], vec![item.clone()])?;
+                let key = MapKey::from_value(&key).map_err(RuntimeError::new)?;
+                match m.get(&key) {
+                    Some(Value::Vec(group)) => group.push(item),
+                    _ => m.insert(key, Value::vec(vec![item])),
+                }
+            }
+            Ok(groups)
+        }
+        "std::iter::sort_by" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`sort_by` needs a List");
+            };
+            let mut items = v.snapshot();
+            // Insertion sort: a stable sort that can carry an error out of the closure.
+            for i in 1..items.len() {
+                let mut j = i;
+                while j > 0 {
+                    let before = match interp.apply(
+                        &args[1],
+                        vec![items[j - 1].clone(), items[j].clone()],
+                    )? {
+                        Value::Bool(b) => b,
+                        other => {
+                            return err(format!(
+                                "`sort_by` needs a predicate giving a Bool, found {}",
+                                other.type_name()
+                            ));
+                        }
+                    };
+                    if before {
+                        break;
+                    }
+                    items.swap(j - 1, j);
+                    j -= 1;
+                }
+            }
+            for (i, item) in items.into_iter().enumerate() {
+                v.set(i, item);
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::sort_by_key" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`sort_by_key` needs a List");
+            };
+            let mut keyed = Vec::new();
+            for item in want_vec(&args[0])? {
+                keyed.push((interp.apply(&args[1], vec![item.clone()])?, item));
+            }
+            let mut failure = None;
+            keyed.sort_by(|a, b| {
+                value_cmp(&a.0, &b.0).unwrap_or_else(|e| {
+                    failure.get_or_insert(e);
+                    std::cmp::Ordering::Equal
+                })
+            });
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            for (i, (_, item)) in keyed.into_iter().enumerate() {
+                v.set(i, item);
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::index_of" => {
+            let needle = &args[1];
+            Ok(Value::option(
+                want_vec(&args[0])?
+                    .iter()
+                    .position(|v| v.equals(needle))
+                    .map(|i| Value::Int(i as i64)),
+            ))
+        }
+        "std::iter::chunks" | "std::iter::windows" => {
+            let windows = path.ends_with("windows");
+            let n = want_usize(&args[1])?;
+            if n == 0 {
+                return err("`chunks` and `windows` need a size that is not zero");
+            }
+            let items = want_vec(&args[0])?;
+            let groups: Vec<Value> = if windows {
+                items
+                    .windows(n)
+                    .map(|w| Value::vec(w.to_vec()))
+                    .collect()
+            } else {
+                items
+                    .chunks(n)
+                    .map(|c| Value::vec(c.to_vec()))
+                    .collect()
+            };
+            Ok(Value::vec(groups))
+        }
+        "std::iter::min_by" | "std::iter::max_by" => {
+            let want_max = path.ends_with("max_by");
+            let mut best: Option<(Value, Value)> = None;
+            for item in want_vec(&args[0])? {
+                let key = interp.apply(&args[1], vec![item.clone()])?;
+                let better = match &best {
+                    None => true,
+                    Some((_, current)) => {
+                        let ord = value_cmp(&key, current)?;
+                        if want_max {
+                            ord == std::cmp::Ordering::Greater
+                        } else {
+                            ord == std::cmp::Ordering::Less
+                        }
+                    }
+                };
+                if better {
+                    best = Some((item, key));
+                }
+            }
+            Ok(Value::option(best.map(|(item, _)| item)))
+        }
+        "std::map::get_or" => {
+            let Value::Map(m) = &args[0] else {
+                return err("`get_or` needs a Map");
+            };
+            let key = MapKey::from_value(&args[1]).map_err(RuntimeError::new)?;
+            Ok(m.get(&key).unwrap_or_else(|| args[2].clone()))
+        }
+        "std::map::update" => {
+            let Value::Map(m) = &args[0] else {
+                return err("`update` needs a Map");
+            };
+            let key = MapKey::from_value(&args[1]).map_err(RuntimeError::new)?;
+            let current = m.get(&key);
+            let next = interp.apply(&args[2], vec![Value::option(current)])?;
+            match option_value(&next) {
+                Some(v) => m.insert(key, v.clone()),
+                None => {
+                    m.remove(&key);
+                }
+            }
+            Ok(Value::Unit)
         }
         "std::collect" => Ok(args[0].clone()),
         "std::io::print" => interp.write_out(&want_str(&args[0])?).map(|()| Value::Unit),

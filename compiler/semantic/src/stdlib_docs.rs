@@ -534,6 +534,76 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The number of items, or with `f` how many of them make `f` true (the method `xs.count(f)`).",
     ),
     f(
+        "std::iter::insert",
+        "std.iter.insert(items: List[T], i: Int, x: T)",
+        "Puts `x` at position `i`, moving the items after it. An index past the end or a negative one is an error. `xs.insert(0, x)`.",
+    ),
+    f(
+        "std::iter::remove",
+        "std.iter.remove(items: List[T], i: Int) -> T?",
+        "Removes the item at `i` and gives it, or `None` when `i` is out of bounds.",
+    ),
+    f(
+        "std::iter::append",
+        "std.iter.append(items: List[T], other: List[T])",
+        "Adds every item of `other` to the end of `items`. `push_all` is the same function; `extend` is a keyword in Telvax and cannot be a method name. `xs.append(ys)`.",
+    ),
+    f(
+        "std::iter::push_all",
+        "std.iter.push_all(items: List[T], other: List[T])",
+        "The same as `std.iter.append`.",
+    ),
+    f(
+        "std::iter::unique",
+        "std.iter.unique(items: List[T]) -> List[T]",
+        "The items with duplicates removed, keeping the first occurrence of each.",
+    ),
+    f(
+        "std::iter::flat_map",
+        "std.iter.flat_map(items: List[T], f: (T) -> List[U]) -> List[U]",
+        "Applies `f` to every item and joins the lists it gives, in order.",
+    ),
+    f(
+        "std::iter::group_by",
+        "std.iter.group_by(items: List[T], f: (T) -> K) -> Map[K, List[T]]",
+        "Groups the items by `f(item)`: each key maps to the items that produced it, in order. A key is a `Text`, an integer, a `Bool` or an enum without data.",
+    ),
+    f(
+        "std::iter::sort_by",
+        "std.iter.sort_by(items: List[T], before: (T, T) -> Bool)",
+        "Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is stable, and ties keep the original order.",
+    ),
+    f(
+        "std::iter::sort_by_key",
+        "std.iter.sort_by_key(items: List[T], f: (T) -> K)",
+        "Sorts in place by `f(item)`, with the natural order of numbers, text, booleans and enum variants. The sort is stable.",
+    ),
+    f(
+        "std::iter::index_of",
+        "std.iter.index_of(items: List[T], x: T) -> u64?",
+        "The position of the first item equal to `x`, or `None`.",
+    ),
+    f(
+        "std::iter::chunks",
+        "std.iter.chunks(items: List[T], n: Int) -> List[List[T]]",
+        "Splits the list into lists of at most `n` items; the last one can be shorter. A size of 0 is an error.",
+    ),
+    f(
+        "std::iter::windows",
+        "std.iter.windows(items: List[T], n: Int) -> List[List[T]]",
+        "Every run of `n` consecutive items, overlapping. A shorter list gives no windows; a size of 0 is an error.",
+    ),
+    f(
+        "std::iter::min_by",
+        "std.iter.min_by(items: List[T], f: (T) -> K) -> T?",
+        "The item with the smallest `f(item)`, or `None` for an empty list. Ties keep the first item.",
+    ),
+    f(
+        "std::iter::max_by",
+        "std.iter.max_by(items: List[T], f: (T) -> K) -> T?",
+        "The item with the largest `f(item)`, or `None` for an empty list. Ties keep the first item.",
+    ),
+    f(
         "std::iter::slice",
         "std.iter.slice(items: List[T], start: Int, end: Int) -> List[T]",
         "The items from `start` up to, not including, `end`, with the index rules of `std.text.slice`.",
@@ -563,6 +633,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::map::from_entries",
         "std.map.from_entries(entries: List[(K, V)]) -> Map[K, V]",
         "A map from `(key, value)` pairs. A key is a `Text`, an integer, a `Bool` or an enum without data; a later pair replaces an earlier one with the same key.",
+    ),
+    f(
+        "std::map::get_or",
+        "std.map.get_or(m: Map[K, V], key: K, default: V) -> V",
+        "The value at `key`, or `default` when it is absent. `m.get_or(\"a\", 0)`.",
+    ),
+    f(
+        "std::map::update",
+        "std.map.update(m: Map[K, V], key: K, f: (V?) -> V?)",
+        "Calls `f` with the current value in an option. A `Some(v)` replaces it; a `None` removes the key. This counts words without a separate `get` and `insert`: `m.update(word, |v| Some(v.unwrap_or(0) + 1))`.",
     ),
     // ---- option
     f(
@@ -2570,6 +2650,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Orders the list in place, smallest first. The items must be numbers, text or `Bool`.",
     ),
     ("List", "reverse", "Reverses the list in place."),
+    ("List", "insert", "See `std.iter.insert`."),
+    ("List", "remove", "See `std.iter.remove`."),
+    ("List", "append", "See `std.iter.append`."),
+    ("List", "push_all", "See `std.iter.push_all`."),
+    ("List", "unique", "See `std.iter.unique`."),
+    ("List", "flat_map", "See `std.iter.flat_map`."),
+    ("List", "group_by", "See `std.iter.group_by`."),
+    ("List", "sort_by", "See `std.iter.sort_by`."),
+    ("List", "sort_by_key", "See `std.iter.sort_by_key`."),
+    ("List", "index_of", "See `std.iter.index_of`."),
+    ("List", "chunks", "See `std.iter.chunks`."),
+    ("List", "windows", "See `std.iter.windows`."),
+    ("List", "min_by", "See `std.iter.min_by`."),
+    ("List", "max_by", "See `std.iter.max_by`."),
     ("List", "map", "See `std.iter.map`."),
     ("List", "filter", "See `std.iter.filter`."),
     ("List", "take", "See `std.iter.take`."),
@@ -2670,6 +2764,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Sets the value of a key, replacing the old one. Maps are shared like lists.",
     ),
     ("Map", "get", "The value of a key, or `None`."),
+    ("Map", "get_or", "See `std.map.get_or`."),
+    ("Map", "update", "See `std.map.update`."),
     (
         "Map",
         "remove",

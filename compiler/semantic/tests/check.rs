@@ -4651,6 +4651,21 @@ fn the_everyday_text_methods_are_typed() {
 }
 
 #[test]
+fn the_everyday_list_and_map_methods_are_typed() {
+    assert_clean(
+        "fn f(xs: List[Int], m: Map[Text, Int]) -> Text:\n    xs.insert(0, 1)\n    let gone = xs.remove(2)\n    xs.append(xs)\n    xs.push_all(xs)\n    let u = xs.unique()\n    let flat = xs.flat_map(x => [x, x])\n    let groups = xs.group_by(x => x % 2)\n    xs.sort_by((a, b) => a < b)\n    xs.sort_by_key(x => x)\n    let i = xs.index_of(1)\n    let ch = xs.chunks(2)\n    let win = xs.windows(2)\n    let lo = xs.min_by(x => x)\n    let hi = xs.max_by(x => x)\n    let v = m.get_or(\"a\", 0)\n    m.update(\"a\", o => Some(o.unwrap_or(0) + v))\n    f\"{gone} {u} {flat} {groups} {i} {ch} {win} {lo} {hi}\"\n",
+    );
+    assert_err(
+        "fn f(xs: List[Text]) -> Int:\n    xs.insert(0, 1)\n",
+        "argument 3 must be `Text`",
+    );
+    assert_err(
+        "fn f(m: Map[Text, Int]) -> Int:\n    m.get_or(\"a\", \"b\")\n",
+        "argument 3 must be `Int`",
+    );
+}
+
+#[test]
 fn json_values_and_from_json_are_typed() {
     assert_clean(
         "from std.json import Value\n\ntype R:\n    a: Int\n\nfn f(text: Text) -> Float:\n    let v: Result[Value, Text] = std.json.parse(text)\n    let x = v.unwrap()\n    let t: Table[R] = std.table.from_json(x.values())\n    x.get(\"a\").unwrap().as_float().unwrap_or(0.0) + std.math.to_float(t.len())\n",

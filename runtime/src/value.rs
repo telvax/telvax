@@ -380,6 +380,25 @@ impl VecVal {
         }
     }
 
+    /// Inserts `v` at `i`, shifting the rest; `false` when `i` is past the end.
+    pub fn insert_at(&self, i: usize, v: Value) -> bool {
+        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if i > items.len() {
+            return false;
+        }
+        items.insert(i, v);
+        true
+    }
+
+    /// Removes and returns element `i`; `None` when out of bounds.
+    pub fn remove_at(&self, i: usize) -> Option<Value> {
+        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if i >= items.len() {
+            return None;
+        }
+        Some(items.remove(i))
+    }
+
     /// A copy of the current elements.
     pub fn snapshot(&self) -> Vec<Value> {
         self.read().clone()

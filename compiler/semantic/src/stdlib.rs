@@ -228,6 +228,259 @@ fn take(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(t))
 }
 
+fn same_elem(t: &Ty, got: &Ty, arg: usize) -> Result<(), String> {
+    if t.accepts(got) {
+        Ok(())
+    } else {
+        Err(format!("argument {arg} must be `{t}`, found `{got}`"))
+    }
+}
+
+fn iter_insert(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let t = elem(args, 0)?;
+    want_int(args, 1)?;
+    same_elem(&t, &args[2], 3)?;
+    Ok(Ty::Unit)
+}
+
+fn iter_remove(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Option(Box::new(t)))
+}
+
+fn iter_append(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    same_elem(&t, &elem(args, 1)?, 2)?;
+    Ok(Ty::Unit)
+}
+
+fn iter_unique(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(vec_of(elem(args, 0)?))
+}
+
+fn iter_index_of(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    same_elem(&t, &args[1], 2)?;
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::U64))))
+}
+
+fn iter_chunks(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    want_int(args, 1)?;
+    Ok(vec_of(vec_of(t)))
+}
+
+fn one_arg_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    if i == 1 {
+        Some(Ty::Fn(
+            vec![elem(prev, 0).ok()?],
+            Box::new(Ty::Unknown),
+        ))
+    } else {
+        None
+    }
+}
+
+fn iter_flat_map(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            Ok(match &**r {
+                Ty::Vec(inner) => vec_of((**inner).clone()),
+                _ => vec_of(Ty::Unknown),
+            })
+        }
+        Ty::Unknown => Ok(vec_of(Ty::Unknown)),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+/// The key of a `group_by` or `min_by`/`max_by` result must be one a `Map` can hold.
+fn map_key_type(t: &Ty, what: &str) -> Result<(), String> {
+    if matches!(t, Ty::Prim(p) if p.is_text() || p.is_numeric() || *p == Prim::Bool)
+        || matches!(t, Ty::Named(_) | Ty::Unknown | Ty::IntVar(_))
+    {
+        Ok(())
+    } else {
+        Err(format!("the key of `{what}` must be a Text, an Int, a Bool or an enum, found `{t}`"))
+    }
+}
+
+fn key_fn_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    one_arg_hint(i, prev)
+}
+
+fn iter_group_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            map_key_type(r, "group_by")?;
+            Ok(Ty::Map(Box::new((**r).clone()), Box::new(vec_of(item))))
+        }
+        Ty::Unknown => Ok(Ty::Map(
+            Box::new(Ty::Unknown),
+            Box::new(vec_of(item)),
+        )),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn sort_by_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    if i == 1 {
+        let item = elem(prev, 0).ok()?;
+        Some(Ty::Fn(
+            vec![item.clone(), item],
+            Box::new(Ty::bool()),
+        ))
+    } else {
+        None
+    }
+}
+
+fn iter_sort_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 2 => {
+            if !p.iter().all(|t| t.accepts(&item)) {
+                return Err(format!(
+                    "the comparison takes `{}` but the vector holds `{item}`",
+                    p[0]
+                ));
+            }
+            if !Ty::bool().accepts(r) {
+                return Err(format!("the comparison must give a Bool, found `{r}`"));
+            }
+            Ok(Ty::Unit)
+        }
+        Ty::Unknown => Ok(Ty::Unit),
+        other => Err(format!(
+            "argument 2 must be a two-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn iter_sort_by_key(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            map_key_type(r, "sort_by_key")?;
+            Ok(Ty::Unit)
+        }
+        Ty::Unknown => Ok(Ty::Unit),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn iter_min_max_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            // min_by/max_by compare keys, which need an order; all the scalar keys have one.
+            map_key_type(r, "min_by / max_by")?;
+            Ok(Ty::Option(Box::new(item)))
+        }
+        Ty::Unknown => Ok(Ty::Option(Box::new(item))),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn map_get_or(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    match &args[0] {
+        Ty::Map(k, v) => {
+            same_elem(k, &args[1], 2)?;
+            same_elem(v, &args[2], 3)?;
+            Ok((**v).clone())
+        }
+        other => Err(format!("argument 1 must be a `Map`, found `{other}`")),
+    }
+}
+
+fn map_update_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    if i == 2 {
+        let Ty::Map(_, v) = &prev[0] else { return None };
+        Some(Ty::Fn(
+            vec![Ty::Option(Box::new((**v).clone()))],
+            Box::new(Ty::Option(Box::new((**v).clone()))),
+        ))
+    } else {
+        None
+    }
+}
+
+fn map_update(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let Ty::Map(k, v) = &args[0] else {
+        return Err(format!("argument 1 must be a `Map`, found `{}`", args[0]));
+    };
+    same_elem(k, &args[1], 2)?;
+    match &args[2] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !Ty::Option(Box::new((**v).clone())).accepts(&p[0]) {
+                return Err(format!(
+                    "the function must take `{}?`, found `{}`",
+                    v, p[0]
+                ));
+            }
+            if !Ty::Option(Box::new((**v).clone())).accepts(r) {
+                return Err(format!(
+                    "the function must give `{}?`, found `{r}`",
+                    v
+                ));
+            }
+            Ok(Ty::Unit)
+        }
+        Ty::Unknown => Ok(Ty::Unit),
+        other => Err(format!(
+            "argument 3 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
 fn bool_fn_over_vec(args: &[Ty], what: &str) -> Result<Ty, String> {
     arity(args, 2)?;
     let t = elem(args, 0)?;
@@ -3148,6 +3401,26 @@ const FUNCTIONS: &[(&str, Sig)] = &[
             from_expected: None,
         },
     ),
+    ("std::iter::insert", sig(iter_insert)),
+    ("std::iter::remove", sig(iter_remove)),
+    ("std::iter::append", sig(iter_append)),
+    ("std::iter::push_all", sig(iter_append)),
+    ("std::iter::unique", sig(iter_unique)),
+    (
+        "std::iter::flat_map",
+        hinted(iter_flat_map, one_arg_hint),
+    ),
+    ("std::iter::group_by", hinted(iter_group_by, key_fn_hint)),
+    ("std::iter::sort_by", hinted(iter_sort_by, sort_by_hint)),
+    (
+        "std::iter::sort_by_key",
+        hinted(iter_sort_by_key, one_arg_hint),
+    ),
+    ("std::iter::index_of", sig(iter_index_of)),
+    ("std::iter::chunks", sig(iter_chunks)),
+    ("std::iter::windows", sig(iter_chunks)),
+    ("std::iter::min_by", hinted(iter_min_max_by, key_fn_hint)),
+    ("std::iter::max_by", hinted(iter_min_max_by, key_fn_hint)),
     ("std::task::gather", sig(task_gather)),
     ("std::task::run", sig(task_run)),
     ("std::task::spawn", sig(task_spawn)),
@@ -3254,6 +3527,8 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::math::to_float", sig(math_to_float)),
     ("std::math::to_int", sig(math_to_int)),
     ("std::map::from_entries", sig(map_from_entries)),
+    ("std::map::get_or", sig(map_get_or)),
+    ("std::map::update", hinted(map_update, map_update_hint)),
     ("std::collect", sig(collect)),
     ("std::map::new", sig_expected(zeros_check, map_new_result)),
     (
@@ -3757,6 +4032,20 @@ const LIST_METHODS: &[BuiltinMethod] = &[
     ("is_empty", "() -> Bool"),
     ("len", "() -> u64"),
     ("push", "(x: T)"),
+    ("insert", "(i, x: T)"),
+    ("remove", "(i) -> T?"),
+    ("append", "(other: List[T])"),
+    ("push_all", "(other: List[T])"),
+    ("unique", "() -> List[T]"),
+    ("flat_map", "(f: (T) -> List[U]) -> List[U]"),
+    ("group_by", "(f: (T) -> K) -> Map[K, List[T]]"),
+    ("sort_by", "(before: (T, T) -> Bool)"),
+    ("sort_by_key", "(f: (T) -> K)"),
+    ("index_of", "(x: T) -> u64?"),
+    ("chunks", "(n) -> List[List[T]]"),
+    ("windows", "(n) -> List[List[T]]"),
+    ("min_by", "(f: (T) -> K) -> T?"),
+    ("max_by", "(f: (T) -> K) -> T?"),
     ("contains", "(x: T) -> Bool"),
     ("first", "() -> T?"),
     ("last", "() -> T?"),
@@ -3813,6 +4102,8 @@ const RESULT_METHODS: &[BuiltinMethod] = &[
 const MAP_METHODS: &[BuiltinMethod] = &[
     ("insert", "(key: K, value: V)"),
     ("get", "(key: K) -> V?"),
+    ("get_or", "(key: K, default: V) -> V"),
+    ("update", "(key: K, f: (V?) -> V?)"),
     ("remove", "(key: K) -> V?"),
     ("contains_key", "(key: K) -> Bool"),
     ("len", "() -> u64"),

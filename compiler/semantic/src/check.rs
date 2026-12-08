@@ -358,10 +358,25 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "min"
                     | "max"
                     | "skip"
+                    | "insert"
+                    | "remove"
+                    | "append"
+                    | "push_all"
+                    | "unique"
+                    | "flat_map"
+                    | "group_by"
+                    | "sort_by"
+                    | "sort_by_key"
+                    | "index_of"
+                    | "chunks"
+                    | "windows"
+                    | "min_by"
+                    | "max_by"
             ) =>
         {
             Some("iter")
         }
+        Ty::Map(..) if matches!(name, "get_or" | "update") => Some("map"),
         Ty::Vec(_) if name == "join" => Some("string"),
         Ty::Vec(_) if name == "slice" => Some("iter"),
         Ty::Prim(p) if p.is_text() && name == "slice" => Some("string"),
