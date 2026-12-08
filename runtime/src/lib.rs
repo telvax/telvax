@@ -30,7 +30,10 @@ pub mod trace;
 mod value;
 
 pub use caps::{Capability, Caps};
-pub use interp::{Device, EndpointError, EndpointReply, Executor, Interp, Parameter, RuntimeError};
+pub use interp::{
+    DEFAULT_MAX_DEPTH, Device, EndpointError, EndpointReply, Executor, Interp, Parameter,
+    RuntimeError,
+};
 pub use std_impl::{counters, embed_text, gauges, set_embedded_files, set_log, set_program_args};
 pub use table::{infer_schema, schema_source};
 pub use value::{

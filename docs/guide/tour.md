@@ -43,6 +43,9 @@ fn main() -> i32:
 * Control flow: `if` / `elif` / `else`, `while`, `for x in items`, `for i in range(n)`,
   `for i in range(a, b)`, `break`, `continue`, `pass` and `return`. `a if cond else b` is an
   expression. `and`, `or`, `not`, `in` and `not in` are the operators.
+* A recursive function stops after 2000 nested calls with a stack overflow error. Pass
+  `--max-depth N` to `telvax run` / `test` / `profile` / `repl`, or set `TELVAX_MAX_DEPTH=N`, for a
+  parser or a tree walk that needs more; there is no tail-call optimisation yet.
 * Comments start with `#`. Strings use `"` or `'`, and `f"..."` interpolates `{expr}`. `"""..."""` runs over lines,
   and a raw `r"..."` keeps its backslashes (for regular expressions).
 * The escapes of a string are `\n`, `\t`, `\r`, `\0`, `\\` (a backslash), `\"`, `\'`, `\{` and `\}`, and `\u{e9}`

@@ -116,6 +116,7 @@ pub struct Session {
     sink: Sink,
     caps: Caps,
     step_limit: Option<u64>,
+    max_depth: usize,
 }
 
 impl std::fmt::Debug for Session {
@@ -157,6 +158,11 @@ impl Session {
             sink: Sink::Capture(Arc::new(Mutex::new(Vec::new()))),
             caps: Caps::ALL,
             step_limit: None,
+            max_depth: std::env::var("TELVAX_MAX_DEPTH")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(telvax_runtime::DEFAULT_MAX_DEPTH),
         }
     }
 
@@ -176,6 +182,11 @@ impl Session {
     /// Stops an input that runs for more than this many evaluation steps.
     pub fn set_step_limit(&mut self, steps: Option<u64>) {
         self.step_limit = steps;
+    }
+
+    /// How deep calls may go in this session.
+    pub fn set_max_depth(&mut self, depth: usize) {
+        self.max_depth = depth;
     }
 
     /// Forgets every definition and variable.
@@ -489,6 +500,7 @@ impl Session {
         if let Some(steps) = self.step_limit {
             interp.set_step_limit(steps);
         }
+        interp.set_max_depth(self.max_depth);
         interp.set_output(SinkWriter(self.sink.clone()));
         let args: Vec<Value> = self.bindings.iter().map(|b| b.value.clone()).collect();
         let result = interp.call(INPUT, args);

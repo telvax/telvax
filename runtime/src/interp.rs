@@ -52,7 +52,7 @@ pub trait Executor: Send + Sync {
 
 /// Maximum nesting of function calls before evaluation aborts. The native stack grows on demand
 /// (see `stacker`), so this is a language limit, not a limit of the thread's stack.
-const MAX_DEPTH: usize = 2000;
+pub const DEFAULT_MAX_DEPTH: usize = 2000;
 /// Free native stack kept before each call, and the size of each extra stack segment.
 const STACK_RED_ZONE: usize = 256 * 1024;
 const STACK_SEGMENT: usize = 4 * 1024 * 1024;
@@ -146,6 +146,8 @@ pub struct Interp {
     caps: std::sync::atomic::AtomicU8,
     /// Remaining evaluation steps; `u64::MAX` means unlimited.
     fuel: std::sync::atomic::AtomicU64,
+    /// How deep calls may go before the interpreter reports a stack overflow.
+    max_depth: std::sync::atomic::AtomicUsize,
     quantization: std::sync::atomic::AtomicU8,
     executor: RwLock<Option<Arc<dyn Executor>>>,
     device: std::sync::atomic::AtomicU8,
@@ -242,6 +244,13 @@ impl Interp {
             live: std::sync::atomic::AtomicBool::new(live),
             caps: std::sync::atomic::AtomicU8::new(caps.bits()),
             fuel: std::sync::atomic::AtomicU64::new(u64::MAX),
+            max_depth: std::sync::atomic::AtomicUsize::new(
+                std::env::var("TELVAX_MAX_DEPTH")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|n| *n > 0)
+                    .unwrap_or(DEFAULT_MAX_DEPTH),
+            ),
             quantization: std::sync::atomic::AtomicU8::new(0),
             executor: RwLock::new(None),
             device: std::sync::atomic::AtomicU8::new(0),
@@ -322,6 +331,19 @@ impl Interp {
     /// a web playground). Unlimited by default.
     pub fn set_step_limit(&self, steps: u64) {
         self.fuel.store(steps, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The call depth limit, 2000 by default. Raising it is safe: the native stack grows on demand
+    /// (see `stacker`), so the limit is a rule of the language, not of the thread's stack.
+    pub fn max_depth(&self) -> usize {
+        self.max_depth.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Sets the deepest chain of calls the interpreter allows. `0` keeps the default.
+    pub fn set_max_depth(&self, depth: usize) {
+        if depth > 0 {
+            self.max_depth.store(depth, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Converts request-style JSON into a value of static type `ty`.
@@ -1041,7 +1063,7 @@ impl Interp {
                 args.len()
             ));
         }
-        if depth >= MAX_DEPTH {
+        if depth >= self.max_depth() {
             return fail("stack overflow: call depth limit reached");
         }
         let mut ctx = Ctx {
@@ -1116,7 +1138,7 @@ impl Interp {
     }
 
     fn run_compiled(&self, id: usize, name: &str, env: Env, depth: usize) -> Eval {
-        if depth >= MAX_DEPTH {
+        if depth >= self.max_depth() {
             return fail(format!(
                 "stack overflow: call depth limit reached in `{name}`"
             ));
@@ -1146,7 +1168,7 @@ impl Interp {
     /// The body of a function run by the tree walker, which has the hooks of the profiler, the
     /// debugger and the coverage.
     fn run_body_walked(&self, f: &hir::FnDef, env: Env, depth: usize) -> Eval {
-        if depth >= MAX_DEPTH {
+        if depth >= self.max_depth() {
             return fail(format!(
                 "stack overflow: call depth limit reached in `{}`",
                 f.name

@@ -45,6 +45,7 @@ fn options<'a>(args: &[&'a str]) -> Result<(Outputs, Vec<&'a str>), CliError> {
 /// [--collapsed file] [--speedscope file]`
 pub fn run(args: &[&str]) -> Result<(), CliError> {
     let (caps, args) = take_allow(args)?;
+    let (max_depth, args) = super::take_max_depth(&args)?;
     let (outputs, args) = options(&args)?;
     let [file, rest @ ..] = args.as_slice() else {
         return Err(CliError::Usage);
@@ -56,6 +57,7 @@ pub fn run(args: &[&str]) -> Result<(), CliError> {
     let checked = check_project(file)?;
     let map = checked.map.clone();
     let interp = Interp::with_caps(checked.hir, false, caps).or_else(|e| failed(e.to_string()))?;
+    interp.set_max_depth(max_depth);
     if interp.signature(func).is_none() {
         let mut names = interp.function_names();
         names.sort();

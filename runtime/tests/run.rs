@@ -5055,6 +5055,34 @@ fn the_added_math_functions_and_tensor_methods() {
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
 }
 
+const RECURSION_PROGRAM: &str = "
+fn down(n: Int) -> Int:
+    if n == 0:
+        return 0
+    down(n - 1)
+";
+
+/// The call depth limit of #454, and raising it on an existing interpreter.
+#[test]
+fn the_call_depth_limit_is_adjustable() {
+    let interp = load(RECURSION_PROGRAM);
+    assert_eq!(interp.max_depth(), telvax_runtime::DEFAULT_MAX_DEPTH);
+    assert_eq!(
+        int(interp.call("down", vec![Value::Int(1999)]).unwrap()),
+        0
+    );
+    let e = interp
+        .call("down", vec![Value::Int(2000)])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("call depth limit reached in `down`"), "{e}");
+    interp.set_max_depth(5000);
+    assert_eq!(
+        int(interp.call("down", vec![Value::Int(3000)]).unwrap()),
+        0
+    );
+}
+
 const BITWISE_PROGRAM: &str = r#"
 fn bits() -> Text:
     let a = 5 & 3
