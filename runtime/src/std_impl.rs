@@ -17,6 +17,11 @@ thread_local! {
     /// on every request. One list per thread, so requests on every core do not queue on a lock.
     static PATTERNS: std::cell::RefCell<Vec<(String, std::rc::Rc<regex::Regex>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+
+    // `std.env.set` changes what `std.env.get` sees in this program, not the environment of the
+    // process that started it: changing that is unsafe once a server has other threads.
+    static ENV_SET: std::cell::RefCell<std::collections::HashMap<Arc<str>, Arc<str>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// How many patterns are kept per thread; the oldest goes first.
@@ -328,6 +333,65 @@ fn value_cmp(a: &Value, b: &Value) -> Result<std::cmp::Ordering, RuntimeError> {
 fn list_index(v: &Value) -> Result<usize, RuntimeError> {
     let i = want_i64(v)?;
     usize::try_from(i).map_err(|_| RuntimeError::new("a list index is not negative"))
+}
+
+/// `std.process.run`: the status and the two streams of another program. The child is polled so a
+/// timeout can kill it; without one this waits as long as the child runs.
+fn run_process(
+    cmd: &str,
+    args: &[Value],
+    input: Option<&str>,
+    timeout: Option<f64>,
+) -> Res {
+    let mut command = std::process::Command::new(cmd);
+    for a in args {
+        command.arg(&*want_str(a)?);
+    }
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if input.is_some() {
+        command.stdin(std::process::Stdio::piped());
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| RuntimeError::new(format!("cannot run `{cmd}`: {e}")))?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        use std::io::Write;
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    // Close stdin even without input, so a child that reads it is not left waiting.
+    drop(child.stdin.take());
+    let deadline = timeout.map(|s| {
+        std::time::Instant::now() + std::time::Duration::from_secs_f64(s.max(0.0))
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return err(format!("`std.process.run` timed out running `{cmd}`"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => {
+                return err(format!("cannot wait for `{cmd}`: {e}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| RuntimeError::new(format!("cannot read the output of `{cmd}`: {e}")))?;
+    Ok(Value::Tuple(
+        vec![
+            Value::Int(output.status.code().unwrap_or(-1) as i64),
+            Value::str(String::from_utf8_lossy(&output.stdout).into_owned()),
+            Value::str(String::from_utf8_lossy(&output.stderr).into_owned()),
+        ]
+        .into(),
+    ))
 }
 
 /// `std.http.client.get(url, headers)`, `head`, `delete`, and `post(url, body, headers)`, `put`: the request goes out
@@ -871,10 +935,48 @@ pub(crate) fn call_function(
             std::process::exit(code as i32)
         }
         "std::env::live" => Ok(Value::Bool(interp.is_live())),
-        "std::env::get" => Ok(match std::env::var(&*want_str(&args[0])?) {
-            Ok(v) => Value::some(Value::str(v)),
-            Err(_) => Value::none(),
-        }),
+        "std::env::get" => {
+            let name = want_str(&args[0])?;
+            Ok(match ENV_SET.with(|set| set.borrow().get(&*name).cloned()) {
+                Some(v) => Value::some(Value::str(v)),
+                None => match std::env::var(&*name) {
+                    Ok(v) => Value::some(Value::str(v)),
+                    Err(_) => Value::none(),
+                },
+            })
+        }
+        "std::env::set" => {
+            let name = want_str(&args[0])?;
+            let value = want_str(&args[1])?;
+            ENV_SET.with(|set| {
+                set.borrow_mut().insert(name, value);
+            });
+            Ok(Value::Unit)
+        }
+        "std::process::cwd" => {
+            let dir = std::env::current_dir()
+                .map_err(|e| RuntimeError::new(format!("cannot read the working directory: {e}")))?;
+            Ok(Value::str(portable(dir.to_string_lossy().into_owned())))
+        }
+        "std::process::run" => {
+            let cmd = want_str(&args[0])?;
+            Ok(Value::Ok(Box::new(run_process(
+                &cmd,
+                &want_vec(&args[1])?,
+                None,
+                None,
+            )?)))
+        }
+        "std::process::run_with" => {
+            let cmd = want_str(&args[0])?;
+            let input = want_str(&args[2])?;
+            Ok(Value::Ok(Box::new(run_process(
+                &cmd,
+                &want_vec(&args[1])?,
+                Some(&input),
+                Some(want_f64(&args[3])?),
+            )?)))
+        }
         "std::fs::read" => {
             let path = want_str(&args[0])?;
             Ok(match std::fs::read_to_string(&*path) {
@@ -2198,6 +2300,40 @@ pub(crate) fn call_function(
                     )))),
                 },
             )
+        }
+        "std::io::read_line" => {
+            use std::io::BufRead;
+            let mut line = String::new();
+            let read = std::io::BufReader::new(std::io::stdin().lock()).read_line(&mut line);
+            if let Ok(0) = read {
+                return Ok(Value::str(""));
+            }
+            read.map_err(|e| RuntimeError::new(format!("cannot read a line: {e}")))?;
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+            }
+            Ok(Value::str(line))
+        }
+        "std::io::eprint" | "std::io::eprintln" => {
+            use std::io::Write;
+            let text = want_str(&args[0])?;
+            let mut err = std::io::stderr().lock();
+            let written = if path.ends_with("eprintln") {
+                writeln!(err, "{text}")
+            } else {
+                write!(err, "{text}")
+            };
+            written
+                .and_then(|()| err.flush())
+                .map_err(|e| RuntimeError::new(format!("cannot write to the standard error: {e}")))?;
+            Ok(Value::Unit)
+        }
+        "std::io::is_terminal" => {
+            use std::io::IsTerminal;
+            Ok(Value::Bool(std::io::stdout().is_terminal()))
         }
         "std::http::Response::new" => Ok(Value::Native(Native::Response(Arc::new(
             crate::value::ResponseVal {

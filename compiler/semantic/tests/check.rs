@@ -4681,6 +4681,21 @@ fn the_new_fs_and_path_functions_are_typed() {
 }
 
 #[test]
+fn the_process_env_and_io_functions_are_typed() {
+    assert_clean(
+        "fn f(command: Text, args: List[Text], input: Text) -> Text:\n    std.env.set(\"KEY\", \"value\")\n    let key = std.env.get(\"KEY\").unwrap_or(\"\")\n    let dir = std.process.cwd()\n    let one: Result[(Int, Text, Text), Text] = std.process.run(command, args)\n    let two: Result[(Int, Text, Text), Text] = std.process.run_with(command, args, input, 1.0)\n    std.io.eprint(key)\n    std.io.eprintln(dir)\n    let line = std.io.read_line()\n    let terminal = std.io.is_terminal()\n    f\"{key} {dir} {one} {two} {line} {terminal}\"\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.process.run(\"echo\")\n",
+        "expected 2 argument(s)",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.env.set(\"a\")\n",
+        "expected 2 argument(s)",
+    );
+}
+
+#[test]
 fn json_values_and_from_json_are_typed() {
     assert_clean(
         "from std.json import Value\n\ntype R:\n    a: Int\n\nfn f(text: Text) -> Float:\n    let v: Result[Value, Text] = std.json.parse(text)\n    let x = v.unwrap()\n    let t: Table[R] = std.table.from_json(x.values())\n    x.get(\"a\").unwrap().as_float().unwrap_or(0.0) + std.math.to_float(t.len())\n",

@@ -2625,15 +2625,66 @@ fn process_exit(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Never)
 }
 
-fn env_live(args: &[Ty]) -> Result<Ty, String> {
+fn zero_to_bool(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 0)?;
     Ok(Ty::bool())
+}
+
+fn env_live(args: &[Ty]) -> Result<Ty, String> {
+    zero_to_bool(args)
 }
 
 fn env_get(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
     Ok(Ty::Option(Box::new(s())))
+}
+
+fn env_set(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unit)
+}
+
+/// `(status, stdout, stderr)` as a tuple, or the reason the program could not be run.
+fn process_result() -> Ty {
+    Ty::Result(
+        Box::new(Ty::Tuple(vec![
+            Ty::Prim(Prim::I64),
+            s(),
+            s(),
+        ])),
+        Box::new(s()),
+    )
+}
+
+fn process_run(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    match &args[1] {
+        Ty::Vec(item) if **item == s() => {}
+        Ty::Unknown => {}
+        other => {
+            return Err(format!(
+                "argument 2 must be a `List[Text]` of arguments, found `{other}`"
+            ));
+        }
+    }
+    Ok(process_result())
+}
+
+fn process_run_with(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    process_run(&args[..2])?;
+    want(args, 2, &s())?;
+    want_number(args, 3)?;
+    Ok(process_result())
+}
+
+fn zero_to_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(s())
 }
 
 fn fs_read(args: &[Ty]) -> Result<Ty, String> {
@@ -3666,6 +3717,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::test::reset_mocks", sig(test_reset_mocks)),
     ("std::debug::dbg", sig(debug_dbg)),
     ("std::env::get", sig(env_get)),
+    ("std::env::set", sig(env_set)),
     ("std::env::live", sig(env_live)),
     ("std::plot::bar", sig(plot_bar)),
     ("std::plot::line", sig(plot_line)),
@@ -3677,6 +3729,9 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::plot::axis_titles", sig(plot_axis_titles)),
     ("std::env::args", sig(env_args)),
     ("std::process::exit", sig(process_exit)),
+    ("std::process::run", sig(process_run)),
+    ("std::process::run_with", sig(process_run_with)),
+    ("std::process::cwd", sig(zero_to_text)),
     ("std::fs::read", sig(fs_read)),
     ("std::fs::embed", sig(fs_embed)),
     ("std::fs::write", sig(fs_write)),
@@ -3786,6 +3841,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::io::print", sig(print)),
     ("std::io::println", sig(print)),
     ("std::io::read_stdin", sig(read_stdin)),
+    ("std::io::read_line", sig(zero_to_text)),
+    ("std::io::eprint", sig(print)),
+    ("std::io::eprintln", sig(print)),
+    ("std::io::is_terminal", sig(zero_to_bool)),
     ("std::http::Response::new", sig(response_new)),
     ("std::http::Response::text", sig(response_text)),
     ("std::http::Response::html", sig(response_text)),

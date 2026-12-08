@@ -5055,6 +5055,47 @@ fn the_added_math_functions_and_tensor_methods() {
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
 }
 
+const PROCESS_ENV_IO: &str = r#"
+fn env() -> Text:
+    std.env.set("TELVAX_TEST", "ok")
+    let got = std.env.get("TELVAX_TEST").unwrap_or("missing")
+    let dir = std.process.cwd()
+    let portable = dir.contains("/")
+    f"{got}|{portable}|{std.io.is_terminal()}"
+
+fn commands(cmd: Text) -> Text:
+    let done = std.process.run(cmd, ["--version"])
+    let with = std.process.run_with(cmd, ["--version"], "", 5.0)
+    let parts = done.unwrap()
+    let status = parts.0
+    let out = parts.1
+    let has = out.contains("rustc")
+    f"{status}|{has}|{with.unwrap().0}"
+"#;
+
+/// `std.process`, `std.env.set` and the standard-error functions of #452, and the sandbox refusal.
+#[test]
+fn the_process_env_and_io_functions() {
+    assert_eq!(
+        text(run(PROCESS_ENV_IO, "env", vec![])),
+        "ok|True|False"
+    );
+    let result = run(PROCESS_ENV_IO, "commands", vec![Value::str("rustc")]);
+    assert_eq!(text(result), "0|True|0");
+
+    let (ast, _) = telvax_parser::parse(PROCESS_ENV_IO);
+    let (hir, diags) = telvax_hir::lower(&ast.unwrap());
+    assert!(diags.is_empty(), "{diags:?}");
+    let sandbox = Interp::with_caps(hir, false, telvax_runtime::Caps::NONE).unwrap();
+    let e = sandbox.call("env", vec![]).unwrap_err().to_string();
+    assert!(e.contains("`env` capability"), "{e}");
+    let e = sandbox
+        .call("commands", vec![Value::str("rustc")])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("`process` capability"), "{e}");
+}
+
 const FS_PATH_FUNCTIONS: &str = r#"
 fn files() -> Text:
     let dir = std.fs.temp_dir().unwrap()

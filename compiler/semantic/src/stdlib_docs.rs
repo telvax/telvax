@@ -85,7 +85,10 @@ pub const MODULES: &[(&str, &str)] = &[
         "sparse",
         "`Sparse`, a matrix of `f32` where only the values that are not zero are stored (compressed sparse rows), for text features and other wide data.",
     ),
-    ("io", "Writing to the standard output."),
+    (
+        "io",
+        "Writing to the standard output and the standard error, and reading the standard input.",
+    ),
     ("fs", "Files. Needs the `fs.read` / `fs.write` permission."),
     (
         "path",
@@ -95,7 +98,10 @@ pub const MODULES: &[(&str, &str)] = &[
         "env",
         "Environment variables (`get`, which needs the `env` permission) and the words given to the program on the command line (`args`).",
     ),
-    ("process", "The running program."),
+    (
+        "process",
+        "The working directory and running other programs. The functions that start programs need the `process` capability and are refused in a service.",
+    ),
     (
         "bytes",
         "`Bytes`: a sequence of bytes that does not change, for a file of any kind, a hash or a body. Made from a `Text` here, read from a file by `std.fs.read_bytes`, or by `std.encoding` and `std.crypto`.",
@@ -1076,6 +1082,26 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.io.read_stdin() -> Result[Text, Text]",
         "Everything that comes on the standard input, until it ends, as text: a command that reads what is piped into it (`echo text | telvax run app.tvx`). An input that is not UTF-8 is an `Err`.",
     ),
+    f(
+        "std::io::read_line",
+        "std.io.read_line() -> Text",
+        "One line from the standard input, without its line break; an empty text when the input has ended. For an interactive prompt, unlike `read_stdin`, it does not wait for the whole input to end.",
+    ),
+    f(
+        "std::io::eprint",
+        "std.io.eprint(text: Text)",
+        "Writes the text to the standard error, without a new line.",
+    ),
+    f(
+        "std::io::eprintln",
+        "std.io.eprintln(text: Text)",
+        "Writes the text and a new line to the standard error. Errors and diagnostics belong there, not on the standard output.",
+    ),
+    f(
+        "std::io::is_terminal",
+        "std.io.is_terminal() -> Bool",
+        "Whether the standard output is a terminal, so a program can choose between a prompt and a format that another program reads.",
+    ),
     // ---- fs
     f(
         "std::fs::read",
@@ -1610,6 +1636,26 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::env::get",
         "std.env.get(name: Text) -> Text?",
         "The value of an environment variable, or `None` if it is not set. Needs `env`.",
+    ),
+    f(
+        "std::env::set",
+        "std.env.set(name: Text, value: Text)",
+        "Sets a variable for this program: later calls to `std.env.get(name)` in the same program see `value`. It does not change the environment of the process that started the program (that is not safe when other threads are running), and the value is gone when the program ends. Needs `env`.",
+    ),
+    f(
+        "std::process::cwd",
+        "std.process.cwd() -> Text",
+        "The working directory as an absolute path with `/` separators. Needs no capability.",
+    ),
+    f(
+        "std::process::run",
+        "std.process.run(command: Text, args: List[Text]) -> Result[(Int, Text, Text), Text]",
+        "Runs another program and waits for it. The result is `(status, stdout, stderr)`; the streams are text even when the program wrote bytes (invalid UTF-8 becomes the replacement character). A command that cannot be started gives an `Err`. A command that exits with a non-zero status is still `Ok` with that status. `telvax serve` and the playground refuse it with an error: a service cannot let a request start a program on the host. Needs `process`.",
+    ),
+    f(
+        "std::process::run_with",
+        "std.process.run_with(command: Text, args: List[Text], input: Text, timeout_seconds: Float) -> Result[(Int, Text, Text), Text]",
+        "Like `std.process.run`, but sends `input` to the child's standard input and kills it when it has not finished in `timeout_seconds`. A timeout is an `Err` with that reason. Needs `process`.",
     ),
     f(
         "std::env::live",

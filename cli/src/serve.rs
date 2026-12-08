@@ -455,7 +455,9 @@ pub fn run(
     if routes.is_empty() {
         return failed("no `@endpoint` functions found, nothing to serve");
     }
-    let interp = Interp::with_caps(program, opts.live, opts.allow)
+    // A service runs other people's requests: it must never start another program on the host.
+    let allow = opts.allow.without(telvax_runtime::Capability::Process);
+    let interp = Interp::with_caps(program, opts.live, allow)
         .or_else(|e| failed(e.to_string()))?
         .into_shared();
     interp.set_quantization(opts.quantize);

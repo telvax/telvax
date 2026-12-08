@@ -44,7 +44,7 @@ usage:
   telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo] [-O 0-3] [--sm sm_80]
                                                     (all but stablehlo need --features llvm)
 
---allow takes a list of fs.read, fs.write, fs, env, net, all, none. Without it everything is allowed.";
+--allow takes a list of fs.read, fs.write, fs, env, net, process, all, none. Without it everything is allowed.";
 
 /// Stack for the thread that does the work. Checking and running recurse once per level of a
 /// program's nesting (a sum of a few hundred terms, calls inside calls), and the 8 MB of a main

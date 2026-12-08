@@ -33,7 +33,7 @@ usage:
   telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo] [-O 0-3] [--sm sm_80]
                                                     (all but stablehlo need --features llvm)
 
---allow takes a list of fs.read, fs.write, fs, env, net, all, none. Without it everything is allowed.
+--allow takes a list of fs.read, fs.write, fs, env, net, process, all, none. Without it everything is allowed.
 ```
 
 This block is the output of `telvax --help`, and a test checks that it still is.
@@ -49,8 +49,8 @@ This block is the output of `telvax --help`, and a test checks that it still is.
 ## Options several commands share
 
 `--allow list`
-: The permissions the program has: `fs.read`, `fs.write`, `fs` (both), `env`, `net`, `all` or `none`, separated by commas
-  (`--allow fs.read,net`). A function that needs one that was not given stops with an error. Without `--allow`
+: The permissions the program has: `fs.read`, `fs.write`, `fs` (both), `env`, `net`, `process`, `all` or `none`, separated by commas
+  (`--allow fs.read,net`). A function that needs one that was not given stops with an error. `telvax serve` and the playground never grant `process`, so a request cannot start a program on the host. Without `--allow`
   everything is allowed. Taken by `run`, `test`, `profile`, `repl` and `serve`. (`lint` has its own
   `--allow rule`, see below.)
 

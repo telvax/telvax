@@ -1844,7 +1844,7 @@ The values of a tensor of 2 dimensions that are not zero, as `f32`.
 
 ### `io`
 
-Writing to the standard output.
+Writing to the standard output and the standard error, and reading the standard input.
 
 #### `std.io.print`
 
@@ -1869,6 +1869,38 @@ std.io.read_stdin() -> Result[Text, Text]
 ```
 
 Everything that comes on the standard input, until it ends, as text: a command that reads what is piped into it (`echo text | telvax run app.tvx`). An input that is not UTF-8 is an `Err`.
+
+#### `std.io.read_line`
+
+```text
+std.io.read_line() -> Text
+```
+
+One line from the standard input, without its line break; an empty text when the input has ended. For an interactive prompt, unlike `read_stdin`, it does not wait for the whole input to end.
+
+#### `std.io.eprint`
+
+```text
+std.io.eprint(text: Text)
+```
+
+Writes the text to the standard error, without a new line.
+
+#### `std.io.eprintln`
+
+```text
+std.io.eprintln(text: Text)
+```
+
+Writes the text and a new line to the standard error. Errors and diagnostics belong there, not on the standard output.
+
+#### `std.io.is_terminal`
+
+```text
+std.io.is_terminal() -> Bool
+```
+
+Whether the standard output is a terminal, so a program can choose between a prompt and a format that another program reads.
 
 ### `fs`
 
@@ -2146,6 +2178,14 @@ std.env.get(name: Text) -> Text?
 
 The value of an environment variable, or `None` if it is not set. Needs `env`.
 
+#### `std.env.set`
+
+```text
+std.env.set(name: Text, value: Text)
+```
+
+Sets a variable for this program: later calls to `std.env.get(name)` in the same program see `value`. It does not change the environment of the process that started the program (that is not safe when other threads are running), and the value is gone when the program ends. Needs `env`.
+
 #### `std.env.live`
 
 ```text
@@ -2156,7 +2196,7 @@ Whether the program runs against the real services (`--live`, or `TELVAX_LIVE=1`
 
 ### `process`
 
-The running program.
+The working directory and running other programs. The functions that start programs need the `process` capability and are refused in a service.
 
 #### `std.process.exit`
 
@@ -2165,6 +2205,30 @@ std.process.exit(code: Int) -> Never
 ```
 
 Ends the program at once with the status `code`, from 0 to 255 (0 is success). The output written so far is flushed. It does not return, so it can end any branch. A `main` that returns an `Err` ends the program with status 1 and the error on the standard error without it.
+
+#### `std.process.cwd`
+
+```text
+std.process.cwd() -> Text
+```
+
+The working directory as an absolute path with `/` separators. Needs no capability.
+
+#### `std.process.run`
+
+```text
+std.process.run(command: Text, args: List[Text]) -> Result[(Int, Text, Text), Text]
+```
+
+Runs another program and waits for it. The result is `(status, stdout, stderr)`; the streams are text even when the program wrote bytes (invalid UTF-8 becomes the replacement character). A command that cannot be started gives an `Err`. A command that exits with a non-zero status is still `Ok` with that status. `telvax serve` and the playground refuse it with an error: a service cannot let a request start a program on the host. Needs `process`.
+
+#### `std.process.run_with`
+
+```text
+std.process.run_with(command: Text, args: List[Text], input: Text, timeout_seconds: Float) -> Result[(Int, Text, Text), Text]
+```
+
+Like `std.process.run`, but sends `input` to the child's standard input and kills it when it has not finished in `timeout_seconds`. A timeout is an `Err` with that reason. Needs `process`.
 
 ### `bytes`
 
