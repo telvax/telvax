@@ -67,7 +67,8 @@ pub const MODULES: &[(&str, &str)] = &[
         "task",
         "`Task[T]`, what an `async fn` gives. `await` runs one; these run several.",
     ),
-    ("time", "Clock and waiting."),
+    ("time", "Clock and waiting, dates, durations and time zones."),
+    ("set", "Sets of unique values (`Set[T]`)."),
     ("cache", "A map with a size limit and an expiry."),
     (
         "random",
@@ -667,6 +668,67 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.map.update(m: Map[K, V], key: K, f: (V?) -> V?)",
         "Calls `f` with the current value in an option. A `Some(v)` replaces it; a `None` removes the key. This counts words without a separate `get` and `insert`: `m.update(word, |v| Some(v.unwrap_or(0) + 1))`.",
     ),
+    // ---- set
+    f(
+        "std::set::new",
+        "std.set.new() -> Set[T]",
+        "An empty set. The element type comes from the annotation: `let s: Set[Text] = std.set.new()`. Elements have the types a `Map` key has.",
+    ),
+    f(
+        "std::set::from_items",
+        "std.set.from_items(items: List[T]) -> Set[T]",
+        "A set of the items of a list, with duplicates removed and the same order as `to_list`: the order of `Map` keys.",
+    ),
+    f(
+        "std::set::insert",
+        "std.set.insert(s: Set[T], item: T) -> Set[T]",
+        "The set with `item` added. Copies share the storage, so this changes `s` too, as `Map.insert` does.",
+    ),
+    f(
+        "std::set::remove",
+        "std.set.remove(s: Set[T], item: T) -> Set[T]",
+        "The set with `item` taken away; an item that is not there changes nothing.",
+    ),
+    f(
+        "std::set::contains",
+        "std.set.contains(s: Set[T], item: T) -> Bool",
+        "Whether the item is in the set. `item in s` writes the same check.",
+    ),
+    f(
+        "std::set::len",
+        "std.set.len(s: Set[T]) -> u64",
+        "The number of different items.",
+    ),
+    f(
+        "std::set::is_empty",
+        "std.set.is_empty(s: Set[T]) -> Bool",
+        "Whether the set has no items.",
+    ),
+    f(
+        "std::set::to_list",
+        "std.set.to_list(s: Set[T]) -> List[T]",
+        "The items as a list, in the deterministic order of `Map` keys; `for x in s` iterates that list.",
+    ),
+    f(
+        "std::set::union",
+        "std.set.union(a: Set[T], b: Set[T]) -> Set[T]",
+        "The items in either set. Both sets are unchanged.",
+    ),
+    f(
+        "std::set::intersection",
+        "std.set.intersection(a: Set[T], b: Set[T]) -> Set[T]",
+        "The items in both sets. Both sets are unchanged.",
+    ),
+    f(
+        "std::set::difference",
+        "std.set.difference(a: Set[T], b: Set[T]) -> Set[T]",
+        "The items of `a` that are not in `b`. Both sets are unchanged.",
+    ),
+    f(
+        "std::set::is_subset",
+        "std.set.is_subset(a: Set[T], b: Set[T]) -> Bool",
+        "Whether every item of `a` is in `b`.",
+    ),
     // ---- option
     f(
         "std::option::map",
@@ -1076,7 +1138,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::time::format",
         "std.time.format(t: Float, pattern: Text) -> Text",
-        "The time `t` (seconds since 1970-01-01 00:00 UTC, as `now` gives) written in UTC with a `strftime` pattern: `format(0.0, \"%Y%m%d-%H%M%S\")` is `\"19700101-000000\"`. A pattern with an unknown `%` code is an error. There is no local time zone and no date arithmetic.",
+        "The time `t` (seconds since 1970-01-01 00:00 UTC, as `now` gives) written in UTC with a `strftime` pattern: `format(0.0, \"%Y%m%d-%H%M%S\")` is `\"19700101-000000\"`. A pattern with an unknown `%` code is an error. This writes UTC; `in_zone` writes another IANA zone, and `date`, `add_days` and `add_days_in_zone` do date arithmetic.",
     ),
     f(
         "std::time::parse",
@@ -1550,6 +1612,76 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.time.epoch(t: Timestamp | Date | Float) -> Float",
         "Seconds since 1970-01-01 UTC, the number a model reads for a time.",
     ),
+    f(
+        "std::time::year",
+        "std.time.year(t: Timestamp | Date | Float) -> Int",
+        "The calendar year in UTC of a time, which can be a `Timestamp`, a `Date` or seconds since 1970.",
+    ),
+    f(
+        "std::time::month",
+        "std.time.month(t: Timestamp | Date | Float) -> Int",
+        "The month in UTC, 1 to 12.",
+    ),
+    f(
+        "std::time::day",
+        "std.time.day(t: Timestamp | Date | Float) -> Int",
+        "The day of the month in UTC, 1 to 31.",
+    ),
+    f(
+        "std::time::minute",
+        "std.time.minute(t: Timestamp | Date | Float) -> Int",
+        "The minute of the hour in UTC, 0 to 59.",
+    ),
+    f(
+        "std::time::second",
+        "std.time.second(t: Timestamp | Date | Float) -> Int",
+        "The second of the minute in UTC, 0 to 59.",
+    ),
+    f(
+        "std::time::date",
+        "std.time.date(year: Int, month: Int, day: Int) -> Date",
+        "A day written as ISO `YYYY-MM-DD` text, the same representation as a `Date` column of a `Table`. An invalid day is an error.",
+    ),
+    f(
+        "std::time::datetime",
+        "std.time.datetime(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Timestamp",
+        "An instant written as ISO `YYYY-MM-DDTHH:MM:SSZ` text, the same representation as a `Timestamp` column of a `Table`. An invalid date or time is an error.",
+    ),
+    f(
+        "std::time::add_days",
+        "std.time.add_days(t: Timestamp | Date | Float, days: Int) -> Timestamp | Date | Float",
+        "A number of days later (or earlier, when negative). A `Date` gives a `Date`, a `Timestamp` gives a `Timestamp`, a number gives seconds since 1970. This is UTC arithmetic: for day-by-day work across a daylight-saving change, use `add_days_in_zone`.",
+    ),
+    f(
+        "std::time::duration",
+        "std.time.duration(seconds: Float) -> Duration",
+        "A length of time. Its `seconds`, `minutes`, `hours` and `days` methods read it, `add` and `sub` combine two of them, and `compare` says which is longer.",
+    ),
+    f(
+        "std::time::add",
+        "std.time.add(t: Timestamp | Date | Float, d: Duration) -> Float",
+        "A time plus a duration, as seconds since 1970.",
+    ),
+    f(
+        "std::time::zone_offset",
+        "std.time.zone_offset(t: Timestamp | Date | Float, zone: Text) -> Result[Float, Text]",
+        "The offset east of UTC in seconds at that instant in an IANA zone such as `America/Sao_Paulo`, with the daylight-saving rule for that date. An unknown zone is an `Err`.",
+    ),
+    f(
+        "std::time::in_zone",
+        "std.time.in_zone(t: Timestamp | Date | Float, zone: Text) -> Result[Text, Text]",
+        "The instant written with the offset of an IANA zone (RFC 3339), for example `2026-12-03T09:30:00-03:00`. An unknown zone is an `Err`.",
+    ),
+    f(
+        "std::time::from_zone",
+        "std.time.from_zone(text: Text, zone: Text) -> Result[Float, Text]",
+        "Reads an RFC 3339 wall-clock time in an IANA zone and gives seconds since 1970, applying that zone's daylight-saving rule. A wall-clock time that does not exist because the clocks went forward is an `Err`.",
+    ),
+    f(
+        "std::time::add_days_in_zone",
+        "std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) -> Result[Float, Text]",
+        "A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.",
+    ),
     // ---- sparse
     f(
         "std::sparse::from_rows",
@@ -1879,6 +2011,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::random::Generator",
         "Made by `std.random.Generator.new(seed)`. The algorithm is documented and fixed: xoshiro256** with its four 64-bit words filled by splitmix64 from the bits of the seed; `float` is the top 53 bits of a draw divided by 2^53; a whole number below `n` is drawn by Lemire's multiply-and-reject method, so all are equally likely; `shuffle` and `sample` are a Fisher-Yates shuffle from the front. Changing any of this would change what a program prints for a seed, so it is a breaking change. The numbers are not those of NumPy: a program is reproducible within Telvax. A `Generator` is a handle: the places that hold it draw from one sequence, and two calls at once are taken one after the other.",
+    ),
+    (
+        "std::time::Duration",
+        "Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. It is an object, so use the methods and `std.time.add(t, d)` instead of operators.",
     ),
     (
         "std::cache::Cache",
@@ -2478,6 +2614,48 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "sample",
         "(items: List[T], n: Int) -> List[T]",
         "`n` different items of the list, in random order (a list of `n` places, not a draw with repeats). `n` is from 0 to the length of the list. The list that was given is not changed.",
+    ),
+    (
+        "Duration",
+        "seconds",
+        "() -> Float",
+        "The length as a number of seconds.",
+    ),
+    (
+        "Duration",
+        "minutes",
+        "() -> Float",
+        "The length in minutes (60 seconds).",
+    ),
+    (
+        "Duration",
+        "hours",
+        "() -> Float",
+        "The length in hours (3600 seconds).",
+    ),
+    (
+        "Duration",
+        "days",
+        "() -> Float",
+        "The length in days (86400 seconds).",
+    ),
+    (
+        "Duration",
+        "add",
+        "(other: Duration) -> Duration",
+        "The two lengths added, as a new duration.",
+    ),
+    (
+        "Duration",
+        "sub",
+        "(other: Duration) -> Duration",
+        "The other length taken away from this one, as a new duration.",
+    ),
+    (
+        "Duration",
+        "compare",
+        "(other: Duration) -> Int",
+        "-1, 0 or 1 when this duration is shorter, equal to or longer than the other.",
     ),
     (
         "Cache",

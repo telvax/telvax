@@ -2358,6 +2358,33 @@ fn a_missing_colon_is_reported_where_it_belongs() {
 // ---- Option and Map ----------------------------------------------------------------------------
 
 #[test]
+fn sets_are_typed_with_map_element_rules() {
+    assert_clean(
+        r#"
+fn f(xs: List[Text]) -> u64:
+    let s: Set[Text] = std.set.new()
+    for x in xs:
+        std.set.insert(s, x)
+    std.set.len(s)
+"#,
+    );
+    assert_err(
+        r#"
+fn f(s: Set[Float]) -> Bool:
+    std.set.contains(s, 1.5)
+"#,
+        "must be a Text, an Int, a Bool",
+    );
+    assert_err(
+        r#"
+fn f(s: Set[Int]) -> Bool:
+    std.set.contains(s, "one")
+"#,
+        "must be an element of the Set",
+    );
+}
+
+#[test]
 fn option_and_map_are_typed() {
     assert_clean(
         r#"

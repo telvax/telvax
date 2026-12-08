@@ -1590,7 +1590,7 @@ A task that finishes after `ms` milliseconds.
 
 ### `time`
 
-Clock and waiting.
+Clock and waiting, dates, durations and time zones.
 
 #### `std.time.sleep`
 
@@ -1614,7 +1614,7 @@ The seconds since 1970-01-01 00:00 UTC, with a fraction.
 std.time.format(t: Float, pattern: Text) -> Text
 ```
 
-The time `t` (seconds since 1970-01-01 00:00 UTC, as `now` gives) written in UTC with a `strftime` pattern: `format(0.0, "%Y%m%d-%H%M%S")` is `"19700101-000000"`. A pattern with an unknown `%` code is an error. There is no local time zone and no date arithmetic.
+The time `t` (seconds since 1970-01-01 00:00 UTC, as `now` gives) written in UTC with a `strftime` pattern: `format(0.0, "%Y%m%d-%H%M%S")` is `"19700101-000000"`. A pattern with an unknown `%` code is an error. This writes UTC; `in_zone` writes another IANA zone, and `date`, `add_days` and `add_days_in_zone` do date arithmetic.
 
 #### `std.time.parse`
 
@@ -1647,6 +1647,218 @@ std.time.epoch(t: Timestamp | Date | Float) -> Float
 ```
 
 Seconds since 1970-01-01 UTC, the number a model reads for a time.
+
+#### `std.time.year`
+
+```text
+std.time.year(t: Timestamp | Date | Float) -> Int
+```
+
+The calendar year in UTC of a time, which can be a `Timestamp`, a `Date` or seconds since 1970.
+
+#### `std.time.month`
+
+```text
+std.time.month(t: Timestamp | Date | Float) -> Int
+```
+
+The month in UTC, 1 to 12.
+
+#### `std.time.day`
+
+```text
+std.time.day(t: Timestamp | Date | Float) -> Int
+```
+
+The day of the month in UTC, 1 to 31.
+
+#### `std.time.minute`
+
+```text
+std.time.minute(t: Timestamp | Date | Float) -> Int
+```
+
+The minute of the hour in UTC, 0 to 59.
+
+#### `std.time.second`
+
+```text
+std.time.second(t: Timestamp | Date | Float) -> Int
+```
+
+The second of the minute in UTC, 0 to 59.
+
+#### `std.time.date`
+
+```text
+std.time.date(year: Int, month: Int, day: Int) -> Date
+```
+
+A day written as ISO `YYYY-MM-DD` text, the same representation as a `Date` column of a `Table`. An invalid day is an error.
+
+#### `std.time.datetime`
+
+```text
+std.time.datetime(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Timestamp
+```
+
+An instant written as ISO `YYYY-MM-DDTHH:MM:SSZ` text, the same representation as a `Timestamp` column of a `Table`. An invalid date or time is an error.
+
+#### `std.time.add_days`
+
+```text
+std.time.add_days(t: Timestamp | Date | Float, days: Int) -> Timestamp | Date | Float
+```
+
+A number of days later (or earlier, when negative). A `Date` gives a `Date`, a `Timestamp` gives a `Timestamp`, a number gives seconds since 1970. This is UTC arithmetic: for day-by-day work across a daylight-saving change, use `add_days_in_zone`.
+
+#### `std.time.duration`
+
+```text
+std.time.duration(seconds: Float) -> Duration
+```
+
+A length of time. Its `seconds`, `minutes`, `hours` and `days` methods read it, `add` and `sub` combine two of them, and `compare` says which is longer.
+
+#### `std.time.add`
+
+```text
+std.time.add(t: Timestamp | Date | Float, d: Duration) -> Float
+```
+
+A time plus a duration, as seconds since 1970.
+
+#### `std.time.zone_offset`
+
+```text
+std.time.zone_offset(t: Timestamp | Date | Float, zone: Text) -> Result[Float, Text]
+```
+
+The offset east of UTC in seconds at that instant in an IANA zone such as `America/Sao_Paulo`, with the daylight-saving rule for that date. An unknown zone is an `Err`.
+
+#### `std.time.in_zone`
+
+```text
+std.time.in_zone(t: Timestamp | Date | Float, zone: Text) -> Result[Text, Text]
+```
+
+The instant written with the offset of an IANA zone (RFC 3339), for example `2026-12-03T09:30:00-03:00`. An unknown zone is an `Err`.
+
+#### `std.time.from_zone`
+
+```text
+std.time.from_zone(text: Text, zone: Text) -> Result[Float, Text]
+```
+
+Reads an RFC 3339 wall-clock time in an IANA zone and gives seconds since 1970, applying that zone's daylight-saving rule. A wall-clock time that does not exist because the clocks went forward is an `Err`.
+
+#### `std.time.add_days_in_zone`
+
+```text
+std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) -> Result[Float, Text]
+```
+
+A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.
+
+### `set`
+
+Sets of unique values (`Set[T]`).
+
+#### `std.set.new`
+
+```text
+std.set.new() -> Set[T]
+```
+
+An empty set. The element type comes from the annotation: `let s: Set[Text] = std.set.new()`. Elements have the types a `Map` key has.
+
+#### `std.set.from_items`
+
+```text
+std.set.from_items(items: List[T]) -> Set[T]
+```
+
+A set of the items of a list, with duplicates removed and the same order as `to_list`: the order of `Map` keys.
+
+#### `std.set.insert`
+
+```text
+std.set.insert(s: Set[T], item: T) -> Set[T]
+```
+
+The set with `item` added. Copies share the storage, so this changes `s` too, as `Map.insert` does.
+
+#### `std.set.remove`
+
+```text
+std.set.remove(s: Set[T], item: T) -> Set[T]
+```
+
+The set with `item` taken away; an item that is not there changes nothing.
+
+#### `std.set.contains`
+
+```text
+std.set.contains(s: Set[T], item: T) -> Bool
+```
+
+Whether the item is in the set. `item in s` writes the same check.
+
+#### `std.set.len`
+
+```text
+std.set.len(s: Set[T]) -> u64
+```
+
+The number of different items.
+
+#### `std.set.is_empty`
+
+```text
+std.set.is_empty(s: Set[T]) -> Bool
+```
+
+Whether the set has no items.
+
+#### `std.set.to_list`
+
+```text
+std.set.to_list(s: Set[T]) -> List[T]
+```
+
+The items as a list, in the deterministic order of `Map` keys; `for x in s` iterates that list.
+
+#### `std.set.union`
+
+```text
+std.set.union(a: Set[T], b: Set[T]) -> Set[T]
+```
+
+The items in either set. Both sets are unchanged.
+
+#### `std.set.intersection`
+
+```text
+std.set.intersection(a: Set[T], b: Set[T]) -> Set[T]
+```
+
+The items in both sets. Both sets are unchanged.
+
+#### `std.set.difference`
+
+```text
+std.set.difference(a: Set[T], b: Set[T]) -> Set[T]
+```
+
+The items of `a` that are not in `b`. Both sets are unchanged.
+
+#### `std.set.is_subset`
+
+```text
+std.set.is_subset(a: Set[T], b: Set[T]) -> Bool
+```
+
+Whether every item of `a` is in `b`.
 
 ### `cache`
 
@@ -3059,6 +3271,20 @@ Made by `std.random.Generator.new(seed)`. The algorithm is documented and fixed:
 | `choice(items: List[T]) -> T` | One item of the list, chosen at random. An empty list is an error. |
 | `shuffle(items: List[T]) -> List[T]` | A new list with the same items in a random order. The list that was given is not changed. |
 | `sample(items: List[T], n: Int) -> List[T]` | `n` different items of the list, in random order (a list of `n` places, not a draw with repeats). `n` is from 0 to the length of the list. The list that was given is not changed. |
+
+### `std.time.Duration`
+
+Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. It is an object, so use the methods and `std.time.add(t, d)` instead of operators.
+
+| Method | What it does |
+|---|---|
+| `seconds() -> Float` | The length as a number of seconds. |
+| `minutes() -> Float` | The length in minutes (60 seconds). |
+| `hours() -> Float` | The length in hours (3600 seconds). |
+| `days() -> Float` | The length in days (86400 seconds). |
+| `add(other: Duration) -> Duration` | The two lengths added, as a new duration. |
+| `sub(other: Duration) -> Duration` | The other length taken away from this one, as a new duration. |
+| `compare(other: Duration) -> Int` | -1, 0 or 1 when this duration is shorter, equal to or longer than the other. |
 
 ### `std.cache.Cache`
 

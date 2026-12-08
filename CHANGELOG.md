@@ -7,6 +7,20 @@ criterion was that every repository of [thentsation](https://github.com/thentsat
 `eigrel-planning`) runs in Telvax and each port is faster than its Python: they do, measured by `benchmarks/ports/`.
 This section lists everything since 0.49.0.
 
+* **A `Set[T]` type and `std.set`:** `let s: Set[Text] = std.set.new()` gives a set of unique values with the element
+  types a `Map` key has; `insert`, `remove`, `contains`, `len`, `is_empty`, `to_list`, iteration with `for x in s` and
+  `union`, `intersection`, `difference` and `is_subset` are in `std.set`. A `Set[T]` is a `Map[T, Bool]` with the values
+  hidden by the module, so it shares the Map's storage, key rules and deterministic order. This closes #446.
+
+* **`std.time` has dates, durations and time zones:** `std.time.date` and `std.time.datetime` build the ISO text a
+  `Date`/`Timestamp` column holds, `year`, `month`, `day`, `minute` and `second` read its parts, `add_days` does date
+  arithmetic, `duration` gives a `Duration` that can be added to a time and compared, and `zone_offset`, `in_zone`,
+  `from_zone` and `add_days_in_zone` work in IANA zones with the daylight-saving rule for the date. This closes #450.
+
+* **The `telvax-onnx` release assets include Windows (x86_64):** the comment in `release-onnx.yml` now says what was
+  actually checked in `ort` 2.0.0-rc.15: it has prebuilt ONNX Runtime for `x86_64-pc-windows-msvc`, so that target is
+  built; it has none for `x86_64-apple-darwin` since 2.0.0-rc.11, so Intel Macs still build from source. This closes #458.
+
 * **Pretrained models: `std.onnx` and `std.tokenize`, in a build with the `onnx` feature:** `std.onnx.load` runs a model
   exported to ONNX (with Optimum, from PyTorch or Hugging Face) on ONNX Runtime, on the CPU and on every core; the tensors
   stay native between calls (`OnnxValue`, with `top_k` and `take_rows` for the steps of a beam search), and

@@ -1870,17 +1870,31 @@ fn table_take(args: &[Ty]) -> Result<Ty, String> {
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
 
+/// Whether a type can be a time: seconds since 1970 (a number), an ISO `Date` or a `Timestamp`.
+fn time_arg_ok(ty: &Ty) -> bool {
+    match ty {
+        Ty::Prim(p) if p.is_numeric() || matches!(p, Prim::Date | Prim::Timestamp) => true,
+        t if is_dynamic(t) => true,
+        Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
+        _ => false,
+    }
+}
+
+fn time_check_first(args: &[Ty]) -> Result<(), String> {
+    if time_arg_ok(&args[0]) {
+        Ok(())
+    } else {
+        Err(format!(
+            "argument 1 must be a `Timestamp`, a `Date` or seconds since 1970, found `{}`",
+            args[0]
+        ))
+    }
+}
+
 /// `weekday(t)`, `hour(t)` and `epoch(t)`: a time as seconds since 1970 (a number) or a `Date` or `Timestamp`.
 fn time_part(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
-    match &args[0] {
-        Ty::Prim(p) if p.is_numeric() || matches!(p, Prim::Date | Prim::Timestamp) => Ok(()),
-        t if is_dynamic(t) => Ok(()),
-        Ty::IntVar(_) => Ok(()),
-        other => Err(format!(
-            "argument 1 must be a `Timestamp`, a `Date` or seconds since 1970, found `{other}`"
-        )),
-    }?;
+    time_check_first(args)?;
     Ok(int())
 }
 
@@ -1965,6 +1979,124 @@ fn time_parse(args: &[Ty]) -> Result<Ty, String> {
 fn time_now(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 0)?;
     Ok(Ty::Prim(Prim::F64))
+}
+
+/// The parts of a time: the same time as `weekday`, `hour` and `epoch` take, a number of seconds since
+/// 1970 or an ISO `Date`/`Timestamp` text (what a `Table` column holds).
+fn time_year_month_day(args: &[Ty]) -> Result<Ty, String> {
+    time_part(args)?;
+    Ok(int())
+}
+
+/// `date(year, month, day)` and `datetime(year, month, day, hour, minute, second)`: ISO text, the same
+/// representation as the `Date` and `Timestamp` columns of a `Table`.
+fn time_date(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Prim(Prim::Date))
+}
+
+fn time_datetime(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 6)?;
+    for i in 0..6 {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Prim(Prim::Timestamp))
+}
+
+/// `add_days(t, days)`: a day count on a `Date`, seconds on a number or a `Timestamp`.
+fn time_add_days(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let ty = match &args[0] {
+        Ty::Prim(Prim::Date) => Ty::Prim(Prim::Date),
+        Ty::Prim(Prim::Timestamp) => Ty::Prim(Prim::Timestamp),
+        Ty::Prim(p) if p.is_numeric() => float(),
+        Ty::Unknown | Ty::Never => Ty::Unknown,
+        other => {
+            return Err(format!(
+                "argument 1 must be a `Date`, a `Timestamp` or seconds since 1970, found `{other}`"
+            ))
+        }
+    };
+    want_int(args, 1)?;
+    Ok(ty)
+}
+
+/// `duration(seconds)`: a length of time. Its methods read the parts and do the arithmetic.
+fn time_duration(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_number(args, 0)?;
+    Ok(named("Duration"))
+}
+
+fn want_duration_ty(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Duration" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Duration`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+/// `add(t, duration)`: seconds since 1970 plus a `Duration`.
+fn time_add_duration(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    time_check_first(args)?;
+    want_duration_ty(args, 1)?;
+    Ok(float())
+}
+
+/// `zone_offset(t, zone)` and `from_zone(text, zone)`: `Result[Float, Text]`.
+fn time_zone_offset(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    time_check_first(args)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Prim(Prim::F64)), Box::new(s())))
+}
+
+/// `from_zone(text, zone)`: an RFC 3339 wall-clock time and an IANA zone.
+fn time_from_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Prim(Prim::F64)), Box::new(s())))
+}
+
+/// `in_zone(t, zone)` and `add_days_in_zone(t, days, zone)`: `Result[Text, Text]`.
+fn time_in_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    time_check_first(args)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(s()), Box::new(s())))
+}
+
+fn time_add_days_in_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    time_check_first(args)?;
+    want_int(args, 1)?;
+    want(args, 2, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Prim(Prim::F64)), Box::new(s())))
+}
+
+/// `Duration.seconds()`, `.minutes()`, `.hours()` and `.days()`: the length as a `Float`.
+fn duration_part(_args: &[Ty]) -> Result<Ty, String> {
+    Ok(float())
+}
+
+fn duration_arithmetic(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_duration_ty(args, 0)?;
+    Ok(named("Duration"))
+}
+
+fn duration_compare(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_duration_ty(args, 0)?;
+    Ok(int())
 }
 
 fn map_key_ok(t: &Ty) -> bool {
@@ -2206,6 +2338,106 @@ fn map_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
              write `let m: Map[Text, Int] = {{}}`"
         )),
     }
+}
+
+// A `Set[T]` is a `Map[T, Bool]`: the element must be a valid Map key, and the value is always `true`.
+fn set_elem(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Map(k, v) if matches!(&**v, Ty::Prim(Prim::Bool)) => Some((**k).clone()),
+        Ty::Unknown | Ty::Never => Some(Ty::Unknown),
+        _ => None,
+    }
+}
+
+fn set_of(args: &[Ty], i: usize) -> Result<Ty, String> {
+    set_elem(&args[i]).ok_or_else(|| {
+        format!("argument {} must be a `Set`, found `{}`", i + 1, args[i])
+    })
+}
+
+fn set_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    match expected {
+        Ty::Map(..) | Ty::Unknown => Ok(expected.clone()),
+        other => Err(format!(
+            "`std.set.new()` makes a `Set[T]` but the context expects `{other}`; \
+             write `let s: Set[Text] = std.set.new()`"
+        )),
+    }
+}
+
+fn set_from_items(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match elem(args, 0)? {
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        t if !map_key_ok(&t) => Err(format!(
+            "a `Set` element must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct, found `{t}`"
+        )),
+        t => Ok(Ty::Map(Box::new(t), Box::new(Ty::bool()))),
+    }
+}
+
+fn set_two(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let (a, b) = (set_of(args, 0)?, set_of(args, 1)?);
+    if a.accepts(&b) || b.accepts(&a) {
+        Ok(Ty::Map(Box::new(a), Box::new(Ty::bool())))
+    } else {
+        Err(format!(
+            "the two sets hold different element types: `{}` and `{}`",
+            a, b
+        ))
+    }
+}
+
+fn set_insert(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let s = set_of(args, 0)?;
+    match s {
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        t => {
+            if !t.accepts(&args[1]) {
+                return Err(format!(
+                    "argument 2 must be a `{}`, found `{}`",
+                    t, args[1]
+                ));
+            }
+            Ok(Ty::Map(Box::new(t), Box::new(Ty::bool())))
+        }
+    }
+}
+
+fn set_contains(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let s = set_of(args, 0)?;
+    if !matches!(s, Ty::Unknown | Ty::Never) && !s.accepts(&args[1]) {
+        return Err(format!(
+            "argument 2 must be an element of the Set (`{}`), found `{}`",
+            s, args[1]
+        ));
+    }
+    Ok(Ty::bool())
+}
+
+fn set_len(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    set_of(args, 0)?;
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn set_is_empty(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    set_of(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn set_to_list(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(vec_of(set_of(args, 0)?))
+}
+
+fn set_is_subset(args: &[Ty]) -> Result<Ty, String> {
+    set_two(args)?;
+    Ok(Ty::bool())
 }
 
 fn from_vec_check(args: &[Ty]) -> Result<Ty, String> {
@@ -3552,6 +3784,15 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::cache::new", sig_expected(cache_new, cache_new_result)),
     ("std::time::sleep", sig(time_sleep)),
     ("std::time::now", sig(time_now)),
+    ("std::time::date", sig(time_date)),
+    ("std::time::datetime", sig(time_datetime)),
+    ("std::time::add_days", sig(time_add_days)),
+    ("std::time::duration", sig(time_duration)),
+    ("std::time::add", sig(time_add_duration)),
+    ("std::time::zone_offset", sig(time_zone_offset)),
+    ("std::time::in_zone", sig(time_in_zone)),
+    ("std::time::from_zone", sig(time_from_zone)),
+    ("std::time::add_days_in_zone", sig(time_add_days_in_zone)),
     ("std::time::format", sig(time_format)),
     ("std::time::parse", sig(time_parse)),
     ("std::random::uuid", sig(random_uuid)),
@@ -3592,6 +3833,11 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::time::weekday", sig(time_part)),
     ("std::time::hour", sig(time_part)),
     ("std::time::epoch", sig(time_epoch)),
+    ("std::time::year", sig(time_year_month_day)),
+    ("std::time::month", sig(time_year_month_day)),
+    ("std::time::day", sig(time_year_month_day)),
+    ("std::time::minute", sig(time_year_month_day)),
+    ("std::time::second", sig(time_year_month_day)),
     ("std::sparse::from_rows", sig(sparse_from_rows)),
     ("std::sparse::from_triplets", sig(sparse_from_triplets)),
     ("std::sparse::from_dense", sig(sparse_from_dense)),
@@ -3668,6 +3914,18 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::map::update", hinted(map_update, map_update_hint)),
     ("std::collect", sig(collect)),
     ("std::map::new", sig_expected(zeros_check, map_new_result)),
+    ("std::set::new", sig_expected(zeros_check, set_new_result)),
+    ("std::set::from_items", sig(set_from_items)),
+    ("std::set::insert", sig(set_insert)),
+    ("std::set::remove", sig(set_insert)),
+    ("std::set::contains", sig(set_contains)),
+    ("std::set::len", sig(set_len)),
+    ("std::set::is_empty", sig(set_is_empty)),
+    ("std::set::to_list", sig(set_to_list)),
+    ("std::set::union", sig(set_two)),
+    ("std::set::intersection", sig(set_two)),
+    ("std::set::difference", sig(set_two)),
+    ("std::set::is_subset", sig(set_is_subset)),
     (
         "std::tensor::zeros",
         sig_expected(zeros_check, zeros_result),
@@ -3970,6 +4228,13 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Generator", "choice", sig(generator_choice)),
     ("Generator", "shuffle", sig(generator_shuffle)),
     ("Generator", "sample", sig(generator_sample)),
+    ("Duration", "seconds", sig(duration_part)),
+    ("Duration", "minutes", sig(duration_part)),
+    ("Duration", "hours", sig(duration_part)),
+    ("Duration", "days", sig(duration_part)),
+    ("Duration", "add", sig(duration_arithmetic)),
+    ("Duration", "sub", sig(duration_arithmetic)),
+    ("Duration", "compare", sig(duration_compare)),
     ("Value", "get", sig(value_key)),
     ("Value", "at", sig(value_index)),
     ("Value", "as_text", sig(value_as_text)),
@@ -4047,6 +4312,7 @@ const TYPES: &[&str] = &[
     "std::http::Status",
     "std::cache::Cache",
     "std::random::Generator",
+    "std::time::Duration",
     "std::sparse::Sparse",
     "std::onnx::OnnxModel",
     "std::onnx::OnnxValue",

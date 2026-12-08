@@ -1634,6 +1634,29 @@ impl Checker {
                     Ty::Unknown
                 }
             },
+            // A Set is a Map from its elements to Bool: the same key types, the same sharing and the
+            // same deterministic order, without a second container in the type system or the runtime.
+            "Set" => match type_args.as_slice() {
+                [item] if t.args.len() == 1 => {
+                    let element = self.resolve_type(item);
+                    if !self.key_type_ok(&element) {
+                        self.err(
+                            item.span.clone(),
+                            format!(
+                                "`Set` elements must be a Text, an Int, a Bool, an enum, a tuple or a struct, found `{element}`"
+                            ),
+                        );
+                    }
+                    Ty::Map(Box::new(element), Box::new(Ty::bool()))
+                }
+                _ => {
+                    self.err(
+                        t.span.clone(),
+                        "`Set` takes one type argument: `Set[T]`",
+                    );
+                    Ty::Unknown
+                }
+            },
             "Result" => match type_args.as_slice() {
                 [ok, er] if t.args.len() == 2 => Ty::Result(
                     Box::new(self.resolve_type(ok)),
@@ -1690,7 +1713,7 @@ impl Checker {
             _ => {
                 let mut known: Vec<&str> = vec![
                     "Int", "Float", "Text", "Bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
-                    "u64", "f32", "f64", "List", "Map", "Tensor", "Table", "Result",
+                    "u64", "f32", "f64", "List", "Map", "Set", "Tensor", "Table", "Result",
                 ];
                 known.extend(self.struct_fields.keys().map(String::as_str));
                 known.extend(self.enums.keys().map(String::as_str));
@@ -1703,6 +1726,7 @@ impl Checker {
                     "bool" | "boolean" => Some("Bool".to_string()),
                     "list" | "array" => Some("List".to_string()),
                     "dict" | "map" | "hashmap" => Some("Map".to_string()),
+                    "set" | "hashset" => Some("Set".to_string()),
                     _ => closest(name, known).map(str::to_string),
                 };
                 self.err_hint(

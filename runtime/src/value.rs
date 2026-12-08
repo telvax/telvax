@@ -724,6 +724,8 @@ pub enum Native {
     Cache(Arc<CacheVal>),
     /// A random number generator with a seed (`std.random.Generator.new`).
     Generator(Arc<GeneratorVal>),
+    /// A length of time in seconds (`std.time.duration`).
+    Duration(f64),
     /// A sequence of bytes (`std.bytes`): a file of any kind, a hash, a body. It does not change.
     Bytes(Arc<Vec<u8>>),
     /// A matrix in compressed sparse row form (`std.sparse`).
@@ -1178,6 +1180,7 @@ impl Value {
             Value::Task(_) => "<task>".to_string(),
             Value::Func(name) => format!("<fn {name}>"),
             Value::Native(Native::Bytes(b)) => format!("Bytes({})", b.len()),
+            Value::Native(Native::Duration(s)) => format!("Duration({s}s)"),
             Value::Native(Native::Json(j)) => j.to_string(),
             Value::Native(Native::Features(f)) => {
                 format!(

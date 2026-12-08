@@ -4013,6 +4013,155 @@ fn read(s: Text, p: Text) -> Text:
 }
 
 #[test]
+fn dates_durations_and_time_zones() {
+    let src = r#"
+fn year(t: Float) -> Int:
+    std.time.year(t)
+
+fn month(t: Float) -> Int:
+    std.time.month(t)
+
+fn day(t: Float) -> Int:
+    std.time.day(t)
+
+fn minute(t: Float) -> Int:
+    std.time.minute(t)
+
+fn second(t: Float) -> Int:
+    std.time.second(t)
+
+fn make_date(y: Int, m: Int, d: Int) -> Date:
+    std.time.date(y, m, d)
+
+fn make_stamp(y: Int, mo: Int, d: Int, h: Int, mi: Int, s: Int) -> Timestamp:
+    std.time.datetime(y, mo, d, h, mi, s)
+
+fn add_day(d: Date) -> Date:
+    std.time.add_days(d, 1)
+
+fn add_day_to_stamp(t: Timestamp) -> Timestamp:
+    std.time.add_days(t, 1)
+
+fn duration_seconds(s: Float) -> Float:
+    let d = std.time.duration(s)
+    d.seconds()
+
+fn duration_hours(s: Float) -> Float:
+    let d = std.time.duration(s)
+    d.hours()
+
+fn duration_compare(a: Float, b: Float) -> Int:
+    let x = std.time.duration(a)
+    let y = std.time.duration(b)
+    x.compare(y)
+
+fn epoch(t: Timestamp) -> Float:
+    std.time.epoch(t)
+
+fn offset(t: Float) -> Float:
+    match std.time.zone_offset(t, "America/Sao_Paulo"):
+        case Ok(o):
+            o
+        case Err(_):
+            -9999.0
+
+fn written(t: Float) -> Text:
+    match std.time.in_zone(t, "America/Sao_Paulo"):
+        case Ok(s):
+            s
+        case Err(e):
+            e
+
+fn read(s: Text) -> Float:
+    match std.time.from_zone(s, "America/Sao_Paulo"):
+        case Ok(t):
+            t
+        case Err(_):
+            -9999.0
+
+fn next_day(t: Float) -> Float:
+    match std.time.add_days_in_zone(t, 1, "America/New_York"):
+        case Ok(x):
+            x
+        case Err(_):
+            -9999.0
+"#;
+    let i = load(src);
+    let call = |f: &str, args| i.call(f, args).unwrap();
+    assert_eq!(int(call("year", vec![Value::Float(1_700_000_000.0)])), 2023);
+    assert_eq!(int(call("month", vec![Value::Float(1_700_000_000.0)])), 11);
+    assert_eq!(int(call("day", vec![Value::Float(1_700_000_000.0)])), 14);
+    assert_eq!(int(call("minute", vec![Value::Float(1_700_000_000.0)])), 13);
+    assert_eq!(int(call("second", vec![Value::Float(1_700_000_000.0)])), 20);
+    assert_eq!(
+        text(call("make_date", vec![Value::Int(2026), Value::Int(12), Value::Int(3)])),
+        "2026-12-03"
+    );
+    let stamp = text(call(
+        "make_stamp",
+        vec![
+            Value::Int(2023),
+            Value::Int(11),
+            Value::Int(14),
+            Value::Int(22),
+            Value::Int(13),
+            Value::Int(20),
+        ],
+    ));
+    assert_eq!(stamp, "2023-11-14T22:13:20Z");
+    assert_eq!(
+        text(call("add_day", vec![Value::str("2026-12-03")])),
+        "2026-12-04"
+    );
+    assert_eq!(
+        text(call("add_day_to_stamp", vec![Value::str(stamp.as_str())])),
+        "2023-11-15T22:13:20Z"
+    );
+    assert_eq!(float(call("duration_seconds", vec![Value::Float(3600.0)])), 3600.0);
+    assert_eq!(float(call("duration_hours", vec![Value::Float(7200.0)])), 2.0);
+    assert_eq!(
+        int(call("duration_compare", vec![Value::Float(60.0), Value::Float(120.0)])),
+        -1
+    );
+    // Sao Paulo is UTC-3 in January, with no daylight saving since 2019.
+    let january = text(call(
+        "make_stamp",
+        vec![
+            Value::Int(2026),
+            Value::Int(1),
+            Value::Int(15),
+            Value::Int(12),
+            Value::Int(0),
+            Value::Int(0),
+        ],
+    ));
+    let t = float(call("epoch", vec![Value::str(january.as_str())]));
+    assert_eq!(float(call("offset", vec![Value::Float(t)])), -10800.0);
+    assert_eq!(
+        text(call("written", vec![Value::Float(t)])),
+        "2026-01-15T09:00:00-03:00"
+    );
+    assert_eq!(
+        float(call("read", vec![Value::str("2026-01-15T09:00:00-03:00")])),
+        t
+    );
+    // New York goes from -05:00 to -04:00 on 2026-03-08: the wall-clock day is 23 hours.
+    let march = text(call(
+        "make_stamp",
+        vec![
+            Value::Int(2026),
+            Value::Int(3),
+            Value::Int(7),
+            Value::Int(12),
+            Value::Int(0),
+            Value::Int(0),
+        ],
+    ));
+    let before = float(call("epoch", vec![Value::str(march.as_str())]));
+    assert_eq!(float(call("next_day", vec![Value::Float(before)])) - before, 82_800.0);
+}
+
+#[test]
 fn charts_are_svg_text_a_program_can_write() {
     let src = r#"
 fn f() -> Text:
@@ -5436,4 +5585,43 @@ fn talk(id: Text, said: Text) -> Text:
     assert_eq!(talk("a", "hi"), "1 1");
     assert_eq!(talk("a", "again"), "2 1");
     assert_eq!(talk("b", "hello"), "1 2");
+}
+
+#[test]
+fn sets_have_unique_items_and_set_algebra() {
+    let src = r#"
+fn words() -> Text:
+    let s: Set[Text] = std.set.new()
+    std.set.insert(s, "a")
+    std.set.insert(s, "b")
+    std.set.insert(s, "a")
+    f"{std.set.len(s)} {std.set.contains(s, "a")} {std.set.contains(s, "z")}"
+
+fn algebra() -> Text:
+    let a: Set[Int] = std.set.from_items([1, 2, 3])
+    let b: Set[Int] = std.set.from_items([2, 3, 4])
+    let u = std.set.union(a, b)
+    let i = std.set.intersection(a, b)
+    let d = std.set.difference(a, b)
+    f"{std.set.to_list(u)} {std.set.to_list(i)} {std.set.to_list(d)} {std.set.is_subset(i, a)}"
+
+fn removed() -> Text:
+    let s: Set[Int] = std.set.from_items([1, 2, 3])
+    std.set.remove(s, 2)
+    let xs = std.set.to_list(s)
+    f"{xs} {s.is_empty()} {s.len()}"
+
+fn iterated() -> Text:
+    let s: Set[Text] = std.set.from_items(["b", "a", "b"])
+    var out = ""
+    for x in s:
+        out = out + x
+    out
+"#;
+    let i = load(src);
+    let call = |f: &str| text(i.call(f, vec![]).unwrap());
+    assert_eq!(call("words"), "2 True False");
+    assert_eq!(call("algebra"), "[1, 2, 3, 4] [2, 3] [1] True");
+    assert_eq!(call("removed"), "[1, 3] False 2");
+    assert_eq!(call("iterated"), "ab");
 }

@@ -32,7 +32,7 @@ fn main() -> i32:
   `let x: Int = 1` writes the type down. The last expression of a function is its value, so
   `return` is only needed to leave early.
 * Types start with a capital, like the types you write yourself: `Int` (64 bits), `Float`
-  (64 bits), `Bool`, `Text`, `List[T]`, `Map[K, V]`, `T?` (a value or `None`), `Result[T, E]`,
+  (64 bits), `Bool`, `Text`, `List[T]`, `Map[K, V]`, `Set[T]`, `T?` (a value or `None`), `Result[T, E]`,
   `Tensor[T, dims]` and `Table[Row]` (a table's columns may also be `Date` and `Timestamp`). When the size matters: `i8`, `i16`, `i32`, `u8` to `u64`,
   `f32`, `f64`.
 * A `Map` key can be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct whose fields are
@@ -223,8 +223,10 @@ fn warm(t: Table[Reading]) -> Table[Reading]:
 `Date` and `Timestamp` are column types for dates and times. In the table they are Arrow `Date32` and
 `Timestamp(µs, UTC)`, so Parquet, SQL and PyArrow see real dates. In the program a value is a `Text` in ISO-8601:
 `"2026-10-17"` and `"2026-10-17T16:53:03Z"`. `from_rows` and CSV accept any offset (`+02:00`) and store UTC; a
-text that is not a date is an error that says to write `YYYY-MM-DD`. There is no date arithmetic yet: compare
-the text, sort the table, or use SQL.
+text that is not a date is an error that says to write `YYYY-MM-DD`. `std.time.date` and `std.time.datetime`
+build those texts, the parts (`year`, `month`, `day`, `hour`, `minute`, `second`, `weekday`) read them, and
+`add_days` does date arithmetic; `std.time.zone_offset`, `in_zone`, `from_zone` and `add_days_in_zone` work in
+IANA zones with daylight-saving rules. The text still compares and sorts as before, and SQL works on the columns.
 
 ```telvax
 type Event:

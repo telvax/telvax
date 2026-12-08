@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use chrono::{Datelike, Offset, TimeZone, Timelike};
+
 use crate::interp::{Interp, RuntimeError};
 use crate::value::{Db, MapKey, MapVal, Native, Query, StructVal, TensorVal, Value};
 use telvax_hir::{Prim, Ty};
@@ -1748,20 +1750,131 @@ pub(crate) fn call_function(
                 ),
             ))))
         }
-        "std::time::weekday" | "std::time::hour" | "std::time::epoch" => {
-            let seconds = match &args[0] {
-                Value::Str(s) if s.len() == 10 => {
-                    f64::from(crate::table::parse_date(s)?) * 86_400.0
-                }
-                Value::Str(s) => crate::table::parse_timestamp(s)? as f64 / 1e6,
-                other => want_f64(other)?,
-            };
+        "std::time::weekday" | "std::time::hour" | "std::time::epoch" | "std::time::year"
+        | "std::time::month" | "std::time::day" | "std::time::minute" | "std::time::second" => {
+            let seconds = time_seconds(&args[0])?;
             let days = (seconds / 86_400.0).floor();
             Ok(match path {
                 "std::time::epoch" => Value::Float(seconds),
                 // 1970-01-01 was a Thursday; Monday is 0.
                 "std::time::weekday" => Value::Int((days as i64 + 3).rem_euclid(7)),
-                _ => Value::Int(((seconds - days * 86_400.0) / 3600.0).floor() as i64),
+                _ => {
+                    let moment = chrono::DateTime::from_timestamp(seconds.floor() as i64, 0)
+                        .ok_or_else(|| {
+                            RuntimeError::new(format!(
+                                "{seconds} is outside the times that can be written"
+                            ))
+                        })?;
+                    Value::Int(match path {
+                        "std::time::year" => i64::from(moment.year()),
+                        "std::time::month" => i64::from(moment.month()),
+                        "std::time::day" => i64::from(moment.day()),
+                        "std::time::minute" => i64::from(moment.minute()),
+                        "std::time::second" => i64::from(moment.second()),
+                        _ => i64::from(moment.hour()),
+                    })
+                }
+            })
+        }
+        "std::time::date" => {
+            let (y, m, d) = (want_i64(&args[0])?, want_i64(&args[1])?, want_i64(&args[2])?);
+            let (Ok(y), Ok(m), Ok(d)) = (i32::try_from(y), u32::try_from(m), u32::try_from(d))
+            else {
+                return err("std.time.date: the year, month and day must be whole numbers in range");
+            };
+            let Some(date) = chrono::NaiveDate::from_ymd_opt(y, m, d) else {
+                return err(format!("std.time.date: {y}-{m}-{d} is not a date"));
+            };
+            Ok(Value::str(date.format("%Y-%m-%d").to_string()))
+        }
+        "std::time::datetime" => {
+            let v: Vec<i64> = args.iter().map(want_i64).collect::<Result<_, _>>()?;
+            let [y, m, d, h, mi, s] = v.as_slice() else {
+                unreachable!("the checker takes six arguments")
+            };
+            let Some(date) = chrono::NaiveDate::from_ymd_opt(*y as i32, *m as u32, *d as u32)
+            else {
+                return err(format!("std.time.datetime: {y}-{m}-{d} is not a date"));
+            };
+            let Some(time) = chrono::NaiveTime::from_hms_opt(*h as u32, *mi as u32, *s as u32)
+            else {
+                return err(format!("std.time.datetime: {h}:{mi}:{s} is not a time of day"));
+            };
+            Ok(Value::str(
+                date.and_time(time)
+                    .and_utc()
+                    .format("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string(),
+            ))
+        }
+        "std::time::add_days" => {
+            let days = want_i64(&args[1])?;
+            match &args[0] {
+                Value::Str(s) if s.len() == 10 => {
+                    let date = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                        .map_err(|e| RuntimeError::new(format!("`{s}` is not a Date: {e}")))?;
+                    let next = date
+                        .checked_add_signed(chrono::Duration::days(days))
+                        .ok_or_else(|| RuntimeError::new("this date is out of range"))?;
+                    Ok(Value::str(next.format("%Y-%m-%d").to_string()))
+                }
+                Value::Str(s) => {
+                    let micros = crate::table::parse_timestamp(s)? + days * 86_400_000_000;
+                    let moment = chrono::DateTime::from_timestamp_micros(micros)
+                        .ok_or_else(|| RuntimeError::new("this time is out of range"))?;
+                    Ok(Value::str(moment.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)))
+                }
+                other => Ok(Value::Float(want_f64(other)? + days as f64 * 86_400.0)),
+            }
+        }
+        "std::time::duration" => {
+            let seconds = want_f64(&args[0])?;
+            if !seconds.is_finite() {
+                return err("std.time.duration: the length must be a finite number of seconds");
+            }
+            Ok(Value::Native(Native::Duration(seconds)))
+        }
+        "std::time::add" => Ok(Value::Float(
+            time_seconds(&args[0])? + want_duration(&args[1])?,
+        )),
+        "std::time::zone_offset" => {
+            let tz = time_zone(&want_str(&args[1])?)?;
+            let t = time_seconds(&args[0])?;
+            let moment = chrono::DateTime::from_timestamp(t.floor() as i64, 0)
+                .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+            let offset = moment.with_timezone(&tz).offset().fix().local_minus_utc();
+            Ok(Value::Ok(Box::new(Value::Float(f64::from(offset)))))
+        }
+        "std::time::in_zone" => {
+            let tz = time_zone(&want_str(&args[1])?)?;
+            let t = time_seconds(&args[0])?;
+            let moment = chrono::DateTime::from_timestamp(t.floor() as i64, 0)
+                .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+            Ok(Value::Ok(Box::new(Value::str(
+                moment.with_timezone(&tz).to_rfc3339(),
+            ))))
+        }
+        "std::time::from_zone" => {
+            let tz = time_zone(&want_str(&args[1])?)?;
+            let text = want_str(&args[0])?;
+            let parsed = chrono::DateTime::parse_from_rfc3339(&text)
+                .map_err(|e| RuntimeError::new(format!("`{text}` is not an RFC 3339 time: {e}")))?;
+            Ok(match time_from_local(parsed.naive_local(), tz) {
+                Ok(t) => Value::Ok(Box::new(Value::Float(t))),
+                Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
+            })
+        }
+        "std::time::add_days_in_zone" => {
+            let tz = time_zone(&want_str(&args[2])?)?;
+            let t = time_seconds(&args[0])?;
+            let days = want_i64(&args[1])?;
+            let local = time_local(t, tz)?;
+            let Some(next) = local.checked_add_signed(chrono::Duration::days(days)) else {
+                return err("this time is out of range");
+            };
+            Ok(match time_from_local(next, tz) {
+                Ok(t) => Value::Ok(Box::new(Value::Float(t))),
+                Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
             })
         }
         "std::time::format" => {
@@ -1914,6 +2027,57 @@ pub(crate) fn call_function(
             int_math(path, &args, result, IntMode::Saturating)
         }
         "std::map::new" => Ok(Value::map(Vec::new())),
+        "std::set::new" => Ok(set_value(&Arc::new(MapVal::default()))),
+        "std::set::from_items" => {
+            let mut entries = Vec::new();
+            for item in want_vec(&args[0])? {
+                let key = MapKey::from_value(&item).map_err(RuntimeError::new)?;
+                entries.push((key, Value::Bool(true)));
+            }
+            Ok(Value::map(entries))
+        }
+        "std::set::insert" | "std::set::remove" => {
+            let m = want_set(&args[0])?;
+            let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
+            if path == "std::set::insert" {
+                m.insert(key, Value::Bool(true));
+            } else {
+                m.remove(&key);
+            }
+            Ok(set_value(m))
+        }
+        "std::set::contains" => {
+            let m = want_set(&args[0])?;
+            let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
+            Ok(Value::Bool(m.contains(&key)))
+        }
+        "std::set::len" => Ok(Value::Int(want_set(&args[0])?.len() as i64)),
+        "std::set::is_empty" => Ok(Value::Bool(want_set(&args[0])?.is_empty())),
+        "std::set::to_list" => {
+            let m = want_set(&args[0])?;
+            Ok(Value::vec(m.entries().iter().map(|(k, _)| k.to_value()).collect()))
+        }
+        "std::set::union" => {
+            let mut entries = want_set(&args[0])?.entries();
+            entries.extend(want_set(&args[1])?.entries());
+            Ok(Value::map(entries))
+        }
+        "std::set::intersection" | "std::set::difference" => {
+            let a = want_set(&args[0])?;
+            let b = want_set(&args[1])?;
+            let keep_in = path == "std::set::intersection";
+            let entries = a
+                .entries()
+                .into_iter()
+                .filter(|(k, _)| b.contains(k) == keep_in)
+                .collect();
+            Ok(Value::map(entries))
+        }
+        "std::set::is_subset" => {
+            let a = want_set(&args[0])?;
+            let b = want_set(&args[1])?;
+            Ok(Value::Bool(a.entries().iter().all(|(k, _)| b.contains(k))))
+        }
         "std::iter::any" | "std::iter::all" | "std::iter::find" => {
             let items = want_vec(&args[0])?;
             let which = path.rsplit("::").next().unwrap_or("");
@@ -3039,6 +3203,18 @@ fn arg(args: &[Value], i: usize) -> Result<&Value, RuntimeError> {
         .ok_or_else(|| RuntimeError::new(format!("missing argument {}", i + 1)))
 }
 
+/// A `Set[T]` is a `Map[T, Bool]`: this reads one as the map it is.
+fn want_set(v: &Value) -> Result<&Arc<MapVal>, RuntimeError> {
+    match v {
+        Value::Map(m) => Ok(m),
+        other => err(format!("expected a Set, found {}", other.type_name())),
+    }
+}
+
+fn set_value(m: &Arc<MapVal>) -> Value {
+    Value::Map(m.clone())
+}
+
 /// `receiver.name(args)`. For vector-store query builders the piped query is `args[0]`.
 pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args) -> Res {
     match receiver {
@@ -3358,6 +3534,25 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
         Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
         Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
         Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
+        Value::Native(Native::Duration(s)) => match name {
+            "seconds" => Ok(Value::Float(*s)),
+            "minutes" => Ok(Value::Float(*s / 60.0)),
+            "hours" => Ok(Value::Float(*s / 3600.0)),
+            "days" => Ok(Value::Float(*s / 86_400.0)),
+            "add" => Ok(Value::Native(Native::Duration(*s + want_duration(&args[0])?))),
+            "sub" => Ok(Value::Native(Native::Duration(*s - want_duration(&args[0])?))),
+            "compare" => {
+                let other = want_duration(&args[0])?;
+                Ok(Value::Int(if *s < other {
+                    -1
+                } else if *s > other {
+                    1
+                } else {
+                    0
+                }))
+            }
+            _ => err(format!("Duration has no method `{name}`")),
+        },
         Value::Native(Native::Json(j)) => json_method(j, name, &args),
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),
@@ -3753,6 +3948,59 @@ fn time_parse(text: &str, pattern: &str) -> Result<f64, String> {
         ));
     }
     Err(format!("cannot read `{text}` as `{pattern}`"))
+}
+
+/// Seconds since 1970 of the times `std.time` takes: a number, an ISO `Date` or an ISO `Timestamp`.
+/// The two ISO forms are the ones a `Table` column holds (see `crate::table::parse_date`).
+fn time_seconds(v: &Value) -> Result<f64, RuntimeError> {
+    match v {
+        Value::Str(s) if s.len() == 10 => Ok(f64::from(crate::table::parse_date(s)?) * 86_400.0),
+        Value::Str(s) => Ok(crate::table::parse_timestamp(s)? as f64 / 1e6),
+        Value::Native(Native::Duration(s)) => Ok(*s),
+        other => want_f64(other),
+    }
+}
+
+fn time_zone(name: &str) -> Result<chrono_tz::Tz, RuntimeError> {
+    name.parse::<chrono_tz::Tz>().map_err(|_| {
+        RuntimeError::new(format!(
+            "`{name}` is not an IANA time zone (try `America/Sao_Paulo`)"
+        ))
+    })
+}
+
+/// The wall-clock time in a zone at an instant.
+fn time_local(t: f64, tz: chrono_tz::Tz) -> Result<chrono::NaiveDateTime, RuntimeError> {
+    let secs = t.floor() as i64;
+    let moment = chrono::DateTime::from_timestamp(secs, 0)
+        .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+    Ok(moment.with_timezone(&tz).naive_local())
+}
+
+/// The instant of a wall-clock time in a zone, with the daylight-saving rules applied. An ambiguous
+/// time (clocks going back) takes the first occurrence; a nonexistent one (clocks going forward) is
+/// an error, because the program cannot know which of the two instants the caller meant.
+fn time_from_local(naive: chrono::NaiveDateTime, tz: chrono_tz::Tz) -> Result<f64, RuntimeError> {
+    use chrono::LocalResult;
+    let moment = match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => dt,
+        LocalResult::Ambiguous(first, _) => first,
+        LocalResult::None => {
+            return err(format!(
+                "{} does not exist in this time zone (the clocks go forward there)",
+                naive.format("%Y-%m-%dT%H:%M:%S")
+            ))
+        }
+    };
+    Ok(moment.timestamp_micros() as f64 / 1e6)
+}
+
+/// The seconds of a `Duration` argument to one of its methods.
+fn want_duration(v: &Value) -> Result<f64, RuntimeError> {
+    match v {
+        Value::Native(Native::Duration(s)) => Ok(*s),
+        other => err(format!("expected a Duration, found {}", other.type_name())),
+    }
 }
 
 /// `Some(text)` or `None`, as a value.
