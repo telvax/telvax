@@ -2340,10 +2340,9 @@ fn map_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     }
 }
 
-// A `Set[T]` is a `Map[T, Bool]`: the element must be a valid Map key, and the value is always `true`.
 fn set_elem(t: &Ty) -> Option<Ty> {
     match t {
-        Ty::Map(k, v) if matches!(&**v, Ty::Prim(Prim::Bool)) => Some((**k).clone()),
+        Ty::Set(k) => Some((**k).clone()),
         Ty::Unknown | Ty::Never => Some(Ty::Unknown),
         _ => None,
     }
@@ -2357,7 +2356,7 @@ fn set_of(args: &[Ty], i: usize) -> Result<Ty, String> {
 
 fn set_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     match expected {
-        Ty::Map(..) | Ty::Unknown => Ok(expected.clone()),
+        Ty::Set(..) | Ty::Unknown => Ok(expected.clone()),
         other => Err(format!(
             "`std.set.new()` makes a `Set[T]` but the context expects `{other}`; \
              write `let s: Set[Text] = std.set.new()`"
@@ -2372,7 +2371,7 @@ fn set_from_items(args: &[Ty]) -> Result<Ty, String> {
         t if !map_key_ok(&t) => Err(format!(
             "a `Set` element must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct, found `{t}`"
         )),
-        t => Ok(Ty::Map(Box::new(t), Box::new(Ty::bool()))),
+        t => Ok(Ty::Set(Box::new(t))),
     }
 }
 
@@ -2380,7 +2379,7 @@ fn set_two(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let (a, b) = (set_of(args, 0)?, set_of(args, 1)?);
     if a.accepts(&b) || b.accepts(&a) {
-        Ok(Ty::Map(Box::new(a), Box::new(Ty::bool())))
+        Ok(Ty::Set(Box::new(a)))
     } else {
         Err(format!(
             "the two sets hold different element types: `{}` and `{}`",
@@ -2401,7 +2400,7 @@ fn set_insert(args: &[Ty]) -> Result<Ty, String> {
                     t, args[1]
                 ));
             }
-            Ok(Ty::Map(Box::new(t), Box::new(Ty::bool())))
+            Ok(Ty::Set(Box::new(t)))
         }
     }
 }
@@ -4539,6 +4538,19 @@ const MAP_METHODS: &[BuiltinMethod] = &[
     ("entries", "() -> List[(K, V)]"),
 ];
 
+const SET_METHODS: &[BuiltinMethod] = &[
+    ("insert", "(item: T)"),
+    ("remove", "(item: T)"),
+    ("contains", "(item: T) -> Bool"),
+    ("len", "() -> u64"),
+    ("is_empty", "() -> Bool"),
+    ("to_list", "() -> List[T]"),
+    ("union", "(other: Set[T]) -> Set[T]"),
+    ("intersection", "(other: Set[T]) -> Set[T]"),
+    ("difference", "(other: Set[T]) -> Set[T]"),
+    ("is_subset", "(other: Set[T]) -> Bool"),
+];
+
 const TABLE_METHODS: &[BuiltinMethod] = &[
     ("len", "() -> u64"),
     ("is_empty", "() -> Bool"),
@@ -4602,6 +4614,7 @@ pub fn builtin_methods(ty: &Ty) -> &'static [BuiltinMethod] {
         Ty::Option(_) => OPTION_METHODS,
         Ty::Result(..) => RESULT_METHODS,
         Ty::Map(..) => MAP_METHODS,
+        Ty::Set(..) => SET_METHODS,
         Ty::Table(_) => TABLE_METHODS,
         Ty::Tensor { .. } => TENSOR_METHODS,
         _ => &[],

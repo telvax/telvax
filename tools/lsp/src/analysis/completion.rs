@@ -90,6 +90,7 @@ impl Decls {
 const GENERIC_TYPES: &[(&str, &str)] = &[
     ("List", "List[T]: a growable list"),
     ("Map", "Map[K, V]: keys to values"),
+    ("Set", "Set[T]: unique values"),
     ("Tensor", "Tensor[f32, 2, 3]: numbers with a fixed shape"),
     ("Table", "Table[Row]: columns, one per field of Row"),
     ("Result", "Result[T, E]: a value or an error"),
@@ -380,6 +381,11 @@ fn builtin_result(ty: &Ty, name: &str) -> Option<Ty> {
         (Ty::Map(k, v), "entries") => {
             Ty::Vec(Box::new(Ty::Tuple(vec![(**k).clone(), (**v).clone()])))
         }
+        (Ty::Set(e), "to_list") => Ty::Vec(e.clone()),
+        (Ty::Set(e), "insert" | "remove") => Ty::Unit,
+        (Ty::Set(_), "contains" | "is_empty" | "is_subset") => Ty::bool(),
+        (Ty::Set(e), "len") => Ty::Prim(telvax_hir::Prim::U64),
+        (Ty::Set(e), "union" | "intersection" | "difference") => Ty::Set(e.clone()),
         _ => return None,
     })
 }

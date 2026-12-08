@@ -2027,56 +2027,55 @@ pub(crate) fn call_function(
             int_math(path, &args, result, IntMode::Saturating)
         }
         "std::map::new" => Ok(Value::map(Vec::new())),
-        "std::set::new" => Ok(set_value(&Arc::new(MapVal::default()))),
+        "std::set::new" => Ok(Value::set(Vec::new())),
         "std::set::from_items" => {
-            let mut entries = Vec::new();
-            for item in want_vec(&args[0])? {
-                let key = MapKey::from_value(&item).map_err(RuntimeError::new)?;
-                entries.push((key, Value::Bool(true)));
-            }
-            Ok(Value::map(entries))
+            let items = want_vec(&args[0])?
+                .iter()
+                .map(|v| MapKey::from_value(v).map_err(RuntimeError::new))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::set(items))
         }
         "std::set::insert" | "std::set::remove" => {
-            let m = want_set(&args[0])?;
+            let s = want_set(&args[0])?;
             let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
             if path == "std::set::insert" {
-                m.insert(key, Value::Bool(true));
+                s.insert(key);
             } else {
-                m.remove(&key);
+                s.remove(&key);
             }
-            Ok(set_value(m))
+            Ok(Value::Set(s.clone()))
         }
         "std::set::contains" => {
-            let m = want_set(&args[0])?;
+            let s = want_set(&args[0])?;
             let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
-            Ok(Value::Bool(m.contains(&key)))
+            Ok(Value::Bool(s.contains(&key)))
         }
         "std::set::len" => Ok(Value::Int(want_set(&args[0])?.len() as i64)),
         "std::set::is_empty" => Ok(Value::Bool(want_set(&args[0])?.is_empty())),
         "std::set::to_list" => {
-            let m = want_set(&args[0])?;
-            Ok(Value::vec(m.entries().iter().map(|(k, _)| k.to_value()).collect()))
+            let s = want_set(&args[0])?;
+            Ok(Value::vec(s.items().iter().map(MapKey::to_value).collect()))
         }
-        "std::set::union" => {
-            let mut entries = want_set(&args[0])?.entries();
-            entries.extend(want_set(&args[1])?.entries());
-            Ok(Value::map(entries))
-        }
-        "std::set::intersection" | "std::set::difference" => {
+        "std::set::union" | "std::set::intersection" | "std::set::difference" => {
             let a = want_set(&args[0])?;
             let b = want_set(&args[1])?;
-            let keep_in = path == "std::set::intersection";
-            let entries = a
-                .entries()
-                .into_iter()
-                .filter(|(k, _)| b.contains(k) == keep_in)
-                .collect();
-            Ok(Value::map(entries))
+            let items = if path == "std::set::union" {
+                let mut items = a.items();
+                items.extend(b.items());
+                items
+            } else {
+                let keep_in = path == "std::set::intersection";
+                a.items()
+                    .into_iter()
+                    .filter(|k| b.contains(k) == keep_in)
+                    .collect()
+            };
+            Ok(Value::set(items))
         }
         "std::set::is_subset" => {
             let a = want_set(&args[0])?;
             let b = want_set(&args[1])?;
-            Ok(Value::Bool(a.entries().iter().all(|(k, _)| b.contains(k))))
+            Ok(Value::Bool(a.items().iter().all(|k| b.contains(k))))
         }
         "std::iter::any" | "std::iter::all" | "std::iter::find" => {
             let items = want_vec(&args[0])?;
@@ -3203,16 +3202,11 @@ fn arg(args: &[Value], i: usize) -> Result<&Value, RuntimeError> {
         .ok_or_else(|| RuntimeError::new(format!("missing argument {}", i + 1)))
 }
 
-/// A `Set[T]` is a `Map[T, Bool]`: this reads one as the map it is.
-fn want_set(v: &Value) -> Result<&Arc<MapVal>, RuntimeError> {
+fn want_set(v: &Value) -> Result<&Arc<crate::value::SetVal>, RuntimeError> {
     match v {
-        Value::Map(m) => Ok(m),
+        Value::Set(s) => Ok(s),
         other => err(format!("expected a Set, found {}", other.type_name())),
     }
-}
-
-fn set_value(m: &Arc<MapVal>) -> Value {
-    Value::Map(m.clone())
 }
 
 /// `receiver.name(args)`. For vector-store query builders the piped query is `args[0]`.
@@ -3394,6 +3388,7 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             _ => err(format!("Option has no method `{name}`")),
         },
         Value::Map(m) => map_method(m, name, &args),
+        Value::Set(s) => set_method(s, name, &args),
         Value::Native(Native::Response(r)) => {
             let mut next = (**r).clone();
             match name {
@@ -3726,6 +3721,25 @@ fn map_method(m: &Arc<MapVal>, name: &str, args: &[Value]) -> Res {
                 .collect(),
         )),
         _ => err(format!("Map has no method `{name}`")),
+    }
+}
+
+fn set_method(s: &Arc<crate::value::SetVal>, name: &str, args: &[Value]) -> Res {
+    let key = |i: usize| MapKey::from_value(arg(args, i)?).map_err(RuntimeError::new);
+    match name {
+        "insert" => {
+            s.insert(key(0)?);
+            Ok(Value::Unit)
+        }
+        "remove" => {
+            s.remove(&key(0)?);
+            Ok(Value::Unit)
+        }
+        "contains" => Ok(Value::Bool(s.contains(&key(0)?))),
+        "len" => Ok(Value::Int(s.len() as i64)),
+        "is_empty" => Ok(Value::Bool(s.is_empty())),
+        "to_list" => Ok(Value::vec(s.items().iter().map(MapKey::to_value).collect())),
+        _ => err(format!("Set has no method `{name}`")),
     }
 }
 

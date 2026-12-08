@@ -349,6 +349,42 @@ impl MapVal {
     }
 }
 
+/// A `Set[T]`: a reference value like `Map`, with its elements in key order so that iteration and
+/// the list from `to_list` are deterministic. The elements are `MapKey`s, the types a Map key has.
+#[derive(Debug, Default)]
+pub struct SetVal(RwLock<std::collections::BTreeSet<MapKey>>);
+
+impl SetVal {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, std::collections::BTreeSet<MapKey>> {
+        self.0.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn insert(&self, item: MapKey) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).insert(item);
+    }
+
+    pub fn remove(&self, item: &MapKey) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).remove(item);
+    }
+
+    pub fn contains(&self, item: &MapKey) -> bool {
+        self.read().contains(item)
+    }
+
+    pub fn len(&self) -> usize {
+        self.read().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.read().is_empty()
+    }
+
+    /// A copy of the elements in key order.
+    pub fn items(&self) -> Vec<MapKey> {
+        self.read().iter().cloned().collect()
+    }
+}
+
 /// Shared, mutable element storage of a `Vec`.
 #[derive(Debug, Default)]
 pub struct VecVal(RwLock<Vec<Value>>);
@@ -489,6 +525,8 @@ pub enum Value {
     Struct(Arc<StructVal>),
     Enum(Arc<EnumVal>),
     Map(Arc<MapVal>),
+    /// `Set[T]`: unique values with a `Map` key's types.
+    Set(Arc<SetVal>),
     /// Two or more values; the fields are numbered (`pair.0`).
     Tuple(Arc<Vec<Value>>),
     Tensor(Arc<TensorVal>),
@@ -540,6 +578,14 @@ impl Value {
             m.insert(k, v);
         }
         Value::Map(Arc::new(m))
+    }
+
+    pub fn set(items: Vec<MapKey>) -> Value {
+        let s = SetVal::default();
+        for item in items {
+            s.insert(item);
+        }
+        Value::Set(Arc::new(s))
     }
 }
 
@@ -1041,6 +1087,7 @@ impl Value {
             Value::Enum(e) if e.name == "Option" => "Option",
             Value::Enum(_) => "enum",
             Value::Map(_) => "Map",
+            Value::Set(_) => "Set",
             Value::Tuple(_) => "tuple",
             Value::Tensor(_) => "Tensor",
             Value::Table(_) => "Table",
@@ -1088,6 +1135,7 @@ impl Value {
                         .zip(&b)
                         .all(|((k1, v1), (k2, v2))| k1 == k2 && v1.equals(v2))
             }
+            (Value::Set(a), Value::Set(b)) => a.items() == b.items(),
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
             (Value::Table(a), Value::Table(b)) => a.schema == b.schema && a.batch == b.batch,
             (Value::Ok(a), Value::Ok(b)) | (Value::Err(a), Value::Err(b)) => a.equals(b),
@@ -1117,6 +1165,7 @@ impl Value {
                 None => Json::Null,
             },
             Value::Tuple(items) => Json::Array(items.iter().map(Value::to_json).collect()),
+            Value::Set(s) => Json::Array(s.items().iter().map(|k| k.to_value().to_json()).collect()),
             Value::Native(Native::Json(j)) => (**j).clone(),
             Value::Map(m) => Json::Object(
                 m.entries()

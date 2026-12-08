@@ -3093,6 +3093,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("Map", "keys", "The keys, in key order."),
     ("Map", "values", "The values, in key order."),
     ("Map", "entries", "The `(key, value)` pairs, in key order."),
+    ("Set", "insert", "Adds an item. Sets are shared like maps."),
+    ("Set", "remove", "Takes an item away; one that is not there changes nothing."),
+    ("Set", "contains", "Whether the item is in the set; `x in s` writes the same check."),
+    ("Set", "len", "The number of different items."),
+    ("Set", "is_empty", "Whether the set has no items."),
+    ("Set", "to_list", "The items as a list, in the deterministic order of map keys."),
+    ("Set", "union", "See `std.set.union`."),
+    ("Set", "intersection", "See `std.set.intersection`."),
+    ("Set", "difference", "See `std.set.difference`."),
+    ("Set", "is_subset", "See `std.set.is_subset`."),
     ("Table", "len", "The number of rows."),
     ("Table", "is_empty", "Whether the table has no rows."),
     ("Table", "to_rows", "See `std.table.to_rows`."),
@@ -3138,7 +3148,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
 ];
 
 /// The built-in method tables, by the name the reference uses for the type.
-pub fn method_tables() -> [(&'static str, &'static [stdlib::BuiltinMethod]); 7] {
+pub fn method_tables() -> [(&'static str, &'static [stdlib::BuiltinMethod]); 8] {
     use crate::ty::{Dim, Prim, Ty};
     let t = |ty: &Ty| stdlib::builtin_methods(ty);
     let unknown = || Box::new(Ty::Unknown);
@@ -3148,6 +3158,7 @@ pub fn method_tables() -> [(&'static str, &'static [stdlib::BuiltinMethod]); 7] 
         ("Option", t(&Ty::Option(unknown()))),
         ("Result", t(&Ty::Result(unknown(), unknown()))),
         ("Map", t(&Ty::Map(unknown(), unknown()))),
+        ("Set", t(&Ty::Set(unknown()))),
         ("Table", t(&Ty::Table(String::new()))),
         (
             "Tensor",

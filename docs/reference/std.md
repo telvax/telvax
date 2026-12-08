@@ -3517,6 +3517,21 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `values() -> List[V]` | The values, in key order. |
 | `entries() -> List[(K, V)]` | The `(key, value)` pairs, in key order. |
 
+### `Set`
+
+| Method | What it does |
+|---|---|
+| `insert(item: T)` | Adds an item. Sets are shared like maps. |
+| `remove(item: T)` | Takes an item away; one that is not there changes nothing. |
+| `contains(item: T) -> Bool` | Whether the item is in the set; `x in s` writes the same check. |
+| `len() -> u64` | The number of different items. |
+| `is_empty() -> Bool` | Whether the set has no items. |
+| `to_list() -> List[T]` | The items as a list, in the deterministic order of map keys. |
+| `union(other: Set[T]) -> Set[T]` | See `std.set.union`. |
+| `intersection(other: Set[T]) -> Set[T]` | See `std.set.intersection`. |
+| `difference(other: Set[T]) -> Set[T]` | See `std.set.difference`. |
+| `is_subset(other: Set[T]) -> Bool` | See `std.set.is_subset`. |
+
 ### `Table`
 
 | Method | What it does |

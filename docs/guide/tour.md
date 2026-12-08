@@ -35,9 +35,10 @@ fn main() -> i32:
   (64 bits), `Bool`, `Text`, `List[T]`, `Map[K, V]`, `Set[T]`, `T?` (a value or `None`), `Result[T, E]`,
   `Tensor[T, dims]` and `Table[Row]` (a table's columns may also be `Date` and `Timestamp`). When the size matters: `i8`, `i16`, `i32`, `u8` to `u64`,
   `f32`, `f64`.
-* A `Map` key can be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct whose fields are
-  themselves keys. `Map[(Int, Int), Int]` counts a grid, `Map[(Text, Int), Int]` a counter by user
-  and day; they compare by value, not by identity. `Float` is not a key: `NaN` would not equal itself.
+* A `Map` key — and a `Set` element — can be a `Text`, an integer, a `Bool`, an enum, a tuple or a
+  struct whose fields are themselves keys. `Map[(Int, Int), Int]` counts a grid, `Map[(Text, Int), Int]` a
+  counter by user and day; they compare by value, not by identity. `Float` is not a key: `NaN` would not
+  equal itself. Sets are used like Python's: `s.insert(x)`, `x in s`, `a.union(b)`, `for x in s`.
 * A function without `->` returns the type of its last expression: `fn double(x: Int): x * 2` returns
   an `Int`. It works for methods too (`fn area(self): self.r * self.r`), and a method that implements a
   trait returns what the trait declares for it. Write the `->` for `main`, tests, endpoints and generic

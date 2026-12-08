@@ -110,7 +110,7 @@ pub fn py_to_value(interp: &Interp, obj: &Bound<'_, PyAny>, ty: &Ty) -> PyResult
         }
         Ty::Tensor { elem, shape } => tensor_to_value(obj, elem, shape),
         // Same shapes as the JSON form: `"Unit"`, `{"One": value}`, `{"Many": [values..]}`.
-        Ty::Enum(_) | Ty::Option(_) | Ty::Map(..) | Ty::Tuple(_) => {
+        Ty::Enum(_) | Ty::Option(_) | Ty::Map(..) | Ty::Set(..) | Ty::Tuple(_) => {
             let json = py_to_json(obj)?;
             interp.value_from_json(ty, &json).map_err(TelvaxError::new_err)
         }

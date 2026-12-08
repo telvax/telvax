@@ -5592,23 +5592,23 @@ fn sets_have_unique_items_and_set_algebra() {
     let src = r#"
 fn words() -> Text:
     let s: Set[Text] = std.set.new()
-    std.set.insert(s, "a")
-    std.set.insert(s, "b")
-    std.set.insert(s, "a")
-    f"{std.set.len(s)} {std.set.contains(s, "a")} {std.set.contains(s, "z")}"
+    s.insert("a")
+    s.insert("b")
+    s.insert("a")
+    f"{s.len()} {s.contains("a")} {s.contains("z")}"
 
 fn algebra() -> Text:
     let a: Set[Int] = std.set.from_items([1, 2, 3])
     let b: Set[Int] = std.set.from_items([2, 3, 4])
-    let u = std.set.union(a, b)
-    let i = std.set.intersection(a, b)
-    let d = std.set.difference(a, b)
-    f"{std.set.to_list(u)} {std.set.to_list(i)} {std.set.to_list(d)} {std.set.is_subset(i, a)}"
+    let u = a.union(b)
+    let i = a.intersection(b)
+    let d = a.difference(b)
+    f"{u.to_list()} {i.to_list()} {d.to_list()} {i.is_subset(a)}"
 
 fn removed() -> Text:
     let s: Set[Int] = std.set.from_items([1, 2, 3])
-    std.set.remove(s, 2)
-    let xs = std.set.to_list(s)
+    s.remove(2)
+    let xs = s.to_list()
     f"{xs} {s.is_empty()} {s.len()}"
 
 fn iterated() -> Text:

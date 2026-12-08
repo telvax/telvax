@@ -150,6 +150,20 @@ fn write(out: &mut String, v: &Value, ty: Option<&Ty>, env: &TypeEnv, quoted: bo
             }
             out.push('}');
         }
+        Value::Set(s) => {
+            let elem = match ty {
+                Some(Ty::Set(t)) => Some(&**t),
+                _ => None,
+            };
+            out.push('{');
+            for (i, item) in s.items().iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write(out, &item.to_value(), elem, env, true);
+            }
+            out.push('}');
+        }
         Value::Struct(s) => {
             let declared = match ty {
                 Some(Ty::Struct(name)) => env.structs.and_then(|m| m.get(name)),

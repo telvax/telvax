@@ -420,6 +420,25 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
             Some("iter")
         }
         Ty::Map(..) if matches!(name, "get_or" | "update") => Some("map"),
+        // The Set methods are functions in `std.set`; the receiver becomes their first argument,
+        // so `s.insert(x)` is `std.set.insert(s, x)` and takes one argument at the call site.
+        Ty::Set(..)
+            if matches!(
+                name,
+                "insert"
+                    | "remove"
+                    | "contains"
+                    | "len"
+                    | "is_empty"
+                    | "to_list"
+                    | "union"
+                    | "intersection"
+                    | "difference"
+                    | "is_subset"
+            ) =>
+        {
+            Some("set")
+        }
         Ty::Vec(_) if name == "join" => Some("string"),
         Ty::Vec(_) if name == "slice" => Some("iter"),
         Ty::Prim(p) if p.is_text() && name == "slice" => Some("string"),
@@ -1634,8 +1653,7 @@ impl Checker {
                     Ty::Unknown
                 }
             },
-            // A Set is a Map from its elements to Bool: the same key types, the same sharing and the
-            // same deterministic order, without a second container in the type system or the runtime.
+            // A Set has the element types of a Map key and keeps the same deterministic order.
             "Set" => match type_args.as_slice() {
                 [item] if t.args.len() == 1 => {
                     let element = self.resolve_type(item);
@@ -1647,7 +1665,7 @@ impl Checker {
                             ),
                         );
                     }
-                    Ty::Map(Box::new(element), Box::new(Ty::bool()))
+                    Ty::Set(Box::new(element))
                 }
                 _ => {
                     self.err(
@@ -2152,6 +2170,7 @@ impl Checker {
             Ty::Cache(t) => Ty::Cache(Box::new(self.resolve(t))),
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| self.resolve(t)).collect()),
             Ty::Map(k, v) => Ty::Map(Box::new(self.resolve(k)), Box::new(self.resolve(v))),
+            Ty::Set(t) => Ty::Set(Box::new(self.resolve(t))),
             Ty::Fn(ps, r) => Ty::Fn(
                 ps.iter().map(|p| self.resolve(p)).collect(),
                 Box::new(self.resolve(r)),
@@ -2209,6 +2228,7 @@ impl Checker {
                 Box::new(self.finalize_ty(&k)),
                 Box::new(self.finalize_ty(&v)),
             ),
+            Ty::Set(t) => Ty::Set(Box::new(self.finalize_ty(&t))),
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.finalize_ty(&a)),
                 Box::new(self.finalize_ty(&b)),
@@ -2258,6 +2278,7 @@ impl Checker {
                 let ok = self.unify(k1, k2);
                 self.unify(v1, v2) && ok
             }
+            (Ty::Set(a), Ty::Set(b)) => self.unify(a, b),
             (Ty::Result(a1, b1), Ty::Result(a2, b2)) => {
                 let ok = self.unify(a1, a2);
                 self.unify(b1, b2) && ok
@@ -3250,7 +3271,11 @@ impl Checker {
                 });
                 // `Vec` and `Map` are shared, so changing their elements from a closure is seen
                 // outside; any other captured value is a copy.
-                if captured && !matches!(self.resolve(&ty), Ty::Vec(_) | Ty::Map(..) | Ty::Unknown)
+                if captured
+                    && !matches!(
+                        self.resolve(&ty),
+                        Ty::Vec(_) | Ty::Map(..) | Ty::Set(..) | Ty::Unknown
+                    )
                 {
                     self.diags.push(
                         Diagnostic::error(
@@ -3453,15 +3478,20 @@ impl Checker {
             ast::ForIter::Expr(v) => {
                 let diags_before = self.diags.len();
                 let mut v = self.expr(v, None);
-                // `for key in m` goes over the keys, as in Python.
-                if matches!(self.resolve(&v.ty), Ty::Map(..)) && self.diags.len() == diags_before {
+                // `for key in m` goes over the keys, `for x in s` over the items, as in Python.
+                let iteration = match self.resolve(&v.ty) {
+                    Ty::Map(..) => Some("keys"),
+                    Ty::Set(..) => Some("to_list"),
+                    _ => None,
+                };
+                if let Some(method) = iteration.filter(|_| self.diags.len() == diags_before) {
                     let keys = ast::Expr {
                         node: ast::ExprKind::Call {
                             callee: Box::new(ast::Expr {
                                 node: ast::ExprKind::Field {
                                     base: Box::new(iter_source(iter)),
                                     name: ast::Ident {
-                                        node: "keys".into(),
+                                        node: method.into(),
                                         span: v.span.clone(),
                                     },
                                 },
@@ -3504,7 +3534,7 @@ impl Checker {
     fn has_param(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Param(_) => true,
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) => self.has_param(t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => self.has_param(t),
             Ty::Result(a, b) | Ty::Map(a, b) => self.has_param(a) || self.has_param(b),
             Ty::Tuple(items) => items.iter().any(|t| self.has_param(t)),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_param(p)) || self.has_param(r),
@@ -3525,6 +3555,7 @@ impl Checker {
             Ty::Option(t) => Ty::Option(Box::new(self.subst_params(t, bind))),
             Ty::Task(t) => Ty::Task(Box::new(self.subst_params(t, bind))),
             Ty::Cache(t) => Ty::Cache(Box::new(self.subst_params(t, bind))),
+            Ty::Set(t) => Ty::Set(Box::new(self.subst_params(t, bind))),
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.subst_params(a, bind)),
                 Box::new(self.subst_params(b, bind)),
@@ -3565,7 +3596,8 @@ impl Checker {
             (Ty::Vec(d), Ty::Vec(a))
             | (Ty::Option(d), Ty::Option(a))
             | (Ty::Task(d), Ty::Task(a))
-            | (Ty::Cache(d), Ty::Cache(a)) => {
+            | (Ty::Cache(d), Ty::Cache(a))
+            | (Ty::Set(d), Ty::Set(a)) => {
                 self.infer_params(d, a, bind);
             }
             (Ty::Result(d1, d2), Ty::Result(a1, a2)) | (Ty::Map(d1, d2), Ty::Map(a1, a2)) => {
@@ -4237,7 +4269,9 @@ impl Checker {
     fn has_literal_var(&self, ty: &Ty) -> bool {
         match self.resolve(ty) {
             Ty::IntVar(_) | Ty::FloatVar(_) => true,
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) => self.has_literal_var(&t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
+                self.has_literal_var(&t)
+            }
             Ty::Result(a, b) | Ty::Map(a, b) => {
                 self.has_literal_var(&a) || self.has_literal_var(&b)
             }
@@ -4252,7 +4286,7 @@ impl Checker {
     fn type_size(&self, ty: &Ty) -> usize {
         let sum = |tys: &[&Ty]| tys.iter().map(|t| self.type_size(t)).sum::<usize>();
         1 + match ty {
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) => self.type_size(t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => self.type_size(t),
             Ty::Tensor { elem, .. } => self.type_size(elem),
             Ty::Result(a, b) | Ty::Map(a, b) => sum(&[a, b]),
             Ty::Tuple(items) => items.iter().map(|t| self.type_size(t)).sum(),
@@ -4439,6 +4473,7 @@ impl Checker {
             Ty::Option(t) => Ty::Option(Box::new(go(t))),
             Ty::Task(t) => Ty::Task(Box::new(go(t))),
             Ty::Cache(t) => Ty::Cache(Box::new(go(t))),
+            Ty::Set(t) => Ty::Set(Box::new(go(t))),
             Ty::Result(a, b) => Ty::Result(Box::new(go(a)), Box::new(go(b))),
             Ty::Map(k, v) => Ty::Map(Box::new(go(k)), Box::new(go(v))),
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(go).collect()),
@@ -5795,6 +5830,11 @@ impl Checker {
                 }
             },
             Ty::Result(..) => {
+                let shown = base.ty.to_string();
+                let all = stdlib::builtin_method_names(&base.ty);
+                self.no_method(name, &shown, &all)
+            }
+            Ty::Set(_) => {
                 let shown = base.ty.to_string();
                 let all = stdlib::builtin_method_names(&base.ty);
                 self.no_method(name, &shown, &all)
