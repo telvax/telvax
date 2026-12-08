@@ -2463,9 +2463,9 @@ pub(crate) fn call_function(
             Ok(Value::Unit)
         }
         "std::collect" => Ok(args[0].clone()),
-        "std::io::print" => interp.write_out(&want_str(&args[0])?).map(|()| Value::Unit),
+        "std::io::print" => interp.write_out(&args[0].to_string()).map(|()| Value::Unit),
         "std::io::println" => interp
-            .write_out(&format!("{}\n", want_str(&args[0])?))
+            .write_out(&format!("{}\n", args[0].to_string()))
             .map(|()| Value::Unit),
         "std::io::read_stdin" => {
             let mut text = String::new();

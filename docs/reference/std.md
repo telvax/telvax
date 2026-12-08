@@ -2167,18 +2167,18 @@ Writing to the standard output and the standard error, and reading the standard 
 #### `std.io.print`
 
 ```text
-std.io.print(text: Text)
+std.io.print(value: T)
 ```
 
-Writes the text to the standard output, without a new line.
+Shows the value as text and writes it to the standard output, without a new line.
 
 #### `std.io.println`
 
 ```text
-std.io.println(text: Text)
+std.io.println(value: T)
 ```
 
-Writes the text and a new line. This is the `print` that needs no `std.` prefix.
+Shows any value as text and writes it with a new line. This is the `print` that needs no `std.` prefix.
 
 #### `std.io.read_stdin`
 

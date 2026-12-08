@@ -615,6 +615,8 @@ fn print_goes_to_the_configured_output() {
 fn main() -> i32:
     std.io.print("a")
     print("b")
+    print(2 in {1, 2, 3})
+    print({1, 2}.len())
     0
 "#,
     );
@@ -622,7 +624,7 @@ fn main() -> i32:
     i.call("main", vec![]).unwrap();
     assert_eq!(
         String::from_utf8(buf.lock().unwrap().clone()).unwrap(),
-        "ab\n"
+        "ab\nTrue\n2\n"
     );
 }
 

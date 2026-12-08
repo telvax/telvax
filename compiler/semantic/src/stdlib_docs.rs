@@ -1148,13 +1148,13 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     // ---- io
     f(
         "std::io::print",
-        "std.io.print(text: Text)",
-        "Writes the text to the standard output, without a new line.",
+        "std.io.print(value: T)",
+        "Shows the value as text and writes it to the standard output, without a new line.",
     ),
     f(
         "std::io::println",
-        "std.io.println(text: Text)",
-        "Writes the text and a new line. This is the `print` that needs no `std.` prefix.",
+        "std.io.println(value: T)",
+        "Shows any value as text and writes it with a new line. This is the `print` that needs no `std.` prefix.",
     ),
     f(
         "std::io::read_stdin",

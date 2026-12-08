@@ -622,7 +622,7 @@ fn collect(args: &[Ty]) -> Result<Ty, String> {
 
 fn print(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
-    want(args, 0, &s())?;
+    // As in Python, `print` shows any value, not only text.
     Ok(Ty::Unit)
 }
 
