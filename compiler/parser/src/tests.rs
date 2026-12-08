@@ -46,6 +46,21 @@ fn sexp(src: &str) -> String {
 }
 
 #[test]
+fn bitwise_operators_and_the_name_of_a_missing_one() {
+    ok_program("fn f(a: Int, b: Int) -> Int:\n    (a & b) | a ^ b << 2 >> 1 | ~a\n");
+    let (_, errs) = parse("fn f(a: Int) -> Int:\n    a && 3\n");
+    assert!(
+        errs.iter().any(|e| e.message.contains("`&&` is not used in Telvax")),
+        "{errs:?}"
+    );
+    let (_, errs) = parse("fn f(a: Int) -> Int:\n    a || 3\n");
+    assert!(
+        !errs.is_empty() && errs.iter().all(|e| !e.message.contains("`&&`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
 fn precedence() {
     assert_eq!(sexp("1 + 2 * 3"), "(Add 1 (Mul 2 3))");
     assert_eq!(sexp("a or b and c == d"), "(Or a (And b (Eq c d)))");
@@ -53,6 +68,10 @@ fn precedence() {
     assert_eq!(sexp("(1 + 2) * 3"), "(Mul (Add 1 2) 3)");
     assert_eq!(sexp("not a and b"), "(And (Not a) b)");
     assert_eq!(sexp("not a == b"), "(Not (Eq a b))");
+    assert_eq!(sexp("a << b + c"), "(Shl a (Add b c))");
+    assert_eq!(sexp("a & b == c"), "(BitAnd a (Eq b c))");
+    assert_eq!(sexp("a | b ^ c"), "(BitOr a (BitXor b c))");
+    assert_eq!(sexp("~a + b"), "(Add (BitNot a) b)");
 }
 
 #[test]

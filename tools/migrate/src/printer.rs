@@ -929,6 +929,7 @@ impl<'a> Printer<'a> {
             ExprKind::Unary { op, expr } => match op {
                 UnOp::Neg => (format!("-{}", self.expr(expr, 10)), 10),
                 UnOp::Not => (format!("not {}", self.expr(expr, 5)), 5),
+                UnOp::BitNot => (format!("~{}", self.expr(expr, 10)), 10),
             },
             ExprKind::Binary { op, lhs, rhs } => {
                 let (sym, prec) = match op {
@@ -945,6 +946,11 @@ impl<'a> Printer<'a> {
                     BinOp::Mul => ("*", 9),
                     BinOp::Div => ("/", 9),
                     BinOp::Rem => ("%", 9),
+                    BinOp::BitOr => ("|", 5),
+                    BinOp::BitXor => ("^", 5),
+                    BinOp::BitAnd => ("&", 5),
+                    BinOp::Shl => ("<<", 7),
+                    BinOp::Shr => (">>", 7),
                 };
                 // Left-associative: the right operand needs parentheses at the same level.
                 let l = self.expr(lhs, prec);

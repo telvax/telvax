@@ -140,8 +140,6 @@ fn lex_message(text: &str) -> Diagnostic {
         )
     } else if text == ";" {
         ("`;` is not used in Telvax", Some("end the line instead"))
-    } else if text == "&" {
-        ("`&&` is not used in Telvax", Some("write `and`"))
     } else if text == "!" {
         ("`!` is not used in Telvax", Some("write `not`"))
     } else if text.starts_with(['"', '\'']) {
@@ -311,6 +309,15 @@ fn parse_here(src: &str, base: usize) -> (Option<Program>, Vec<Diagnostic>) {
             d
         })
         .collect();
+    // `&&` lexes as two `&`s now that the bit operator exists; say what the program wrote.
+    for pair in tokens.windows(2) {
+        if pair[0].0 == Token::Amp && pair[1].0 == Token::Amp {
+            let span = (pair[0].1.start + base)..(pair[1].1.end + base);
+            errors.push(
+                Diagnostic::error(span, "`&&` is not used in Telvax").with_note("write `and`"),
+            );
+        }
+    }
     let (program, parse_errors) = run!(program(heads), tokens, src.len() + base, src, base);
     errors.extend(parse_errors);
     if !errors.is_empty() {
@@ -1842,17 +1849,25 @@ where
         // `-x` and `await task`. A `?` after the awaited call is for the value it gives:
         // `await fetch(1)?` is `(await fetch(1))?`.
         let negated = |operand: Boxed<'a, 'a, I, Expr, Extra<'a, 's>>| {
-            select! { Token::Minus => None, Token::Await => Some(()) }
+            // 0: `-`, 1: `await`, 2: `~`.
+            select! { Token::Minus => 0u8, Token::Await => 1, Token::Tilde => 2 }
                 .repeated()
                 .foldr_with(operand, |op, rhs, e| match op {
-                    None => spanned(
+                    0 => spanned(
                         ExprKind::Unary {
                             op: UnOp::Neg,
                             expr: Box::new(rhs),
                         },
                         e.span(),
                     ),
-                    Some(()) => await_expr(rhs, rng(e.span())),
+                    1 => await_expr(rhs, rng(e.span())),
+                    _ => spanned(
+                        ExprKind::Unary {
+                            op: UnOp::BitNot,
+                            expr: Box::new(rhs),
+                        },
+                        e.span(),
+                    ),
                 })
         };
         // `a ** b` is `std.math.pow(a, b)`. It binds tighter than a minus on its left
@@ -1923,6 +1938,11 @@ where
             select! { Token::Plus => BinOp::Add, Token::Minus => BinOp::Sub }.boxed(),
         );
 
+        // Shifts bind more loosely than `+ -` and more tightly than comparisons.
+        let shift = binary(
+            add,
+            select! { Token::Shl => BinOp::Shl, Token::Shr => BinOp::Shr }.boxed(),
+        );
         // `<`, `<=`, `>`, `>=`, and the membership tests `in` / `not in`. A chain
         // (`a < b < c`) means `a < b and b < c`, with each operand evaluated once.
         let cmp_op = select! {
@@ -1931,18 +1951,23 @@ where
             Token::In => Cmp::In,
         }
         .or(just(Token::Not).ignore_then(just(Token::In)).to(Cmp::NotIn));
-        let cmp = add
+        let cmp = shift
             .clone()
-            .then(cmp_op.then(add).repeated().collect::<Vec<_>>())
+            .then(cmp_op.then(shift).repeated().collect::<Vec<_>>())
             .map_with(|(first, rest), e| comparison(first, rest, rng(e.span())))
             .boxed();
         let eq = binary(
             cmp,
             select! { Token::EqEq => BinOp::Eq, Token::NotEq => BinOp::NotEq }.boxed(),
         );
+        // Bitwise operators sit between equality and `and`: `&` tighter than `^`, `|` loosest.
+        // A single `|` is bitwise OR here; `|>` is the pipeline and is lexed as one token.
+        let bit_and = binary(eq, select! { Token::Amp => BinOp::BitAnd }.boxed());
+        let bit_xor = binary(bit_and, select! { Token::Caret => BinOp::BitXor }.boxed());
+        let bit_or = binary(bit_xor, select! { Token::Bar => BinOp::BitOr }.boxed());
         let not = just(Token::Not)
             .repeated()
-            .foldr_with(eq, |_, rhs, e| {
+            .foldr_with(bit_or, |_, rhs, e| {
                 spanned(
                     ExprKind::Unary {
                         op: UnOp::Not,

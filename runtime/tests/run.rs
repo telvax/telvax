@@ -5055,6 +5055,31 @@ fn the_added_math_functions_and_tensor_methods() {
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
 }
 
+const BITWISE_PROGRAM: &str = r#"
+fn bits() -> Text:
+    let a = 5 & 3
+    let o = 5 | 2
+    let x = 5 ^ 3
+    let l = 1 << 4
+    let r = -16 >> 2
+    let n = ~5
+    f"{a} {o} {x} {l} {r} {n}"
+
+fn too_far() -> Int:
+    1 << 64
+"#;
+
+/// The bitwise operators of #444, with a checked shift amount.
+#[test]
+fn bitwise_operators() {
+    assert_eq!(
+        text(run(BITWISE_PROGRAM, "bits", vec![])),
+        "1 7 6 16 -4 -6"
+    );
+    let e = load(BITWISE_PROGRAM).call("too_far", vec![]).unwrap_err();
+    assert!(e.to_string().contains("shift must be from 0 to 63"), "{e}");
+}
+
 const PROCESS_ENV_IO: &str = r#"
 fn env() -> Text:
     std.env.set("TELVAX_TEST", "ok")

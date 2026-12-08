@@ -1,0 +1,7 @@
+# Bitwise operators of edition 2026.
+
+fn test_bitwise() -> Bool:
+    let read = 1 << 0
+    let write = 1 << 1
+    let both = read | write
+    (both & read) == 1 and (both ^ write) == 1 and ~read == -2 and (write >> 1) == 1

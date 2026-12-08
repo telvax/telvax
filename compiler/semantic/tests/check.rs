@@ -4681,6 +4681,17 @@ fn the_new_fs_and_path_functions_are_typed() {
 }
 
 #[test]
+fn bitwise_operators_are_checked() {
+    assert_clean(
+        "fn f(a: Int, b: Int) -> Int:\n    (a & b) | (a ^ b) << 2 >> 1 | ~a\n",
+    );
+    assert_err(
+        "fn f(x: Float) -> Float:\n    x & 1.0\n",
+        "bit operations need integers",
+    );
+}
+
+#[test]
 fn the_process_env_and_io_functions_are_typed() {
     assert_clean(
         "fn f(command: Text, args: List[Text], input: Text) -> Text:\n    std.env.set(\"KEY\", \"value\")\n    let key = std.env.get(\"KEY\").unwrap_or(\"\")\n    let dir = std.process.cwd()\n    let one: Result[(Int, Text, Text), Text] = std.process.run(command, args)\n    let two: Result[(Int, Text, Text), Text] = std.process.run_with(command, args, input, 1.0)\n    std.io.eprint(key)\n    std.io.eprintln(dir)\n    let line = std.io.read_line()\n    let terminal = std.io.is_terminal()\n    f\"{key} {dir} {one} {two} {line} {terminal}\"\n",

@@ -1205,6 +1205,10 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                         let one = self.int_const(cur, x.r#type(), 1);
                         self.push(cur, arith::xori(x, one, self.loc))
                     }
+                    UnOp::BitNot => {
+                        let ones = self.int_const(cur, x.r#type(), -1);
+                        self.push(cur, arith::xori(x, ones, self.loc))
+                    }
                 };
                 ok(cur, vec![out])
             }
@@ -1569,6 +1573,11 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 BinOp::LtEq => arith::cmpf(ctx, CmpfPredicate::Ole, l, r, loc),
                 BinOp::Gt => arith::cmpf(ctx, CmpfPredicate::Ogt, l, r, loc),
                 BinOp::GtEq => arith::cmpf(ctx, CmpfPredicate::Oge, l, r, loc),
+                BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr => unreachable!("bit operations need integers"),
                 BinOp::And | BinOp::Or => unreachable!("lowered as control flow"),
             }
         } else {
@@ -1587,6 +1596,31 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 BinOp::LtEq => cmp(CmpiPredicate::Sle, CmpiPredicate::Ule),
                 BinOp::Gt => cmp(CmpiPredicate::Sgt, CmpiPredicate::Ugt),
                 BinOp::GtEq => cmp(CmpiPredicate::Sge, CmpiPredicate::Uge),
+                BinOp::BitAnd => arith::andi(l, r, loc),
+                BinOp::BitOr => arith::ori(l, r, loc),
+                BinOp::BitXor => arith::xori(l, r, loc),
+                BinOp::Shl | BinOp::Shr => {
+                    let zero = self.int_const(blk, r.r#type(), 0);
+                    let limit = self.int_const(blk, r.r#type(), 64);
+                    let from_zero =
+                        self.push(blk, arith::cmpi(ctx, CmpiPredicate::Sge, r, zero, loc));
+                    let below_limit =
+                        self.push(blk, arith::cmpi(ctx, CmpiPredicate::Slt, r, limit, loc));
+                    let valid = self.push(blk, arith::andi(from_zero, below_limit, loc));
+                    blk.append_operation(cf::assert(
+                        ctx,
+                        valid,
+                        "a shift must be from 0 to 63 bits",
+                        loc,
+                    ));
+                    if op == BinOp::Shl {
+                        arith::shli(l, r, loc)
+                    } else if unsigned {
+                        arith::shrui(l, r, loc)
+                    } else {
+                        arith::shrsi(l, r, loc)
+                    }
+                }
                 BinOp::And | BinOp::Or => unreachable!("lowered as control flow"),
             }
         };

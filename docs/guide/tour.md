@@ -49,6 +49,27 @@ fn main() -> i32:
   for any Unicode character by its hex code (one to six digits). Any other backslash is an error that names it, so
   `"\d+"` is refused: write `r"\d+"` or `"\\d+"`.
 
+## Operators
+
+`+`, `-`, `*`, `/`, `//`, `%` and `**` work on numbers; `and`, `or` and `not` are logical on `Bool`.
+For integers there are also the bitwise operators: `&` (and), `|` (or), `^` (xor), `<<` (shift
+left), `>>` (shift right) and the unary `~` (complement). A shift must be from 0 to 63 bits, or it
+is an error.
+
+```telvax
+fn main() -> Int:
+    let read = 1 << 0
+    let write = 1 << 1
+    let both = read | write
+    print(f"{both} {both & read} {both ^ write} {~read}")
+    both
+```
+
+From tightest to loosest: `**`, unary `-` and `~`, `* / // %`, `+ -`, `<< >>`, comparisons,
+`== !=`, `&`, `^`, `|`, `not`, `and`, `or`, `??` and `|>`. A single `|` here is bitwise OR; `|>`
+is the pipeline (one token), and a `match` pattern uses `|` for alternatives. `&&` and `||` are not
+Telvax operators: write `and` and `or`.
+
 ## Named arguments and defaults
 
 A call can name its arguments, and a parameter or a field can have a default, so a configuration

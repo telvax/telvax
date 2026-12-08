@@ -2892,6 +2892,8 @@ impl Checker {
                     (_, Ty::Unknown) => true,
                     (ast::UnOp::Neg, Ty::IntVar(_) | Ty::FloatVar(_)) => true,
                     (ast::UnOp::Neg, Ty::Prim(p)) => p.is_numeric(),
+                    (ast::UnOp::BitNot, Ty::IntVar(_)) => true,
+                    (ast::UnOp::BitNot, Ty::Prim(p)) => p.is_int(),
                     (ast::UnOp::Not, Ty::Prim(Prim::Bool)) => true,
                     _ => false,
                 };
@@ -6636,6 +6638,24 @@ impl Checker {
                     Ty::Unknown
                 } else if l.ty == Ty::Unknown {
                     r.ty.clone()
+                } else {
+                    l.ty.clone()
+                }
+            }
+            BitAnd | BitOr | BitXor | Shl | Shr => {
+                let is_int = |t: &Ty| {
+                    matches!(t, Ty::Prim(p) if p.is_int())
+                        || matches!(t, Ty::IntVar(_) | Ty::Unknown)
+                };
+                if compatible && !is_int(&l.ty) {
+                    self.err(
+                        span.clone(),
+                        format!("bit operations need integers, found `{}`", l.ty),
+                    );
+                    reported = true;
+                }
+                if reported {
+                    Ty::Unknown
                 } else {
                     l.ty.clone()
                 }

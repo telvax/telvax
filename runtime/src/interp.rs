@@ -1516,6 +1516,7 @@ impl Interp {
             ExprKind::Unary { op, expr } => match (op, self.eval(expr, ctx)?) {
                 (UnOp::Neg, Value::Int(i)) => i.checked_neg().map(Value::Int).ok_or_else(overflow),
                 (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
+                (UnOp::BitNot, Value::Int(i)) => Ok(Value::Int(!i)),
                 (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                 (op, v) => fail(format!("cannot apply {op:?} to {}", v.type_name())),
             },
@@ -2005,6 +2006,20 @@ fn int_op(op: BinOp, a: i64, b: i64) -> Eval {
         Div | Rem if b == 0 => return fail("division by zero"),
         Div => Value::Int(a.checked_div(b).ok_or_else(overflow)?),
         Rem => Value::Int(a.checked_rem(b).ok_or_else(overflow)?),
+        BitAnd => Value::Int(a & b),
+        BitOr => Value::Int(a | b),
+        BitXor => Value::Int(a ^ b),
+        Shl | Shr => {
+            if !(0..64).contains(&b) {
+                return fail("a shift must be from 0 to 63 bits");
+            }
+            let shift = b as u32;
+            if op == Shl {
+                Value::Int(a.checked_shl(shift).ok_or_else(overflow)?)
+            } else {
+                Value::Int(a.checked_shr(shift).ok_or_else(overflow)?)
+            }
+        }
         Lt => Value::Bool(a < b),
         LtEq => Value::Bool(a <= b),
         Gt => Value::Bool(a > b),
