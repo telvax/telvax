@@ -4621,6 +4621,25 @@ fn trigonometry_gives_floats() {
 }
 
 #[test]
+fn the_added_math_functions_are_typed() {
+    assert_clean(
+        "fn f(x: Float, n: Int, t: Tensor[f64, R]) -> Bool:\n    let a = std.math.asin(x) + std.math.acos(x) + std.math.atan(n) + std.math.sinh(x) + std.math.cosh(x) + std.math.tanh(x) + std.math.cbrt(x) + std.math.hypot(x, n)\n    let b = std.math.clamp(n, 0, 10) + std.math.sign(n) + std.math.gcd(n, 2) + std.math.lcm(n, 3) + std.math.factorial(n) + std.math.binom(n, 2)\n    let s = std.math.sign(x)\n    let c = t.asin().acos().atan().sinh().cosh().tanh().cbrt().sign()\n    std.math.is_nan(a + s) and std.math.is_inf(std.math.e() + std.math.tau() + std.math.inf() + std.math.nan())\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.math.factorial(1.5)\n",
+        "must be an integer",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.math.gcd(1)\n",
+        "expected 2 argument(s)",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.math.pi(1)\n",
+        "expected 0 argument(s)",
+    );
+}
+
+#[test]
 fn json_values_and_from_json_are_typed() {
     assert_clean(
         "from std.json import Value\n\ntype R:\n    a: Int\n\nfn f(text: Text) -> Float:\n    let v: Result[Value, Text] = std.json.parse(text)\n    let x = v.unwrap()\n    let t: Table[R] = std.table.from_json(x.values())\n    x.get(\"a\").unwrap().as_float().unwrap_or(0.0) + std.math.to_float(t.len())\n",

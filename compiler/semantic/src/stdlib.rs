@@ -747,6 +747,45 @@ fn math_to_int(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Prim(Prim::I64))
 }
 
+fn math_hypot(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_number(args, 0)?;
+    want_number(args, 1)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+/// A Float anywhere among the three bounds gives a Float; three Ints give an Int.
+fn math_clamp(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want_number(args, i)?;
+    }
+    Ok(if (0..3).any(|i| is_float_ty(&args[i])) {
+        Ty::Prim(Prim::F64)
+    } else {
+        args[0].clone()
+    })
+}
+
+fn math_int_unary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_int(args, 0)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn math_int_binary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn math_predicate(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_number(args, 0)?;
+    Ok(Ty::Prim(Prim::Bool))
+}
+
 fn text_to_text(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     Ok(s())
@@ -3186,7 +3225,27 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::math::cos", sig(math_float_fn)),
     ("std::math::tan", sig(math_float_fn)),
     ("std::math::atan2", sig(math_atan2)),
+    ("std::math::asin", sig(math_float_fn)),
+    ("std::math::acos", sig(math_float_fn)),
+    ("std::math::atan", sig(math_float_fn)),
+    ("std::math::sinh", sig(math_float_fn)),
+    ("std::math::cosh", sig(math_float_fn)),
+    ("std::math::tanh", sig(math_float_fn)),
+    ("std::math::cbrt", sig(math_float_fn)),
+    ("std::math::hypot", sig(math_hypot)),
+    ("std::math::clamp", sig(math_clamp)),
+    ("std::math::sign", sig(math_abs)),
+    ("std::math::gcd", sig(math_int_binary)),
+    ("std::math::lcm", sig(math_int_binary)),
+    ("std::math::factorial", sig(math_int_unary)),
+    ("std::math::binom", sig(math_int_binary)),
+    ("std::math::is_nan", sig(math_predicate)),
+    ("std::math::is_inf", sig(math_predicate)),
     ("std::math::pi", sig(math_pi)),
+    ("std::math::e", sig(math_pi)),
+    ("std::math::tau", sig(math_pi)),
+    ("std::math::inf", sig(math_pi)),
+    ("std::math::nan", sig(math_pi)),
     ("std::math::ln_gamma", sig(math_float_fn)),
     ("std::math::digamma", sig(math_float_fn)),
     ("std::math::floor", sig(math_float_fn)),
@@ -3223,6 +3282,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::tensor::sigmoid", sig(tensor_unary)),
     ("std::tensor::ln", sig(tensor_unary)),
     ("std::tensor::exp", sig(tensor_unary)),
+    ("std::tensor::asin", sig(tensor_unary)),
+    ("std::tensor::acos", sig(tensor_unary)),
+    ("std::tensor::atan", sig(tensor_unary)),
+    ("std::tensor::sinh", sig(tensor_unary)),
+    ("std::tensor::cosh", sig(tensor_unary)),
+    ("std::tensor::tanh", sig(tensor_unary)),
+    ("std::tensor::cbrt", sig(tensor_unary)),
+    ("std::tensor::sign", sig(tensor_unary)),
     ("std::tensor::softmax", sig(tensor_unary)),
     ("std::tensor::sum", sig(tensor_reduce)),
     ("std::tensor::mean", sig(tensor_reduce)),
@@ -3777,6 +3844,14 @@ const TENSOR_METHODS: &[BuiltinMethod] = &[
     ("sigmoid", "() -> Tensor"),
     ("ln", "() -> Tensor"),
     ("exp", "() -> Tensor"),
+    ("asin", "() -> Tensor"),
+    ("acos", "() -> Tensor"),
+    ("atan", "() -> Tensor"),
+    ("sinh", "() -> Tensor"),
+    ("cosh", "() -> Tensor"),
+    ("tanh", "() -> Tensor"),
+    ("cbrt", "() -> Tensor"),
+    ("sign", "() -> Tensor"),
     ("softmax", "() -> Tensor"),
     ("sum", "() -> number"),
     ("mean", "() -> number"),

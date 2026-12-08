@@ -5002,6 +5002,59 @@ fn the_unit_value_matrices_from_rows_and_std_types_by_path() {
     assert!((1..=6).contains(&n));
 }
 
+const MATH_FUNCTIONS: &str = r#"
+fn inverse_trig() -> Text:
+    let p = std.math.pi()
+    f"{std.math.asin(0.5) / p:.6f} {std.math.acos(0.5) / p:.6f} {std.math.atan(1.0) / p:.6f}"
+
+fn hyperbolic() -> Text:
+    f"{std.math.sinh(1.0):.6f} {std.math.cosh(1.0):.6f} {std.math.tanh(1.0):.6f} {std.math.cbrt(-27.0):.1f} {std.math.hypot(3, 4):.1f}"
+
+fn everyday() -> Text:
+    f"{std.math.clamp(5, 0, 3)} {std.math.clamp(-1.0, 0.0, 2.0)} {std.math.sign(-3)} {std.math.sign(0.0)} {std.math.gcd(12, 18)} {std.math.lcm(4, 6)} {std.math.factorial(6)} {std.math.binom(10, 3)}"
+
+fn special() -> Text:
+    f"{std.math.is_nan(std.math.nan())} {std.math.is_inf(std.math.inf())} {std.math.is_nan(std.math.e())} {std.math.tau() / std.math.pi():.1f}"
+
+fn tensor_math() -> Text:
+    let roots = std.tensor.from_rows([[8.0, 27.0]])
+    let signs = std.tensor.from_rows([[-2.0, 0.0, 3.0]])
+    f"{std.tensor.to_vec(roots.cbrt())} {std.tensor.to_vec(signs.sign())}"
+
+fn bad_clamp() -> Int:
+    std.math.clamp(3, 4, 1)
+"#;
+
+/// The everyday math functions of #453, with checked integer arithmetic and the Tensor methods.
+#[test]
+fn the_added_math_functions_and_tensor_methods() {
+    assert_eq!(
+        text(run(MATH_FUNCTIONS, "inverse_trig", vec![])),
+        "0.166667 0.333333 0.250000"
+    );
+    assert_eq!(
+        text(run(MATH_FUNCTIONS, "hyperbolic", vec![])),
+        "1.175201 1.543081 0.761594 -3.0 5.0"
+    );
+    assert_eq!(
+        text(run(MATH_FUNCTIONS, "everyday", vec![])),
+        "3 0.0 -1 0.0 6 12 720 120"
+    );
+    assert_eq!(
+        text(run(MATH_FUNCTIONS, "special", vec![])),
+        "True True False 2.0"
+    );
+    assert_eq!(
+        text(run(MATH_FUNCTIONS, "tensor_math", vec![])),
+        "[2.0, 3.0] [-1.0, 0.0, 1.0]"
+    );
+    let e = load(MATH_FUNCTIONS)
+        .call("bad_clamp", vec![])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("lower bound is above the upper bound"), "{e}");
+}
+
 const TWEET_GAPS: &str = r#"
 type Report:
     zeta: Int

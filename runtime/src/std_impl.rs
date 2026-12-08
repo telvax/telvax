@@ -1594,7 +1594,29 @@ pub(crate) fn call_function(
         "std::math::cos" => Ok(Value::Float(want_f64(&args[0])?.cos())),
         "std::math::tan" => Ok(Value::Float(want_f64(&args[0])?.tan())),
         "std::math::atan2" => Ok(Value::Float(want_f64(&args[0])?.atan2(want_f64(&args[1])?))),
+        "std::math::asin" => Ok(Value::Float(want_f64(&args[0])?.asin())),
+        "std::math::acos" => Ok(Value::Float(want_f64(&args[0])?.acos())),
+        "std::math::atan" => Ok(Value::Float(want_f64(&args[0])?.atan())),
+        "std::math::sinh" => Ok(Value::Float(want_f64(&args[0])?.sinh())),
+        "std::math::cosh" => Ok(Value::Float(want_f64(&args[0])?.cosh())),
+        "std::math::tanh" => Ok(Value::Float(want_f64(&args[0])?.tanh())),
+        "std::math::cbrt" => Ok(Value::Float(want_f64(&args[0])?.cbrt())),
+        "std::math::hypot" => {
+            Ok(Value::Float(want_f64(&args[0])?.hypot(want_f64(&args[1])?)))
+        }
+        "std::math::clamp" => math_clamp_value(&args[0], &args[1], &args[2]),
+        "std::math::sign" => math_sign(&args[0]),
+        "std::math::gcd" => math_gcd(&args[0], &args[1]),
+        "std::math::lcm" => math_lcm(&args[0], &args[1]),
+        "std::math::factorial" => math_factorial(&args[0]),
+        "std::math::binom" => math_binom(&args[0], &args[1]),
+        "std::math::is_nan" => Ok(Value::Bool(want_f64(&args[0])?.is_nan())),
+        "std::math::is_inf" => Ok(Value::Bool(want_f64(&args[0])?.is_infinite())),
         "std::math::pi" => Ok(Value::Float(std::f64::consts::PI)),
+        "std::math::e" => Ok(Value::Float(std::f64::consts::E)),
+        "std::math::tau" => Ok(Value::Float(std::f64::consts::TAU)),
+        "std::math::inf" => Ok(Value::Float(f64::INFINITY)),
+        "std::math::nan" => Ok(Value::Float(f64::NAN)),
         "std::math::ln_gamma" => Ok(Value::Float(ln_gamma(want_f64(&args[0])?))),
         "std::math::digamma" => Ok(Value::Float(digamma(want_f64(&args[0])?))),
         "std::math::floor" => Ok(Value::Float(want_f64(&args[0])?.floor())),
@@ -2087,6 +2109,98 @@ fn math_floor_div(a: &Value, b: &Value) -> Res {
                 return err("division by zero");
             }
             Ok(Value::Float((a / b).floor()))
+        }
+    }
+}
+
+/// Euclid's algorithm on the magnitudes; the result fits in an `i64` except for `gcd(i64::MIN, 0)`.
+fn gcd_unsigned(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn as_int(value: u64) -> Res {
+    i64::try_from(value)
+        .map(Value::Int)
+        .map_err(|_| RuntimeError::new("integer overflow"))
+}
+
+fn math_gcd(a: &Value, b: &Value) -> Res {
+    as_int(gcd_unsigned(want_i64(a)?.unsigned_abs(), want_i64(b)?.unsigned_abs()))
+}
+
+fn math_lcm(a: &Value, b: &Value) -> Res {
+    let (a, b) = (want_i64(a)?.unsigned_abs(), want_i64(b)?.unsigned_abs());
+    let g = gcd_unsigned(a, b);
+    if g == 0 {
+        return Ok(Value::Int(0));
+    }
+    as_int((a / g).checked_mul(b).ok_or_else(|| RuntimeError::new("integer overflow"))?)
+}
+
+fn math_factorial(v: &Value) -> Res {
+    let n = want_i64(v)?;
+    if n < 0 {
+        return err("factorial needs a whole number that is not negative");
+    }
+    let mut result: i64 = 1;
+    for i in 2..=n {
+        result = result
+            .checked_mul(i)
+            .ok_or_else(|| RuntimeError::new("integer overflow"))?;
+    }
+    Ok(Value::Int(result))
+}
+
+fn math_binom(n: &Value, k: &Value) -> Res {
+    let (n, k) = (want_i64(n)?, want_i64(k)?);
+    if n < 0 || k < 0 {
+        return err("binom needs whole numbers that are not negative");
+    }
+    if k > n {
+        return Ok(Value::Int(0));
+    }
+    let k = k.min(n - k);
+    let mut result: i64 = 1;
+    for i in 1..=k {
+        result = result
+            .checked_mul(n - k + i)
+            .and_then(|r| r.checked_div(i))
+            .ok_or_else(|| RuntimeError::new("integer overflow"))?;
+    }
+    Ok(Value::Int(result))
+}
+
+fn math_clamp_value(x: &Value, lo: &Value, hi: &Value) -> Res {
+    let (lo_f, hi_f) = (want_f64(lo)?, want_f64(hi)?);
+    if lo_f > hi_f {
+        return err("clamp: the lower bound is above the upper bound");
+    }
+    if let (Value::Int(_), Value::Int(_), Value::Int(_)) = (x, lo, hi) {
+        Ok(Value::Int(
+            want_i64(x)?.clamp(want_i64(lo)?, want_i64(hi)?),
+        ))
+    } else {
+        let x = want_f64(x)?;
+        // Comparisons, unlike `f64::clamp`, keep a NaN argument as NaN.
+        Ok(Value::Float(if x < lo_f {
+            lo_f
+        } else if x > hi_f {
+            hi_f
+        } else {
+            x
+        }))
+    }
+}
+
+fn math_sign(v: &Value) -> Res {
+    match v {
+        Value::Int(i) => Ok(Value::Int(i.signum())),
+        other => {
+            let x = want_f64(other)?;
+            Ok(Value::Float(if x == 0.0 { x } else { x.signum() }))
         }
     }
 }

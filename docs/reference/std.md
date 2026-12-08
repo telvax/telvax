@@ -298,6 +298,134 @@ std.math.atan2(y, x) -> Float
 
 The angle in radians, from `-pi` to `pi`, of the point `(x, y)`: the arc tangent of `y / x` in the right quadrant. `atan2(0.0, 0.0)` is `0.0`.
 
+#### `std.math.asin`
+
+```text
+std.math.asin(x) -> Float
+```
+
+The arc sine, in radians from `-pi / 2` to `pi / 2`. Outside `[-1, 1]` it is `NaN`.
+
+#### `std.math.acos`
+
+```text
+std.math.acos(x) -> Float
+```
+
+The arc cosine, in radians from `0` to `pi`. Outside `[-1, 1]` it is `NaN`.
+
+#### `std.math.atan`
+
+```text
+std.math.atan(x) -> Float
+```
+
+The arc tangent, in radians from `-pi / 2` to `pi / 2`.
+
+#### `std.math.sinh`
+
+```text
+std.math.sinh(x) -> Float
+```
+
+The hyperbolic sine.
+
+#### `std.math.cosh`
+
+```text
+std.math.cosh(x) -> Float
+```
+
+The hyperbolic cosine.
+
+#### `std.math.tanh`
+
+```text
+std.math.tanh(x) -> Float
+```
+
+The hyperbolic tangent.
+
+#### `std.math.cbrt`
+
+```text
+std.math.cbrt(x) -> Float
+```
+
+The cube root. It is negative for a negative `x`, unlike `x ** (1.0 / 3.0)`.
+
+#### `std.math.hypot`
+
+```text
+std.math.hypot(x, y) -> Float
+```
+
+The length of the hypotenuse `sqrt(x*x + y*y)`, without overflowing on large values.
+
+#### `std.math.clamp`
+
+```text
+std.math.clamp(x, lo, hi)
+```
+
+`x` restricted to `[lo, hi]`: `lo` when it is below, `hi` when it is above, otherwise `x`. Three `Int`s give an `Int` and a `Float` anywhere gives a `Float`. `lo` above `hi` is an error; a `NaN` value stays `NaN`.
+
+#### `std.math.sign`
+
+```text
+std.math.sign(x)
+```
+
+`-1`, `0` or `1` for an `Int`; `-1.0`, `0.0` or `1.0` for a `Float`. A `NaN` value stays `NaN`.
+
+#### `std.math.gcd`
+
+```text
+std.math.gcd(a: Int, b: Int) -> Int
+```
+
+The greatest common divisor, never negative; `gcd(0, 0)` is `0`. The magnitude of `i64::MIN` does not fit in an `Int` and is an error.
+
+#### `std.math.lcm`
+
+```text
+std.math.lcm(a: Int, b: Int) -> Int
+```
+
+The least common multiple, never negative. An overflow is an error.
+
+#### `std.math.factorial`
+
+```text
+std.math.factorial(n: Int) -> Int
+```
+
+`n!` for a whole number that is not negative. An overflow is an error; `factorial(20)` is the largest value that fits in an `Int`.
+
+#### `std.math.binom`
+
+```text
+std.math.binom(n: Int, k: Int) -> Int
+```
+
+The binomial coefficient, the number of ways to choose `k` items from `n`. It is `0` when `k > n`; negative arguments and an overflow are errors.
+
+#### `std.math.is_nan`
+
+```text
+std.math.is_nan(x) -> Bool
+```
+
+Whether `x` is `NaN`, the result of an undefined float operation.
+
+#### `std.math.is_inf`
+
+```text
+std.math.is_inf(x) -> Bool
+```
+
+Whether `x` is positive or negative infinity. `NaN` is not infinity.
+
 #### `std.math.pi`
 
 ```text
@@ -305,6 +433,38 @@ std.math.pi() -> Float
 ```
 
 The number pi, the ratio of a circle to its diameter (`3.141592653589793`).
+
+#### `std.math.e`
+
+```text
+std.math.e() -> Float
+```
+
+Euler's number, the base of the natural logarithm (`2.718281828459045`).
+
+#### `std.math.tau`
+
+```text
+std.math.tau() -> Float
+```
+
+The number tau, one full turn in radians (`6.283185307179586`), twice `pi`.
+
+#### `std.math.inf`
+
+```text
+std.math.inf() -> Float
+```
+
+Positive infinity, for example the result of `1.0 / 0.0`.
+
+#### `std.math.nan`
+
+```text
+std.math.nan() -> Float
+```
+
+`NaN`, the result of an undefined float operation such as `0.0 / 0.0`.
 
 #### `std.math.ln_gamma`
 
@@ -799,6 +959,70 @@ std.tensor.sigmoid(t: Tensor) -> Tensor
 ```
 
 `1 / (1 + e^-x)` for every element.
+
+#### `std.tensor.asin`
+
+```text
+std.tensor.asin(t: Tensor) -> Tensor
+```
+
+The arc sine of every element, in the same shape. Outside `[-1, 1]` an element is `NaN`, as `std.math.asin` gives.
+
+#### `std.tensor.acos`
+
+```text
+std.tensor.acos(t: Tensor) -> Tensor
+```
+
+The arc cosine of every element, in the same shape.
+
+#### `std.tensor.atan`
+
+```text
+std.tensor.atan(t: Tensor) -> Tensor
+```
+
+The arc tangent of every element, in the same shape.
+
+#### `std.tensor.sinh`
+
+```text
+std.tensor.sinh(t: Tensor) -> Tensor
+```
+
+The hyperbolic sine of every element, in the same shape.
+
+#### `std.tensor.cosh`
+
+```text
+std.tensor.cosh(t: Tensor) -> Tensor
+```
+
+The hyperbolic cosine of every element, in the same shape.
+
+#### `std.tensor.tanh`
+
+```text
+std.tensor.tanh(t: Tensor) -> Tensor
+```
+
+The hyperbolic tangent of every element, in the same shape.
+
+#### `std.tensor.cbrt`
+
+```text
+std.tensor.cbrt(t: Tensor) -> Tensor
+```
+
+The cube root of every element, in the same shape.
+
+#### `std.tensor.sign`
+
+```text
+std.tensor.sign(t: Tensor) -> Tensor
+```
+
+`-1`, `0` or `1` for every element (`NaN` stays `NaN`), in the same shape.
 
 #### `std.tensor.softmax`
 
@@ -2654,6 +2878,14 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `sigmoid() -> Tensor` | See `std.tensor.sigmoid`. |
 | `ln() -> Tensor` | See `std.tensor.ln`. |
 | `exp() -> Tensor` | See `std.tensor.exp`. |
+| `asin() -> Tensor` | See `std.tensor.asin`. |
+| `acos() -> Tensor` | See `std.tensor.acos`. |
+| `atan() -> Tensor` | See `std.tensor.atan`. |
+| `sinh() -> Tensor` | See `std.tensor.sinh`. |
+| `cosh() -> Tensor` | See `std.tensor.cosh`. |
+| `tanh() -> Tensor` | See `std.tensor.tanh`. |
+| `cbrt() -> Tensor` | See `std.tensor.cbrt`. |
+| `sign() -> Tensor` | See `std.tensor.sign`. |
 | `softmax() -> Tensor` | See `std.tensor.softmax`. |
 | `sum() -> number` | See `std.tensor.sum`. |
 | `mean() -> number` | See `std.tensor.mean`. |

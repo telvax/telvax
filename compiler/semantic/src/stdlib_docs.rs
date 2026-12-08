@@ -318,9 +318,109 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The angle in radians, from `-pi` to `pi`, of the point `(x, y)`: the arc tangent of `y / x` in the right quadrant. `atan2(0.0, 0.0)` is `0.0`.",
     ),
     f(
+        "std::math::asin",
+        "std.math.asin(x) -> Float",
+        "The arc sine, in radians from `-pi / 2` to `pi / 2`. Outside `[-1, 1]` it is `NaN`.",
+    ),
+    f(
+        "std::math::acos",
+        "std.math.acos(x) -> Float",
+        "The arc cosine, in radians from `0` to `pi`. Outside `[-1, 1]` it is `NaN`.",
+    ),
+    f(
+        "std::math::atan",
+        "std.math.atan(x) -> Float",
+        "The arc tangent, in radians from `-pi / 2` to `pi / 2`.",
+    ),
+    f(
+        "std::math::sinh",
+        "std.math.sinh(x) -> Float",
+        "The hyperbolic sine.",
+    ),
+    f(
+        "std::math::cosh",
+        "std.math.cosh(x) -> Float",
+        "The hyperbolic cosine.",
+    ),
+    f(
+        "std::math::tanh",
+        "std.math.tanh(x) -> Float",
+        "The hyperbolic tangent.",
+    ),
+    f(
+        "std::math::cbrt",
+        "std.math.cbrt(x) -> Float",
+        "The cube root. It is negative for a negative `x`, unlike `x ** (1.0 / 3.0)`.",
+    ),
+    f(
+        "std::math::hypot",
+        "std.math.hypot(x, y) -> Float",
+        "The length of the hypotenuse `sqrt(x*x + y*y)`, without overflowing on large values.",
+    ),
+    f(
+        "std::math::clamp",
+        "std.math.clamp(x, lo, hi)",
+        "`x` restricted to `[lo, hi]`: `lo` when it is below, `hi` when it is above, otherwise `x`. Three `Int`s give an `Int` and a `Float` anywhere gives a `Float`. `lo` above `hi` is an error; a `NaN` value stays `NaN`.",
+    ),
+    f(
+        "std::math::sign",
+        "std.math.sign(x)",
+        "`-1`, `0` or `1` for an `Int`; `-1.0`, `0.0` or `1.0` for a `Float`. A `NaN` value stays `NaN`.",
+    ),
+    f(
+        "std::math::gcd",
+        "std.math.gcd(a: Int, b: Int) -> Int",
+        "The greatest common divisor, never negative; `gcd(0, 0)` is `0`. The magnitude of `i64::MIN` does not fit in an `Int` and is an error.",
+    ),
+    f(
+        "std::math::lcm",
+        "std.math.lcm(a: Int, b: Int) -> Int",
+        "The least common multiple, never negative. An overflow is an error.",
+    ),
+    f(
+        "std::math::factorial",
+        "std.math.factorial(n: Int) -> Int",
+        "`n!` for a whole number that is not negative. An overflow is an error; `factorial(20)` is the largest value that fits in an `Int`.",
+    ),
+    f(
+        "std::math::binom",
+        "std.math.binom(n: Int, k: Int) -> Int",
+        "The binomial coefficient, the number of ways to choose `k` items from `n`. It is `0` when `k > n`; negative arguments and an overflow are errors.",
+    ),
+    f(
+        "std::math::is_nan",
+        "std.math.is_nan(x) -> Bool",
+        "Whether `x` is `NaN`, the result of an undefined float operation.",
+    ),
+    f(
+        "std::math::is_inf",
+        "std.math.is_inf(x) -> Bool",
+        "Whether `x` is positive or negative infinity. `NaN` is not infinity.",
+    ),
+    f(
         "std::math::pi",
         "std.math.pi() -> Float",
         "The number pi, the ratio of a circle to its diameter (`3.141592653589793`).",
+    ),
+    f(
+        "std::math::e",
+        "std.math.e() -> Float",
+        "Euler's number, the base of the natural logarithm (`2.718281828459045`).",
+    ),
+    f(
+        "std::math::tau",
+        "std.math.tau() -> Float",
+        "The number tau, one full turn in radians (`6.283185307179586`), twice `pi`.",
+    ),
+    f(
+        "std::math::inf",
+        "std.math.inf() -> Float",
+        "Positive infinity, for example the result of `1.0 / 0.0`.",
+    ),
+    f(
+        "std::math::nan",
+        "std.math.nan() -> Float",
+        "`NaN`, the result of an undefined float operation such as `0.0 / 0.0`.",
     ),
     f(
         "std::math::ln_gamma",
@@ -621,6 +721,46 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::tensor::sigmoid",
         "std.tensor.sigmoid(t: Tensor) -> Tensor",
         "`1 / (1 + e^-x)` for every element.",
+    ),
+    f(
+        "std::tensor::asin",
+        "std.tensor.asin(t: Tensor) -> Tensor",
+        "The arc sine of every element, in the same shape. Outside `[-1, 1]` an element is `NaN`, as `std.math.asin` gives.",
+    ),
+    f(
+        "std::tensor::acos",
+        "std.tensor.acos(t: Tensor) -> Tensor",
+        "The arc cosine of every element, in the same shape.",
+    ),
+    f(
+        "std::tensor::atan",
+        "std.tensor.atan(t: Tensor) -> Tensor",
+        "The arc tangent of every element, in the same shape.",
+    ),
+    f(
+        "std::tensor::sinh",
+        "std.tensor.sinh(t: Tensor) -> Tensor",
+        "The hyperbolic sine of every element, in the same shape.",
+    ),
+    f(
+        "std::tensor::cosh",
+        "std.tensor.cosh(t: Tensor) -> Tensor",
+        "The hyperbolic cosine of every element, in the same shape.",
+    ),
+    f(
+        "std::tensor::tanh",
+        "std.tensor.tanh(t: Tensor) -> Tensor",
+        "The hyperbolic tangent of every element, in the same shape.",
+    ),
+    f(
+        "std::tensor::cbrt",
+        "std.tensor.cbrt(t: Tensor) -> Tensor",
+        "The cube root of every element, in the same shape.",
+    ),
+    f(
+        "std::tensor::sign",
+        "std.tensor.sign(t: Tensor) -> Tensor",
+        "`-1`, `0` or `1` for every element (`NaN` stays `NaN`), in the same shape.",
     ),
     f(
         "std::tensor::softmax",
@@ -2509,6 +2649,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("Tensor", "sigmoid", "See `std.tensor.sigmoid`."),
     ("Tensor", "ln", "See `std.tensor.ln`."),
     ("Tensor", "exp", "See `std.tensor.exp`."),
+    ("Tensor", "asin", "See `std.tensor.asin`."),
+    ("Tensor", "acos", "See `std.tensor.acos`."),
+    ("Tensor", "atan", "See `std.tensor.atan`."),
+    ("Tensor", "sinh", "See `std.tensor.sinh`."),
+    ("Tensor", "cosh", "See `std.tensor.cosh`."),
+    ("Tensor", "tanh", "See `std.tensor.tanh`."),
+    ("Tensor", "cbrt", "See `std.tensor.cbrt`."),
+    ("Tensor", "sign", "See `std.tensor.sign`."),
     ("Tensor", "softmax", "See `std.tensor.softmax`."),
     ("Tensor", "sum", "See `std.tensor.sum`."),
     ("Tensor", "mean", "See `std.tensor.mean`."),
