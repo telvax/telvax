@@ -45,7 +45,13 @@ impl Capability {
             | "std::fs::read_bytes"
             | "std::fs::exists"
             | "std::fs::list_dir"
-            | "std::fs::walk" => Capability::FsRead,
+            | "std::fs::walk"
+            | "std::fs::size"
+            | "std::fs::modified"
+            | "std::fs::is_dir"
+            | "std::fs::permissions"
+            | "std::fs::read_lines"
+            | "std::fs::glob" => Capability::FsRead,
             "std::table::read_csv"
             | "std::table::read_parquet"
             | "std::table::read_ipc"
@@ -59,6 +65,10 @@ impl Capability {
             | "std::fs::create_dir"
             | "std::fs::remove"
             | "std::fs::copy"
+            | "std::fs::rename"
+            | "std::fs::append"
+            | "std::fs::temp_dir"
+            | "std::fs::temp_file"
             | "std::table::write_csv"
             | "std::table::write_parquet"
             | "std::table::write_ipc" => Capability::FsWrite,

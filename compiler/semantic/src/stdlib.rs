@@ -2818,6 +2818,62 @@ fn fs_exists(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::bool())
 }
 
+/// `size(path) -> Result[u64, Text]`.
+fn fs_size(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(
+        Box::new(Ty::Prim(Prim::U64)),
+        Box::new(s()),
+    ))
+}
+
+/// `modified(path) -> Result[Float, Text]` and `permissions(path) -> Result[Text, Text]`.
+fn fs_info(args: &[Ty], ok: Ty) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(Box::new(ok), Box::new(s())))
+}
+
+fn fs_modified(args: &[Ty]) -> Result<Ty, String> {
+    fs_info(args, Ty::Prim(Prim::F64))
+}
+
+fn fs_permissions(args: &[Ty]) -> Result<Ty, String> {
+    fs_info(args, s())
+}
+
+/// `temp_dir()` and `temp_file()`: a path in `Result[Text, Text]`.
+fn fs_temp(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Result(Box::new(s()), Box::new(s())))
+}
+
+fn fs_read_lines(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(Box::new(vec_of(s())), Box::new(s())))
+}
+
+fn fs_glob(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(Box::new(vec_of(s())), Box::new(s())))
+}
+
+/// `absolute(path)` and `normalize(path)`: `Text`.
+fn path_one_to_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(s())
+}
+
+fn path_bool(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::bool())
+}
+
 fn json_stringify(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=2).contains(&args.len()) {
         return Err(format!("expected 1 or 2 arguments, found {}", args.len()));
@@ -3654,11 +3710,26 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::path::file_name", sig(path_one_to_option)),
     ("std::path::extension", sig(path_one_to_option)),
     ("std::path::relative", sig(path_two_to_option)),
+    ("std::path::absolute", sig(path_one_to_text)),
+    ("std::path::normalize", sig(path_one_to_text)),
+    ("std::path::is_absolute", sig(path_bool)),
+    ("std::path::stem", sig(path_one_to_option)),
+    ("std::path::with_extension", sig(path_two_to_text)),
     ("std::fs::create_dir", sig(fs_unit_result_1)),
     ("std::fs::remove", sig(fs_unit_result_1)),
     ("std::fs::copy", sig(fs_unit_result_2)),
     ("std::fs::list_dir", sig(fs_list)),
     ("std::fs::walk", sig(fs_list)),
+    ("std::fs::rename", sig(fs_unit_result_2)),
+    ("std::fs::size", sig(fs_size)),
+    ("std::fs::modified", sig(fs_modified)),
+    ("std::fs::is_dir", sig(path_bool)),
+    ("std::fs::permissions", sig(fs_permissions)),
+    ("std::fs::temp_dir", sig(fs_temp)),
+    ("std::fs::temp_file", sig(fs_temp)),
+    ("std::fs::read_lines", sig(fs_read_lines)),
+    ("std::fs::append", sig(fs_write)),
+    ("std::fs::glob", sig(fs_glob)),
     ("std::json::stringify", sig(json_stringify)),
     (
         "std::json::parse",

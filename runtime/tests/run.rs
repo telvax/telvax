@@ -5055,6 +5055,47 @@ fn the_added_math_functions_and_tensor_methods() {
     assert!(e.contains("lower bound is above the upper bound"), "{e}");
 }
 
+const FS_PATH_FUNCTIONS: &str = r#"
+fn files() -> Text:
+    let dir = std.fs.temp_dir().unwrap()
+    let file = std.path.join(dir, "a.txt")
+    let to = std.path.join(dir, "b.txt")
+    let written = std.fs.write(file, "one\ntwo\n")
+    let appended = std.fs.append(file, "\nthree")
+    let lines = std.fs.read_lines(file).unwrap()
+    let size = std.fs.size(file).unwrap()
+    let kinds = std.fs.is_dir(dir) and not std.fs.is_dir(file)
+    let moved = std.fs.rename(file, to)
+    let old = std.fs.exists(file)
+    let new = std.fs.exists(to)
+    let matches = std.fs.glob(std.path.join(dir, "*.txt")).unwrap().len()
+    let tmp = std.fs.temp_file().unwrap()
+    let tmp_exists = std.fs.exists(tmp)
+    f"{written}|{appended}|{lines}|{size}|{kinds}|{moved}|{old}|{new}|{matches}|{tmp_exists}"
+
+fn paths() -> Text:
+    let normalized = std.path.normalize("a/b/../c/./d.txt")
+    let stem = std.path.stem("a/b.tar.gz").unwrap_or("")
+    let ext = std.path.with_extension("a/b.txt", "csv")
+    let absolute = std.path.absolute("a/../b.txt")
+    let ends = absolute.ends_with("b.txt")
+    let isabs = std.path.is_absolute("/tmp/a") and not std.path.is_absolute("a/b")
+    f"{normalized}|{stem}|{ext}|{isabs}|{ends}"
+"#;
+
+/// The file information, temporary files, line streaming, glob and path functions of #451.
+#[test]
+fn the_new_fs_and_path_functions() {
+    assert_eq!(
+        text(run(FS_PATH_FUNCTIONS, "files", vec![])),
+        "Ok(None)|Ok(None)|[\"one\", \"two\", \"\", \"three\"]|14|True|Ok(None)|False|True|1|True"
+    );
+    assert_eq!(
+        text(run(FS_PATH_FUNCTIONS, "paths", vec![])),
+        "a/c/d.txt|b.tar|a/b.csv|True|True"
+    );
+}
+
 const LIST_MAP_METHODS: &str = r#"
 fn lists() -> Text:
     var xs: List[Int] = [3, 1, 2, 1]

@@ -1122,6 +1122,56 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.fs.copy(from: Text, to: Text) -> Result[(), Text]",
         "Copies a file to `to`, replacing it. The directory of `to` must exist. Needs `fs.read` and `fs.write`.",
     ),
+    f(
+        "std::fs::rename",
+        "std.fs.rename(from: Text, to: Text) -> Result[(), Text]",
+        "Moves or renames a file or a directory to `to`, replacing what is there. The directories above `to` must exist. Needs `fs.write`.",
+    ),
+    f(
+        "std::fs::size",
+        "std.fs.size(path: Text) -> Result[u64, Text]",
+        "The size of a file in bytes, or the reason it could not be read. Needs `fs.read`.",
+    ),
+    f(
+        "std::fs::modified",
+        "std.fs.modified(path: Text) -> Result[Float, Text]",
+        "When the file was last changed, as seconds since the Unix epoch (UTC), or the reason it could not be read. Needs `fs.read`.",
+    ),
+    f(
+        "std::fs::is_dir",
+        "std.fs.is_dir(path: Text) -> Bool",
+        "Whether the path is a directory. A path that does not exist gives `False`. Needs `fs.read`.",
+    ),
+    f(
+        "std::fs::permissions",
+        "std.fs.permissions(path: Text) -> Result[Text, Text]",
+        "The permissions of a file as three octal digits (for example `\"644\"`) on Unix, and `\"writable\"` or `\"read-only\"` elsewhere, or the reason it could not be read. Needs `fs.read`.",
+    ),
+    f(
+        "std::fs::temp_dir",
+        "std.fs.temp_dir() -> Result[Text, Text]",
+        "A fresh empty directory under the system's temporary directory, as a path with `/` separators. It and everything in it are removed when the program exits. Needs `fs.write`.",
+    ),
+    f(
+        "std::fs::temp_file",
+        "std.fs.temp_file() -> Result[Text, Text]",
+        "The path of an empty file in a fresh temporary directory, removed with it when the program exits. Needs `fs.write`.",
+    ),
+    f(
+        "std::fs::read_lines",
+        "std.fs.read_lines(path: Text) -> Result[List[Text], Text]",
+        "The lines of a file without their line breaks, or the reason it could not be read. A final empty line after a trailing newline is not a line. Needs `fs.read`.",
+    ),
+    f(
+        "std::fs::append",
+        "std.fs.append(path: Text, text: Text) -> Result[(), Text]",
+        "Adds `text` at the end of a file, creating it when it does not exist. Needs `fs.write`.",
+    ),
+    f(
+        "std::fs::glob",
+        "std.fs.glob(pattern: Text) -> Result[List[Text], Text]",
+        "The files and directories whose path matches `pattern`, in alphabetical order. `*` and `?` match inside one path part; `**` crosses parts. A pattern with no wildcards that does not exist gives an empty list. A path is written with `/` on every system. Needs `fs.read`.",
+    ),
     // ---- path
     f(
         "std::path::join",
@@ -1147,6 +1197,31 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::path::relative",
         "std.path.relative(path: Text, base: Text) -> Text?",
         "`path` seen from `base`: `relative(\"a/b/c.txt\", \"a\")` is `\"b/c.txt\"`. `None` when `path` is not under `base`. It compares parts, not characters, so `\"ab/c\"` is not under `\"a\"`, and it never reads the disk.",
+    ),
+    f(
+        "std::path::absolute",
+        "std.path.absolute(path: Text) -> Text",
+        "`path` seen from the current directory when it is relative, with `.` and `..` resolved. It never checks that the path exists and needs no capability.",
+    ),
+    f(
+        "std::path::normalize",
+        "std.path.normalize(path: Text) -> Text",
+        "The path with `.` parts dropped and `..` resolved where it can be. It only reads the text, never the disk, and needs no capability.",
+    ),
+    f(
+        "std::path::is_absolute",
+        "std.path.is_absolute(path: Text) -> Bool",
+        "Whether the path starts at a root (a `/` on Unix, a drive on Windows). It needs no capability.",
+    ),
+    f(
+        "std::path::stem",
+        "std.path.stem(path: Text) -> Text?",
+        "The last part without its extension: `stem(\"a/b.tar.gz\")` is `\"b.tar\"`. `None` when there is no file name.",
+    ),
+    f(
+        "std::path::with_extension",
+        "std.path.with_extension(path: Text, extension: Text) -> Text",
+        "The path with the extension of its last part replaced: `with_extension(\"a/b.txt\", \"csv\")` is `\"a/b.csv\"`. An empty `extension` removes it.",
     ),
     // ---- cache
     f(

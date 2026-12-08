@@ -1171,6 +1171,157 @@ pub(crate) fn call_function(
         "std::fs::exists" => Ok(Value::Bool(
             std::path::Path::new(&*want_str(&args[0])?).exists(),
         )),
+        "std::fs::rename" => {
+            let (from, to) = (want_str(&args[0])?, want_str(&args[1])?);
+            Ok(fs_result(
+                std::fs::rename(&*from, &*to),
+                format!("cannot rename {from} to {to}"),
+                |()| Value::Unit,
+            ))
+        }
+        "std::fs::size" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::metadata(&*path),
+                format!("cannot read {path}"),
+                |m| Value::Int(i64::try_from(m.len()).unwrap_or(i64::MAX)),
+            ))
+        }
+        "std::fs::modified" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::metadata(&*path).and_then(|m| m.modified()),
+                format!("cannot read {path}"),
+                |t| {
+                    Value::Float(
+                        t.duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs_f64(),
+                    )
+                },
+            ))
+        }
+        "std::fs::is_dir" => Ok(Value::Bool(
+            std::fs::metadata(&*want_str(&args[0])?)
+                .map(|m| m.is_dir())
+                .unwrap_or(false),
+        )),
+        "std::fs::permissions" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::metadata(&*path).map(|m| m.permissions()),
+                format!("cannot read {path}"),
+                |p| Value::str(permissions_text(&p)),
+            ))
+        }
+        "std::fs::temp_dir" | "std::fs::temp_file" => {
+            let is_file = path.ends_with("temp_file");
+            let made = fresh_temp_dir().map(|dir| {
+                if is_file {
+                    let file = dir.join("data");
+                    std::fs::write(&file, "").map(|()| file)
+                } else {
+                    Ok(dir)
+                }
+            });
+            Ok(match made {
+                Ok(Ok(path)) => Value::Ok(Box::new(Value::str(portable(
+                    path.to_string_lossy().into_owned(),
+                )))),
+                Ok(Err(e)) | Err(e) => Value::Err(Box::new(Value::str(format!(
+                    "cannot make a temporary path: {e}"
+                )))),
+            })
+        }
+        "std::fs::read_lines" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::read_to_string(&*path),
+                format!("cannot read {path}"),
+                |text| Value::vec(text.lines().map(Value::str).collect()),
+            ))
+        }
+        "std::fs::append" => {
+            use std::io::Write;
+            let path = want_str(&args[0])?;
+            let text = want_str(&args[1])?;
+            Ok(fs_result(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&*path)
+                    .and_then(|mut f| f.write_all(text.as_bytes())),
+                format!("cannot append to {path}"),
+                |()| Value::Unit,
+            ))
+        }
+        "std::fs::glob" => {
+            let pattern = want_str(&args[0])?;
+            let base = glob_base(&pattern);
+            let mut found = Vec::new();
+            match glob_walk(
+                &base,
+                &portable(base.to_string_lossy().into_owned()),
+                &mut found,
+            ) {
+                Ok(()) => {
+                    let pat: Vec<char> = portable(pattern.to_string()).chars().collect();
+                    found.retain(|p| glob_match(&pat, &p.chars().collect::<Vec<_>>()));
+                    found.sort();
+                    Ok(Value::Ok(Box::new(Value::vec(
+                        found.into_iter().map(Value::str).collect(),
+                    ))))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(Value::Ok(Box::new(Value::vec(Vec::new()))))
+                }
+                Err(e) => Ok(Value::Err(Box::new(Value::str(format!(
+                    "cannot match {pattern}: {e}"
+                ))))),
+            }
+        }
+        "std::path::absolute" => {
+            let path = want_str(&args[0])?;
+            let given = std::path::Path::new(&*path);
+            let full = if given.is_absolute() {
+                given.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_default()
+                    .join(given)
+            };
+            Ok(Value::str(portable(
+                normalize_path(&full).to_string_lossy().into_owned(),
+            )))
+        }
+        "std::path::normalize" => {
+            let path = want_str(&args[0])?;
+            Ok(Value::str(portable(
+                normalize_path(std::path::Path::new(&*path))
+                    .to_string_lossy()
+                    .into_owned(),
+            )))
+        }
+        "std::path::is_absolute" => Ok(Value::Bool(
+            std::path::Path::new(&*want_str(&args[0])?).is_absolute(),
+        )),
+        "std::path::stem" => {
+            let path = want_str(&args[0])?;
+            Ok(optional_text(
+                std::path::Path::new(&*path)
+                    .file_stem()
+                    .map(|p| p.to_string_lossy().into_owned()),
+            ))
+        }
+        "std::path::with_extension" => {
+            let (path, ext) = (want_str(&args[0])?, want_str(&args[1])?);
+            Ok(Value::str(portable(
+                std::path::Path::new(&*path)
+                    .with_extension(&*ext)
+                    .to_string_lossy()
+                    .into_owned(),
+            )))
+        }
         "std::json::stringify" => {
             let json = args[0].to_json();
             let indent = match args.get(1) {
@@ -3448,6 +3599,126 @@ pub(crate) fn digamma(x: f64) -> f64 {
                 * (1.0 / 120.0
                     - inv2 * (1.0 / 252.0 - inv2 * (1.0 / 240.0 - inv2 * (1.0 / 132.0)))));
     shift + x.ln() - 0.5 * inv - series
+}
+
+/// Directories made by `std.fs.temp_dir` and `temp_file`, removed when the process exits.
+static TEMP_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct CleanupTemp;
+
+impl Drop for CleanupTemp {
+    fn drop(&mut self) {
+        let Ok(paths) = TEMP_PATHS.lock() else { return };
+        for path in paths.iter().rev() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+static CLEANUP_TEMP: CleanupTemp = CleanupTemp;
+
+/// Makes a fresh directory under the system's temporary directory and remembers it for cleanup.
+fn fresh_temp_dir() -> std::io::Result<std::path::PathBuf> {
+    let _ = &CLEANUP_TEMP;
+    let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("telvax-{}-{}", std::process::id(), n));
+    std::fs::create_dir(&path)?;
+    TEMP_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(path.clone());
+    Ok(path)
+}
+
+fn fs_result<T>(r: std::io::Result<T>, what: String, f: impl FnOnce(T) -> Value) -> Value {
+    match r {
+        Ok(v) => Value::Ok(Box::new(f(v))),
+        Err(e) => Value::Err(Box::new(Value::str(format!("{what}: {e}")))),
+    }
+}
+
+#[cfg(unix)]
+fn permissions_text(p: &std::fs::Permissions) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    format!("{:o}", p.mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+fn permissions_text(p: &std::fs::Permissions) -> String {
+    if p.readonly() { "read-only" } else { "writable" }.to_string()
+}
+
+/// Drops `.` and resolves `..` without touching the disk.
+fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        std::path::PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+/// The directory before the first wildcard, used as the root of a `glob` search.
+fn glob_base(pattern: &str) -> std::path::PathBuf {
+    let mut base = std::path::PathBuf::new();
+    for part in std::path::Path::new(pattern).components() {
+        let name = part.as_os_str().to_string_lossy();
+        if name.contains('*') || name.contains('?') {
+            break;
+        }
+        base.push(part.as_os_str());
+    }
+    if base.as_os_str().is_empty() {
+        std::path::PathBuf::from(".")
+    } else {
+        base
+    }
+}
+
+/// `*` and `?` never cross a `/`; `**` does. A recursive matcher is enough for a glob short enough
+/// to be typed by a person.
+fn glob_match(pattern: &[char], path: &[char]) -> bool {
+    match pattern.first() {
+        None => path.is_empty(),
+        Some('*') if pattern.get(1) == Some(&'*') => {
+            (0..=path.len()).any(|i| glob_match(&pattern[2..], &path[i..]))
+        }
+        Some('*') => (0..=path.len())
+            .take_while(|&i| i == 0 || path.get(i - 1) != Some(&'/'))
+            .any(|i| glob_match(&pattern[1..], &path[i..])),
+        Some('?') => {
+            !path.is_empty() && path[0] != '/' && glob_match(&pattern[1..], &path[1..])
+        }
+        Some(c) => !path.is_empty() && path[0] == *c && glob_match(&pattern[1..], &path[1..]),
+    }
+}
+
+/// Every entry under `dir`, directories included, as `prefix/name/...` (links are not followed).
+fn glob_walk(dir: &std::path::Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let shown = format!("{}/{name}", prefix.trim_end_matches('/'));
+        let is_dir = entry.file_type()?.is_dir();
+        out.push(shown.clone());
+        if is_dir {
+            glob_walk(&entry.path(), &shown, out)?;
+        }
+    }
+    Ok(())
 }
 
 /// The names in a directory, sorted.

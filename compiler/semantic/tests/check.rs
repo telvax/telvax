@@ -4666,6 +4666,21 @@ fn the_everyday_list_and_map_methods_are_typed() {
 }
 
 #[test]
+fn the_new_fs_and_path_functions_are_typed() {
+    assert_clean(
+        "fn f(dir: Text) -> Text:\n    let file = std.path.join(dir, \"a.txt\")\n    let to = std.path.with_extension(file, \"csv\")\n    let w: Result[(), Text] = std.fs.write(file, \"a\\nb\")\n    let a: Result[(), Text] = std.fs.append(file, \"c\")\n    let lines: Result[List[Text], Text] = std.fs.read_lines(file)\n    let size: Result[u64, Text] = std.fs.size(file)\n    let modified: Result[Float, Text] = std.fs.modified(file)\n    let mode: Result[Text, Text] = std.fs.permissions(file)\n    let moved: Result[(), Text] = std.fs.rename(file, to)\n    let globbed: Result[List[Text], Text] = std.fs.glob(std.path.join(dir, \"*.txt\"))\n    let temp: Result[Text, Text] = std.fs.temp_dir()\n    let tmpfile: Result[Text, Text] = std.fs.temp_file()\n    let isdir = std.fs.is_dir(dir)\n    let abs = std.path.absolute(file)\n    let norm = std.path.normalize(file)\n    let isabs = std.path.is_absolute(file)\n    let stem = std.path.stem(file).unwrap_or(\"\")\n    f\"{w} {a} {lines} {size} {modified} {mode} {moved} {globbed} {temp} {tmpfile} {isdir} {abs} {norm} {isabs} {stem}\"\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.fs.size(1)\n",
+        "argument 1 must be `Text`",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.fs.temp_dir(\"a\")\n",
+        "expected 0 argument(s)",
+    );
+}
+
+#[test]
 fn json_values_and_from_json_are_typed() {
     assert_clean(
         "from std.json import Value\n\ntype R:\n    a: Int\n\nfn f(text: Text) -> Float:\n    let v: Result[Value, Text] = std.json.parse(text)\n    let x = v.unwrap()\n    let t: Table[R] = std.table.from_json(x.values())\n    x.get(\"a\").unwrap().as_float().unwrap_or(0.0) + std.math.to_float(t.len())\n",
