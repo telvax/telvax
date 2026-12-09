@@ -1875,7 +1875,7 @@ fn time_arg_ok(ty: &Ty) -> bool {
     match ty {
         Ty::Prim(p) if p.is_numeric() || matches!(p, Prim::Date | Prim::Timestamp) => true,
         t if is_dynamic(t) => true,
-        Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
+        Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => true,
         _ => false,
     }
 }

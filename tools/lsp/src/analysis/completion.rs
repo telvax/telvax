@@ -382,7 +382,7 @@ fn builtin_result(ty: &Ty, name: &str) -> Option<Ty> {
             Ty::Vec(Box::new(Ty::Tuple(vec![(**k).clone(), (**v).clone()])))
         }
         (Ty::Set(e), "to_list") => Ty::Vec(e.clone()),
-        (Ty::Set(e), "insert" | "remove") => Ty::Unit,
+        (Ty::Set(_), "insert" | "remove") => Ty::Unit,
         (Ty::Set(_), "contains" | "is_empty" | "is_subset") => Ty::bool(),
         (Ty::Set(_), "len") => Ty::Prim(telvax_hir::Prim::U64),
         (Ty::Set(e), "union" | "intersection" | "difference") => Ty::Set(e.clone()),

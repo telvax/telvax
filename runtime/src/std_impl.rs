@@ -3,6 +3,8 @@
 //! External services are replaced by deterministic in-process stand-ins (hashed bag-of-words
 //! embeddings, an in-memory vector store, a canned LLM) so programs run without network access.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{Datelike, Offset, TimeZone, Timelike};
@@ -2065,12 +2067,12 @@ pub(crate) fn call_function(
             let a = want_set(&args[0])?;
             let b = want_set(&args[1])?;
             let items = if path == "std::set::union" {
-                let mut items = a.items();
-                items.extend(b.items());
+                let mut items = a.unordered();
+                items.extend(b.unordered());
                 items
             } else {
                 let keep_in = path == "std::set::intersection";
-                a.items()
+                a.unordered()
                     .into_iter()
                     .filter(|k| b.contains(k) == keep_in)
                     .collect()
@@ -3980,12 +3982,25 @@ fn time_seconds(v: &Value) -> Result<f64, RuntimeError> {
     }
 }
 
+thread_local! {
+    /// Parsing an IANA name walks the zone database; a program that converts thousands of times
+    /// names the same zone each call, so remember it for the rest of the thread.
+    static TIME_ZONES: RefCell<HashMap<String, chrono_tz::Tz>> = RefCell::new(HashMap::new());
+}
+
 fn time_zone(name: &str) -> Result<chrono_tz::Tz, RuntimeError> {
-    name.parse::<chrono_tz::Tz>().map_err(|_| {
+    if let Some(tz) = TIME_ZONES.with(|zones| zones.borrow().get(name).copied()) {
+        return Ok(tz);
+    }
+    let tz = name.parse::<chrono_tz::Tz>().map_err(|_| {
         RuntimeError::new(format!(
             "`{name}` is not an IANA time zone (try `America/Sao_Paulo`)"
         ))
-    })
+    })?;
+    TIME_ZONES.with(|zones| {
+        zones.borrow_mut().insert(name.to_string(), tz);
+    });
+    Ok(tz)
 }
 
 /// The wall-clock time in a zone at an instant.

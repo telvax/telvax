@@ -1,6 +1,6 @@
 //! Runtime values and their JSON conversion.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -349,39 +349,67 @@ impl MapVal {
     }
 }
 
-/// A `Set[T]`: a reference value like `Map`, with its elements in key order so that iteration and
-/// the list from `to_list` are deterministic. The elements are `MapKey`s, the types a Map key has.
+/// A `Set[T]`: a reference value like `Map`, so copies share the same elements. Membership is a
+/// hash lookup; the key order used by `to_list`, `show` and JSON is built only when it is read.
 #[derive(Debug, Default)]
-pub struct SetVal(RwLock<std::collections::BTreeSet<MapKey>>);
+pub struct SetVal(RwLock<SetData>);
+
+#[derive(Debug, Default)]
+struct SetData {
+    items: HashSet<MapKey, std::hash::BuildHasherDefault<NameHasher>>,
+    /// `items` in key order, built on demand and thrown away on the next change.
+    ordered: Option<Vec<MapKey>>,
+}
 
 impl SetVal {
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, std::collections::BTreeSet<MapKey>> {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, SetData> {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn insert(&self, item: MapKey) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).insert(item);
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        data.items.insert(item);
     }
 
     pub fn remove(&self, item: &MapKey) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).remove(item);
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        data.items.remove(item);
     }
 
     pub fn contains(&self, item: &MapKey) -> bool {
-        self.read().contains(item)
+        self.read().items.contains(item)
     }
 
     pub fn len(&self) -> usize {
-        self.read().len()
+        self.read().items.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.read().is_empty()
+        self.read().items.is_empty()
     }
 
-    /// A copy of the elements in key order.
+    /// The elements in key order, for `to_list`, `show`, JSON and equality.
     pub fn items(&self) -> Vec<MapKey> {
-        self.read().iter().cloned().collect()
+        {
+            let data = self.read();
+            if let Some(ordered) = &data.ordered {
+                return ordered.clone();
+            }
+        }
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if data.ordered.is_none() {
+            let mut ordered: Vec<MapKey> = data.items.iter().cloned().collect();
+            ordered.sort();
+            data.ordered = Some(ordered);
+        }
+        data.ordered.clone().unwrap_or_default()
+    }
+
+    /// The elements in hash order, for set algebra: the result is sorted when it is read.
+    pub fn unordered(&self) -> Vec<MapKey> {
+        self.read().items.iter().cloned().collect()
     }
 }
 
