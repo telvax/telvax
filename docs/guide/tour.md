@@ -29,7 +29,8 @@ fn main() -> i32:
 
 * A `let` outside a function may be written in capitals (`MAX_TEXTS`), and its methods and fields work as for any name.
 * `let x = 1` makes a name that cannot change; `var x = 1` makes one that can (`x += 1`).
-  `let x: Int = 1` writes the type down. The last expression of a function is its value, so
+  `x = 1` declares a new binding and `var x = 1` one that changes later; `let x: Int = 1` writes
+  the type down. The last expression of a function is its value, so
   `return` is only needed to leave early.
 * Types start with a capital, like the types you write yourself: `Int` (64 bits), `Float`
   (64 bits), `Bool`, `Text`, `List[T]`, `Map[K, V]`, `Set[T]`, `T?` (a value or `None`), `Result[T, E]`,
