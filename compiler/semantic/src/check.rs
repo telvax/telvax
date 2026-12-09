@@ -3410,6 +3410,24 @@ impl Checker {
     }
 
     fn assign(&mut self, target: &ast::Expr, value: &ast::Expr, span: &Span) -> hir::Expr {
+        // `x = value` declares a new binding when nothing called `x` is in scope. `let` and
+        // `var` keep working, and assigning to an existing `let` is still an error.
+        if let ast::ExprKind::Path(p) = &target.node
+            && p.len() == 1
+            && self.lookup_local(&p[0].node).is_none()
+            && !self.globals.contains_key(&p[0].node)
+            && !self.fn_sigs.contains_key(&p[0].node)
+            && !self.imports.contains_key(&p[0].node)
+        {
+            let value = self.expr(value, None);
+            let local = self.declare(&p[0], value.ty.clone());
+            let block = hir::Block {
+                stmts: vec![hir::Stmt::Let { local, init: value }],
+                tail: None,
+                ty: Ty::Unit,
+            };
+            return Self::mk(hir::ExprKind::Block(block), Ty::Unit, span);
+        }
         let Some(place) = self.place(target) else {
             let _ = self.expr(value, None);
             return Self::mk(hir::ExprKind::Error, Ty::Unit, span);

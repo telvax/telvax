@@ -2355,6 +2355,27 @@ fn a_missing_colon_is_reported_where_it_belongs() {
     assert_eq!(first.span.start, "fn main() -> i32".len());
 }
 
+#[test]
+fn a_bare_assignment_declares_a_new_binding() {
+    assert_clean(
+        r#"
+fn f() -> Int:
+    x = 1
+    y = x + 2
+    y
+"#,
+    );
+    assert_err(
+        r#"
+fn f() -> Int:
+    let x = 1
+    x = 2
+    x
+"#,
+        "cannot assign to the immutable variable",
+    );
+}
+
 // ---- Option and Map ----------------------------------------------------------------------------
 
 #[test]
@@ -3160,13 +3181,12 @@ fn f():
 "#,
         "cannot assign to the immutable variable `x`",
     );
-    // A plain assignment never declares a name.
-    assert_err(
+    // A plain assignment declares a new binding; `let` still fixes it.
+    assert_clean(
         r#"
 fn f():
     y = 2
 "#,
-        "cannot find `y`",
     );
 }
 

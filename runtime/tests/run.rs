@@ -631,6 +631,19 @@ fn main() -> i32:
 
 #[test]
 #[test]
+fn a_bare_assignment_runs_as_a_declaration() {
+    let src = r#"
+fn f(n: Int) -> Int:
+    var total = 0
+    xs = std.iter.range(n)
+    for i in xs:
+        total += i
+    total
+"#;
+    assert_eq!(int(run(src, "f", vec![Value::Int(10)])), 45);
+}
+
+#[test]
 fn sets_from_comprehensions_and_empty_shortcut() {
     let src = r#"
 fn work(n: Int) -> Text:
