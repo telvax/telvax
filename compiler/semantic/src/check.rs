@@ -480,6 +480,11 @@ fn prelude(name: &str) -> Option<Vec<String>> {
     let path: &[&str] = match name {
         // `print` ends the line, as in Python. `std.io.print` writes without one.
         "print" => &["std", "io", "println"],
+        // The everyday conversions and lengths, as in Python.
+        "len" => &["std", "iter", "len"],
+        "str" => &["std", "text", "to_text"],
+        "int" => &["std", "math", "to_int"],
+        "float" => &["std", "math", "to_float"],
         "assert" => &["std", "test", "assert"],
         "assert_eq" => &["std", "test", "assert_eq"],
         "read_csv" => &["std", "table", "read_csv"],

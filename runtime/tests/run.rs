@@ -617,6 +617,7 @@ fn main() -> i32:
     print("b")
     print(2 in {1, 2, 3})
     print({1, 2}.len())
+    print("x", 1, True)
     0
 "#,
     );
@@ -624,7 +625,21 @@ fn main() -> i32:
     i.call("main", vec![]).unwrap();
     assert_eq!(
         String::from_utf8(buf.lock().unwrap().clone()).unwrap(),
-        "ab\nTrue\n2\n"
+        "ab\nTrue\n2\nx 1 True\n"
+    );
+}
+
+#[test]
+fn the_common_helpers_need_no_prefix() {
+    let src = r#"
+fn lengths() -> Text:
+    let s: Set[Int] = {1, 2}
+    let m: Map[Text, Int] = {"a": 1, "b": 2}
+    f"{len([1, 2, 3])} {len(s)} {len("abc")} {len(m)} {str(True)} {int(12.7)} {float(2)}"
+"#;
+    assert_eq!(
+        text(run(src, "lengths", vec![])),
+        "3 2 3 2 True 12 2.0"
     );
 }
 

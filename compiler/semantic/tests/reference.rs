@@ -99,6 +99,13 @@ fn signatures_have_the_arity_the_checker_wants() {
                 d.signature
             );
         }
+        // `print` is variadic, as in Python. Its documented signature shows one value.
+        if matches!(
+            d.path,
+            "std::io::print" | "std::io::println" | "std::io::eprint" | "std::io::eprintln"
+        ) {
+            continue;
+        }
         let too_many = vec![Ty::Unknown; most + 1];
         assert!(
             is_arity_error((sig.check)(&too_many)),

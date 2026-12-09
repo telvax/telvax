@@ -890,6 +890,14 @@ std.iter.range(start: Int, end: Int) -> List[Int]
 
 The integers from `start` (0 if omitted) up to, not including, `end`.
 
+#### `std.iter.len`
+
+```text
+std.iter.len(value: T) -> u64
+```
+
+The number of items of a `List`, `Map`, `Set`, `Tuple`, `Text`, `Table` or `Tensor`; `len(x)` needs no prefix. Text length is bytes, as in `Text.len`.
+
 #### `std.collect`
 
 ```text
@@ -2191,18 +2199,18 @@ Writing to the standard output and the standard error, and reading the standard 
 #### `std.io.print`
 
 ```text
-std.io.print(value: T)
+std.io.print(values: T...)
 ```
 
-Shows the value as text and writes it to the standard output, without a new line.
+Shows the values as text, separated by spaces, and writes them to the standard output without a new line.
 
 #### `std.io.println`
 
 ```text
-std.io.println(value: T)
+std.io.println(values: T...)
 ```
 
-Shows any value as text and writes it with a new line. This is the `print` that needs no `std.` prefix.
+Shows any number of values as text, separated by spaces, and writes them with a new line. This is the `print` that needs no `std.` prefix.
 
 #### `std.io.read_stdin`
 

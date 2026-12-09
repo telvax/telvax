@@ -1926,6 +1926,22 @@ pub(crate) fn call_function(
             };
             Ok(Value::vec((start..end).map(Value::Int).collect()))
         }
+        // `len(x)` works on every kind of collection, whatever the declared type.
+        "std::iter::len" => {
+            let n = match &args[0] {
+                Value::Vec(v) => v.len(),
+                Value::Str(s) => s.len(),
+                Value::Map(m) => m.len(),
+                Value::Set(s) => s.len(),
+                Value::Tuple(items) => items.len(),
+                Value::Table(t) => t.rows(),
+                Value::Tensor(t) => t.shape.iter().product::<usize>(),
+                Value::Struct(s) => s.fields.len(),
+                Value::Enum(e) => e.fields.len(),
+                other => return err(format!("`{}` has no length", other.type_name())),
+            };
+            Ok(Value::Int(n as i64))
+        }
         "std::string::slice" | "std::text::slice" => {
             let chars: Vec<char> = want_str(&args[0])?.chars().collect();
             let (from, to) = slice_bounds(chars.len(), &args[1], &args[2])?;
@@ -2486,10 +2502,16 @@ pub(crate) fn call_function(
             Ok(Value::Unit)
         }
         "std::collect" => Ok(args[0].clone()),
-        "std::io::print" => interp.write_out(&args[0].to_string()).map(|()| Value::Unit),
-        "std::io::println" => interp
-            .write_out(&format!("{}\n", args[0].to_string()))
-            .map(|()| Value::Unit),
+        // Python's `print`: any number of values, separated by spaces.
+        "std::io::print" | "std::io::println" => {
+            let line = args.iter().map(Value::to_string).collect::<Vec<_>>().join(" ");
+            let line = if path == "std::io::println" {
+                format!("{line}\n")
+            } else {
+                line
+            };
+            interp.write_out(&line).map(|()| Value::Unit)
+        }
         "std::io::read_stdin" => {
             let mut text = String::new();
             Ok(
