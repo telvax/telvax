@@ -482,6 +482,7 @@ fn prelude(name: &str) -> Option<Vec<String>> {
         "print" => &["std", "io", "println"],
         // The everyday conversions and lengths, as in Python.
         "len" => &["std", "iter", "len"],
+        "set" => &["std", "set", "new"],
         "str" => &["std", "text", "to_text"],
         "int" => &["std", "math", "to_int"],
         "float" => &["std", "math", "to_float"],

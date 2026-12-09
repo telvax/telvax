@@ -916,6 +916,15 @@ fn set_literals() {
 }
 
 #[test]
+fn set_comprehensions() {
+    let ExprKind::Call { callee, args } = ok_expr("{x * 2 for x in xs if x > 1}") else {
+        panic!()
+    };
+    assert_eq!(show(&callee), "std.set.from_items");
+    assert!(matches!(&args[0].node, ExprKind::Call { .. }));
+}
+
+#[test]
 fn fstring_formats_conversions_and_debug_form() {
     let ExprKind::FString(parts) = ok_expr(
         r#"f"{x:.2f}|{y=}|{z=:>5}|{a == b}|{m["k"]}|{xs[1:2]}|{s!r}|{s!s}|{n:>{w}}|{q = }""#,

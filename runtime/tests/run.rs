@@ -630,6 +630,29 @@ fn main() -> i32:
 }
 
 #[test]
+#[test]
+fn sets_from_comprehensions_and_empty_shortcut() {
+    let src = r#"
+fn work(n: Int) -> Text:
+    let xs = std.iter.range(n)
+    let s: Set[Int] = set()
+    for x in xs:
+        s.insert(x)
+    let even = {x * 2 for x in xs if x % 2 == 0}
+    f"{len(s)} {len(even)} {evens_are_even(even)}"
+
+fn evens_are_even(s: Set[Int]) -> Bool:
+    for x in s:
+        if x % 2 != 0:
+            return False
+    True
+"#;
+    let got = text(run(src, "work", vec![Value::Int(10)]));
+    assert!(got.starts_with("10 5 "), "{got}");
+    assert!(got.ends_with("True"), "{got}");
+}
+
+#[test]
 fn the_common_helpers_need_no_prefix() {
     let src = r#"
 fn lengths() -> Text:

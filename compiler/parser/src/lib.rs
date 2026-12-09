@@ -1634,6 +1634,7 @@ where
             .clone()
             .then(
                 comprehension
+                    .clone()
                     .map(Ok)
                     .or(just(Token::Comma)
                         .ignore_then(expr.clone())
@@ -1669,8 +1670,22 @@ where
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
             .map_with(|pairs, e| map_literal(pairs, rng(e.span())));
 
+        // `{f(x) for x in xs if c}` builds a `Set` from the list the comprehension makes.
+        let set_comp = expr
+            .clone()
+            .then(comprehension.clone())
+            .delimited_by(just(Token::LBrace), just(Token::RBrace))
+            .map_with(|(item, ((var, iterable), cond)), e| {
+                let span = rng(e.span());
+                let list = Spanned {
+                    node: comprehension_call(item, var, iterable, cond, span.clone()),
+                    span: span.clone(),
+                };
+                std_call(&["set", "from_items"], vec![list], span).node
+            });
+
         // `{x, y, ...}` builds a `Set`. `{}` stays an empty `Map`; written where a `Set[T]` is
-        // expected it becomes an empty set, so neither form needs `std.` in the program.
+        // expected it becomes an empty set, and `set()` makes one without an annotation.
         let set_lit = expr
             .clone()
             .separated_by(just(Token::Comma))
@@ -1709,6 +1724,7 @@ where
             paren,
             array,
             map_lit,
+            set_comp,
             set_lit,
         ))
         .map_with(|k, e| spanned(k, e.span()));
