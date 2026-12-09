@@ -10,8 +10,14 @@ use telvax_hir::{Prim, Ty};
 
 /// A fast hasher for the short names the interpreter looks up on every call (FNV-1a). The default
 /// one is built to resist attackers who choose the keys, and these keys come from the program.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct NameHasher(u64);
+
+impl Default for NameHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
 
 impl std::hash::Hasher for NameHasher {
     fn finish(&self) -> u64 {
@@ -19,16 +25,37 @@ impl std::hash::Hasher for NameHasher {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        let mut h = if self.0 == 0 {
-            0xcbf29ce484222325
-        } else {
-            self.0
-        };
         for b in bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x100000001b3);
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
         }
-        self.0 = h;
+    }
+
+    // The default methods hash each integer byte by byte. A Set[Int] hashes two of them per
+    // lookup (the variant and the value), so combine each in one multiply instead.
+    fn write_u64(&mut self, i: u64) {
+        self.0 ^= i;
+        self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_i64(&mut self, i: i64) {
+        self.write_u64(i as u64);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    fn write_isize(&mut self, i: isize) {
+        self.write_u64(i as u64);
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_i32(&mut self, i: i32) {
+        self.write_u64(i as u64);
     }
 }
 
