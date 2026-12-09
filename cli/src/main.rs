@@ -25,18 +25,18 @@ usage:
   telvax migrate [--check] [file.tvx|dir]...                rewrite a program to the next edition (2027-preview)
   telvax schema <file.csv|.parquet|.arrow> [--name Row]      the `type` for the columns of a data file
   telvax doc [--public] [-o out.md] [file.tvx|dir]...      Markdown reference from the types, signatures and `#` comments
-  telvax test [file.tvx|dir] [name] [--allow list] [--coverage] [--fail-under N]
+  telvax test [file.tvx|dir] [name] [--allow list] [--max-depth N] [--coverage] [--fail-under N]
                                                             run the `test_*` functions (a directory: `test_*.tvx`, `*_test.tvx`)
-  telvax run <file.tvx> [function] [args...] [--allow list] [--quantize int8|int8-channel|int4-channel] [--device gpu]
-  telvax profile <file.tvx> [function] [args...] [--allow list] [--top N] [--json f] [--collapsed f] [--speedscope f]
+  telvax run <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--quantize int8|int8-channel|int4-channel] [--device gpu]
+  telvax profile <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--top N] [--json f] [--collapsed f] [--speedscope f]
                                                             time per function, line and std operation, and memory
   telvax doctor                                             what this build can do and how it is set up
   telvax self update [version] | self uninstall             update or remove what the install script installed
-  telvax repl [file.tvx...] [--allow list]                  type definitions, variables and expressions and see the result
+  telvax repl [file.tvx...] [--allow list] [--max-depth N]  type definitions, variables and expressions and see the result
   telvax dap                                                debug adapter over stdio (breakpoints, stepping, variables)
   telvax lsp                                                language server over stdio
   telvax worker [--listen host:port] [--token T]            run calls for a coordinator
-  telvax serve <file.tvx> [--port N] [--host H] [--seed docs.jsonl] [--live] [--allow list] [--quantize int8|int8-channel|int4-channel] [--device gpu] [--metrics] [--log-format json|text] [--log-level debug|info|warn|error] [--cors origins] [--rate-limit N/min] [--security-headers] [--process-time-header] [--shutdown-wait N] [--error-format telvax|detail] [--static DIR] [--watch]
+  telvax serve <file.tvx> [--port N] [--host H] [--seed docs.jsonl] [--live] [--allow list] [--max-depth N] [--quantize int8|int8-channel|int4-channel] [--device gpu] [--metrics] [--log-format json|text] [--log-level debug|info|warn|error] [--cors origins] [--rate-limit N/min] [--security-headers] [--process-time-header] [--shutdown-wait N] [--error-format telvax|detail] [--static DIR] [--watch]
   telvax build --serve <file.tvx> [-o out] [--dockerfile]   single-binary server (+ Dockerfile)
   telvax build --bundle <file.tvx> [-o out] [--function f] [--dockerfile]
                                                             single binary that runs `main` (or `f`) with its flags
@@ -44,7 +44,7 @@ usage:
   telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo] [-O 0-3] [--sm sm_80]
                                                     (all but stablehlo need --features llvm)
 
---allow takes a list of fs.read, fs.write, fs, env, net, all, none. Without it everything is allowed.";
+--allow takes a list of fs.read, fs.write, fs, env, net, process, all, none. Without it everything is allowed.";
 
 /// Stack for the thread that does the work. Checking and running recurse once per level of a
 /// program's nesting (a sum of a few hundred terms, calls inside calls), and the 8 MB of a main
@@ -139,10 +139,11 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 _ => (".", rest),
             };
             let (caps, rest) = take_allow(rest)?;
+            let (max_depth, rest) = take_max_depth(&rest)?;
             let (cov, rest) = take_coverage(&rest)?;
             match rest.as_slice() {
-                [] => test(path, None, caps, cov),
-                [filter] => test(path, Some(filter), caps, cov),
+                [] => test(path, None, caps, cov, max_depth),
+                [filter] => test(path, Some(filter), caps, cov, max_depth),
                 _ => Err(CliError::Usage),
             }
         }
@@ -364,6 +365,29 @@ pub fn take_allow<'a>(args: &[&'a str]) -> Result<(telvax_runtime::Caps, Vec<&'a
         }
     }
     Ok((caps, rest))
+}
+
+/// Splits `--max-depth N` out of `args`; `N` raises the interpreter's call depth limit. `0` means
+/// the flag was not given, so the default (or `TELVAX_MAX_DEPTH`) stays.
+pub fn take_max_depth<'a>(args: &[&'a str]) -> Result<(usize, Vec<&'a str>), CliError> {
+    let mut depth = 0;
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if *a == "--max-depth" {
+            let Some(value) = it.next() else {
+                return failed("--max-depth takes a number, for example `--max-depth 10000`");
+            };
+            depth = value
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| CliError::Failed(format!("invalid `--max-depth`: `{value}`")))?;
+        } else {
+            rest.push(*a);
+        }
+    }
+    Ok((depth, rest))
 }
 
 /// Splits `--coverage` and `--fail-under N` out of `args`. Either one turns the report on;
@@ -801,11 +825,12 @@ fn test(
     filter: Option<&str>,
     caps: telvax_runtime::Caps,
     mut cov: Option<Coverage>,
+    max_depth: usize,
 ) -> Result<(), CliError> {
     if let Some(cov) = cov.as_mut() {
         cov.root = coverage_root(Path::new(path));
     }
-    let outcome = test_all(path, filter, caps, &mut cov);
+    let outcome = test_all(path, filter, caps, &mut cov, max_depth);
     match (outcome, cov) {
         (Err(e), _) => Err(e),
         (Ok(()), None) => Ok(()),
@@ -818,9 +843,10 @@ fn test_all(
     filter: Option<&str>,
     caps: telvax_runtime::Caps,
     cov: &mut Option<Coverage>,
+    max_depth: usize,
 ) -> Result<(), CliError> {
     if !Path::new(path).is_dir() {
-        let (passed, failures) = test_file(path, filter, caps, cov)?;
+        let (passed, failures) = test_file(path, filter, caps, cov, max_depth)?;
         println!("{passed} passed, {failures} failed");
         return if failures > 0 { failed("") } else { Ok(()) };
     }
@@ -836,7 +862,7 @@ fn test_all(
     for file in &files {
         let file = file.to_string_lossy();
         println!("== {file}");
-        match test_file(&file, filter, caps, cov) {
+        match test_file(&file, filter, caps, cov, max_depth) {
             Ok((p, f)) => {
                 passed += p;
                 failures += f;
@@ -998,6 +1024,7 @@ fn test_file(
     filter: Option<&str>,
     caps: telvax_runtime::Caps,
     cov: &mut Option<Coverage>,
+    max_depth: usize,
 ) -> Result<(usize, usize), CliError> {
     let checked = check_project(file)?;
     let mut names: Vec<String> = checked
@@ -1021,6 +1048,7 @@ fn test_file(
         })
     });
     let interp = Interp::with_caps(checked.hir, false, caps).or_else(|e| failed(e.to_string()))?;
+    interp.set_max_depth(max_depth);
     if points.is_some() {
         interp.start_coverage();
     }
@@ -1215,12 +1243,14 @@ fn run_program(
     image: Option<&bundle::Bundle>,
 ) -> Result<(), CliError> {
     let (caps, args) = take_allow(args)?;
+    let (max_depth, args) = take_max_depth(&args)?;
     let (quant, args) = take_quantize(&args)?;
     let (device, args) = take_device(&args)?;
     let (workers, args) = take_workers(&args);
     let mut names: Vec<String> = hir.fns.iter().map(|f| f.name.clone()).collect();
     names.sort();
     let interp = Interp::with_caps(hir, false, caps).or_else(|e| failed(e.to_string()))?;
+    interp.set_max_depth(max_depth);
     if interp.signature(func).is_none() {
         return failed(format!(
             "`{}` has no function `{func}`; it has: {}",

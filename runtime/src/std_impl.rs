@@ -3,11 +3,15 @@
 //! External services are replaced by deterministic in-process stand-ins (hashed bag-of-words
 //! embeddings, an in-memory vector store, a canned LLM) so programs run without network access.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
+
+use chrono::{Datelike, Offset, TimeZone, Timelike};
 
 use crate::interp::{Interp, RuntimeError};
 use crate::value::{Db, MapKey, MapVal, Native, Query, StructVal, TensorVal, Value};
-use telvax_hir::Ty;
+use telvax_hir::{Prim, Ty};
 use telvax_hir::stdlib::EMBEDDING_DIM;
 
 type Res = Result<Value, RuntimeError>;
@@ -17,6 +21,11 @@ thread_local! {
     /// on every request. One list per thread, so requests on every core do not queue on a lock.
     static PATTERNS: std::cell::RefCell<Vec<(String, std::rc::Rc<regex::Regex>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+
+    // `std.env.set` changes what `std.env.get` sees in this program, not the environment of the
+    // process that started it: changing that is unsafe once a server has other threads.
+    static ENV_SET: std::cell::RefCell<std::collections::HashMap<Arc<str>, Arc<str>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// How many patterns are kept per thread; the oldest goes first.
@@ -305,6 +314,88 @@ pub(crate) fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
         Value::Vec(items) => Ok(items.snapshot()),
         other => err(format!("expected a List, found {}", other.type_name())),
     }
+}
+
+/// The order of the values a `Map` key or a `sort_by_key` can hold. Other kinds cannot be compared.
+fn value_cmp(a: &Value, b: &Value) -> Result<std::cmp::Ordering, RuntimeError> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
+        (Value::Float(x), Value::Float(y)) => Ok(x.total_cmp(y)),
+        (Value::Int(x), Value::Float(y)) => Ok((*x as f64).total_cmp(y)),
+        (Value::Float(x), Value::Int(y)) => Ok(x.total_cmp(&(*y as f64))),
+        (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
+        (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        (Value::Enum(x), Value::Enum(y)) if x.name == y.name => Ok(x.index.cmp(&y.index)),
+        _ => err(format!(
+            "cannot compare {} against {}: the key must be a number, text, bool or enum",
+            a.type_name(),
+            b.type_name()
+        )),
+    }
+}
+
+fn list_index(v: &Value) -> Result<usize, RuntimeError> {
+    let i = want_i64(v)?;
+    usize::try_from(i).map_err(|_| RuntimeError::new("a list index is not negative"))
+}
+
+/// `std.process.run`: the status and the two streams of another program. The child is polled so a
+/// timeout can kill it; without one this waits as long as the child runs.
+fn run_process(
+    cmd: &str,
+    args: &[Value],
+    input: Option<&str>,
+    timeout: Option<f64>,
+) -> Res {
+    let mut command = std::process::Command::new(cmd);
+    for a in args {
+        command.arg(&*want_str(a)?);
+    }
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if input.is_some() {
+        command.stdin(std::process::Stdio::piped());
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| RuntimeError::new(format!("cannot run `{cmd}`: {e}")))?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        use std::io::Write;
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    // Close stdin even without input, so a child that reads it is not left waiting.
+    drop(child.stdin.take());
+    let deadline = timeout.map(|s| {
+        std::time::Instant::now() + std::time::Duration::from_secs_f64(s.max(0.0))
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return err(format!("`std.process.run` timed out running `{cmd}`"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => {
+                return err(format!("cannot wait for `{cmd}`: {e}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| RuntimeError::new(format!("cannot read the output of `{cmd}`: {e}")))?;
+    Ok(Value::Tuple(
+        vec![
+            Value::Int(output.status.code().unwrap_or(-1) as i64),
+            Value::str(String::from_utf8_lossy(&output.stdout).into_owned()),
+            Value::str(String::from_utf8_lossy(&output.stderr).into_owned()),
+        ]
+        .into(),
+    ))
 }
 
 /// `std.http.client.get(url, headers)`, `head`, `delete`, and `post(url, body, headers)`, `put`: the request goes out
@@ -848,10 +939,48 @@ pub(crate) fn call_function(
             std::process::exit(code as i32)
         }
         "std::env::live" => Ok(Value::Bool(interp.is_live())),
-        "std::env::get" => Ok(match std::env::var(&*want_str(&args[0])?) {
-            Ok(v) => Value::some(Value::str(v)),
-            Err(_) => Value::none(),
-        }),
+        "std::env::get" => {
+            let name = want_str(&args[0])?;
+            Ok(match ENV_SET.with(|set| set.borrow().get(&*name).cloned()) {
+                Some(v) => Value::some(Value::str(v)),
+                None => match std::env::var(&*name) {
+                    Ok(v) => Value::some(Value::str(v)),
+                    Err(_) => Value::none(),
+                },
+            })
+        }
+        "std::env::set" => {
+            let name = want_str(&args[0])?;
+            let value = want_str(&args[1])?;
+            ENV_SET.with(|set| {
+                set.borrow_mut().insert(name, value);
+            });
+            Ok(Value::Unit)
+        }
+        "std::process::cwd" => {
+            let dir = std::env::current_dir()
+                .map_err(|e| RuntimeError::new(format!("cannot read the working directory: {e}")))?;
+            Ok(Value::str(portable(dir.to_string_lossy().into_owned())))
+        }
+        "std::process::run" => {
+            let cmd = want_str(&args[0])?;
+            Ok(Value::Ok(Box::new(run_process(
+                &cmd,
+                &want_vec(&args[1])?,
+                None,
+                None,
+            )?)))
+        }
+        "std::process::run_with" => {
+            let cmd = want_str(&args[0])?;
+            let input = want_str(&args[2])?;
+            Ok(Value::Ok(Box::new(run_process(
+                &cmd,
+                &want_vec(&args[1])?,
+                Some(&input),
+                Some(want_f64(&args[3])?),
+            )?)))
+        }
         "std::fs::read" => {
             let path = want_str(&args[0])?;
             Ok(match std::fs::read_to_string(&*path) {
@@ -1148,6 +1277,157 @@ pub(crate) fn call_function(
         "std::fs::exists" => Ok(Value::Bool(
             std::path::Path::new(&*want_str(&args[0])?).exists(),
         )),
+        "std::fs::rename" => {
+            let (from, to) = (want_str(&args[0])?, want_str(&args[1])?);
+            Ok(fs_result(
+                std::fs::rename(&*from, &*to),
+                format!("cannot rename {from} to {to}"),
+                |()| Value::Unit,
+            ))
+        }
+        "std::fs::size" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::metadata(&*path),
+                format!("cannot read {path}"),
+                |m| Value::Int(i64::try_from(m.len()).unwrap_or(i64::MAX)),
+            ))
+        }
+        "std::fs::modified" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::metadata(&*path).and_then(|m| m.modified()),
+                format!("cannot read {path}"),
+                |t| {
+                    Value::Float(
+                        t.duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs_f64(),
+                    )
+                },
+            ))
+        }
+        "std::fs::is_dir" => Ok(Value::Bool(
+            std::fs::metadata(&*want_str(&args[0])?)
+                .map(|m| m.is_dir())
+                .unwrap_or(false),
+        )),
+        "std::fs::permissions" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::metadata(&*path).map(|m| m.permissions()),
+                format!("cannot read {path}"),
+                |p| Value::str(permissions_text(&p)),
+            ))
+        }
+        "std::fs::temp_dir" | "std::fs::temp_file" => {
+            let is_file = path.ends_with("temp_file");
+            let made = fresh_temp_dir().map(|dir| {
+                if is_file {
+                    let file = dir.join("data");
+                    std::fs::write(&file, "").map(|()| file)
+                } else {
+                    Ok(dir)
+                }
+            });
+            Ok(match made {
+                Ok(Ok(path)) => Value::Ok(Box::new(Value::str(portable(
+                    path.to_string_lossy().into_owned(),
+                )))),
+                Ok(Err(e)) | Err(e) => Value::Err(Box::new(Value::str(format!(
+                    "cannot make a temporary path: {e}"
+                )))),
+            })
+        }
+        "std::fs::read_lines" => {
+            let path = want_str(&args[0])?;
+            Ok(fs_result(
+                std::fs::read_to_string(&*path),
+                format!("cannot read {path}"),
+                |text| Value::vec(text.lines().map(Value::str).collect()),
+            ))
+        }
+        "std::fs::append" => {
+            use std::io::Write;
+            let path = want_str(&args[0])?;
+            let text = want_str(&args[1])?;
+            Ok(fs_result(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&*path)
+                    .and_then(|mut f| f.write_all(text.as_bytes())),
+                format!("cannot append to {path}"),
+                |()| Value::Unit,
+            ))
+        }
+        "std::fs::glob" => {
+            let pattern = want_str(&args[0])?;
+            let base = glob_base(&pattern);
+            let mut found = Vec::new();
+            match glob_walk(
+                &base,
+                &portable(base.to_string_lossy().into_owned()),
+                &mut found,
+            ) {
+                Ok(()) => {
+                    let pat: Vec<char> = portable(pattern.to_string()).chars().collect();
+                    found.retain(|p| glob_match(&pat, &p.chars().collect::<Vec<_>>()));
+                    found.sort();
+                    Ok(Value::Ok(Box::new(Value::vec(
+                        found.into_iter().map(Value::str).collect(),
+                    ))))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(Value::Ok(Box::new(Value::vec(Vec::new()))))
+                }
+                Err(e) => Ok(Value::Err(Box::new(Value::str(format!(
+                    "cannot match {pattern}: {e}"
+                ))))),
+            }
+        }
+        "std::path::absolute" => {
+            let path = want_str(&args[0])?;
+            let given = std::path::Path::new(&*path);
+            let full = if given.is_absolute() {
+                given.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_default()
+                    .join(given)
+            };
+            Ok(Value::str(portable(
+                normalize_path(&full).to_string_lossy().into_owned(),
+            )))
+        }
+        "std::path::normalize" => {
+            let path = want_str(&args[0])?;
+            Ok(Value::str(portable(
+                normalize_path(std::path::Path::new(&*path))
+                    .to_string_lossy()
+                    .into_owned(),
+            )))
+        }
+        "std::path::is_absolute" => Ok(Value::Bool(
+            std::path::Path::new(&*want_str(&args[0])?).is_absolute(),
+        )),
+        "std::path::stem" => {
+            let path = want_str(&args[0])?;
+            Ok(optional_text(
+                std::path::Path::new(&*path)
+                    .file_stem()
+                    .map(|p| p.to_string_lossy().into_owned()),
+            ))
+        }
+        "std::path::with_extension" => {
+            let (path, ext) = (want_str(&args[0])?, want_str(&args[1])?);
+            Ok(Value::str(portable(
+                std::path::Path::new(&*path)
+                    .with_extension(&*ext)
+                    .to_string_lossy()
+                    .into_owned(),
+            )))
+        }
         "std::json::stringify" => {
             let json = args[0].to_json();
             let indent = match args.get(1) {
@@ -1472,20 +1752,131 @@ pub(crate) fn call_function(
                 ),
             ))))
         }
-        "std::time::weekday" | "std::time::hour" | "std::time::epoch" => {
-            let seconds = match &args[0] {
-                Value::Str(s) if s.len() == 10 => {
-                    f64::from(crate::table::parse_date(s)?) * 86_400.0
-                }
-                Value::Str(s) => crate::table::parse_timestamp(s)? as f64 / 1e6,
-                other => want_f64(other)?,
-            };
+        "std::time::weekday" | "std::time::hour" | "std::time::epoch" | "std::time::year"
+        | "std::time::month" | "std::time::day" | "std::time::minute" | "std::time::second" => {
+            let seconds = time_seconds(&args[0])?;
             let days = (seconds / 86_400.0).floor();
             Ok(match path {
                 "std::time::epoch" => Value::Float(seconds),
                 // 1970-01-01 was a Thursday; Monday is 0.
                 "std::time::weekday" => Value::Int((days as i64 + 3).rem_euclid(7)),
-                _ => Value::Int(((seconds - days * 86_400.0) / 3600.0).floor() as i64),
+                _ => {
+                    let moment = chrono::DateTime::from_timestamp(seconds.floor() as i64, 0)
+                        .ok_or_else(|| {
+                            RuntimeError::new(format!(
+                                "{seconds} is outside the times that can be written"
+                            ))
+                        })?;
+                    Value::Int(match path {
+                        "std::time::year" => i64::from(moment.year()),
+                        "std::time::month" => i64::from(moment.month()),
+                        "std::time::day" => i64::from(moment.day()),
+                        "std::time::minute" => i64::from(moment.minute()),
+                        "std::time::second" => i64::from(moment.second()),
+                        _ => i64::from(moment.hour()),
+                    })
+                }
+            })
+        }
+        "std::time::date" => {
+            let (y, m, d) = (want_i64(&args[0])?, want_i64(&args[1])?, want_i64(&args[2])?);
+            let (Ok(y), Ok(m), Ok(d)) = (i32::try_from(y), u32::try_from(m), u32::try_from(d))
+            else {
+                return err("std.time.date: the year, month and day must be whole numbers in range");
+            };
+            let Some(date) = chrono::NaiveDate::from_ymd_opt(y, m, d) else {
+                return err(format!("std.time.date: {y}-{m}-{d} is not a date"));
+            };
+            Ok(Value::str(date.format("%Y-%m-%d").to_string()))
+        }
+        "std::time::datetime" => {
+            let v: Vec<i64> = args.iter().map(want_i64).collect::<Result<_, _>>()?;
+            let [y, m, d, h, mi, s] = v.as_slice() else {
+                unreachable!("the checker takes six arguments")
+            };
+            let Some(date) = chrono::NaiveDate::from_ymd_opt(*y as i32, *m as u32, *d as u32)
+            else {
+                return err(format!("std.time.datetime: {y}-{m}-{d} is not a date"));
+            };
+            let Some(time) = chrono::NaiveTime::from_hms_opt(*h as u32, *mi as u32, *s as u32)
+            else {
+                return err(format!("std.time.datetime: {h}:{mi}:{s} is not a time of day"));
+            };
+            Ok(Value::str(
+                date.and_time(time)
+                    .and_utc()
+                    .format("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string(),
+            ))
+        }
+        "std::time::add_days" => {
+            let days = want_i64(&args[1])?;
+            match &args[0] {
+                Value::Str(s) if s.len() == 10 => {
+                    let date = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                        .map_err(|e| RuntimeError::new(format!("`{s}` is not a Date: {e}")))?;
+                    let next = date
+                        .checked_add_signed(chrono::Duration::days(days))
+                        .ok_or_else(|| RuntimeError::new("this date is out of range"))?;
+                    Ok(Value::str(next.format("%Y-%m-%d").to_string()))
+                }
+                Value::Str(s) => {
+                    let micros = crate::table::parse_timestamp(s)? + days * 86_400_000_000;
+                    let moment = chrono::DateTime::from_timestamp_micros(micros)
+                        .ok_or_else(|| RuntimeError::new("this time is out of range"))?;
+                    Ok(Value::str(moment.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)))
+                }
+                other => Ok(Value::Float(want_f64(other)? + days as f64 * 86_400.0)),
+            }
+        }
+        "std::time::duration" => {
+            let seconds = want_f64(&args[0])?;
+            if !seconds.is_finite() {
+                return err("std.time.duration: the length must be a finite number of seconds");
+            }
+            Ok(Value::Native(Native::Duration(seconds)))
+        }
+        "std::time::add" => Ok(Value::Float(
+            time_seconds(&args[0])? + want_duration(&args[1])?,
+        )),
+        "std::time::zone_offset" => {
+            let tz = time_zone(&want_str(&args[1])?)?;
+            let t = time_seconds(&args[0])?;
+            let moment = chrono::DateTime::from_timestamp(t.floor() as i64, 0)
+                .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+            let offset = moment.with_timezone(&tz).offset().fix().local_minus_utc();
+            Ok(Value::Ok(Box::new(Value::Float(f64::from(offset)))))
+        }
+        "std::time::in_zone" => {
+            let tz = time_zone(&want_str(&args[1])?)?;
+            let t = time_seconds(&args[0])?;
+            let moment = chrono::DateTime::from_timestamp(t.floor() as i64, 0)
+                .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+            Ok(Value::Ok(Box::new(Value::str(
+                moment.with_timezone(&tz).to_rfc3339(),
+            ))))
+        }
+        "std::time::from_zone" => {
+            let tz = time_zone(&want_str(&args[1])?)?;
+            let text = want_str(&args[0])?;
+            let parsed = chrono::DateTime::parse_from_rfc3339(&text)
+                .map_err(|e| RuntimeError::new(format!("`{text}` is not an RFC 3339 time: {e}")))?;
+            Ok(match time_from_local(parsed.naive_local(), tz) {
+                Ok(t) => Value::Ok(Box::new(Value::Float(t))),
+                Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
+            })
+        }
+        "std::time::add_days_in_zone" => {
+            let tz = time_zone(&want_str(&args[2])?)?;
+            let t = time_seconds(&args[0])?;
+            let days = want_i64(&args[1])?;
+            let local = time_local(t, tz)?;
+            let Some(next) = local.checked_add_signed(chrono::Duration::days(days)) else {
+                return err("this time is out of range");
+            };
+            Ok(match time_from_local(next, tz) {
+                Ok(t) => Value::Ok(Box::new(Value::Float(t))),
+                Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
             })
         }
         "std::time::format" => {
@@ -1594,7 +1985,29 @@ pub(crate) fn call_function(
         "std::math::cos" => Ok(Value::Float(want_f64(&args[0])?.cos())),
         "std::math::tan" => Ok(Value::Float(want_f64(&args[0])?.tan())),
         "std::math::atan2" => Ok(Value::Float(want_f64(&args[0])?.atan2(want_f64(&args[1])?))),
+        "std::math::asin" => Ok(Value::Float(want_f64(&args[0])?.asin())),
+        "std::math::acos" => Ok(Value::Float(want_f64(&args[0])?.acos())),
+        "std::math::atan" => Ok(Value::Float(want_f64(&args[0])?.atan())),
+        "std::math::sinh" => Ok(Value::Float(want_f64(&args[0])?.sinh())),
+        "std::math::cosh" => Ok(Value::Float(want_f64(&args[0])?.cosh())),
+        "std::math::tanh" => Ok(Value::Float(want_f64(&args[0])?.tanh())),
+        "std::math::cbrt" => Ok(Value::Float(want_f64(&args[0])?.cbrt())),
+        "std::math::hypot" => {
+            Ok(Value::Float(want_f64(&args[0])?.hypot(want_f64(&args[1])?)))
+        }
+        "std::math::clamp" => math_clamp_value(&args[0], &args[1], &args[2]),
+        "std::math::sign" => math_sign(&args[0]),
+        "std::math::gcd" => math_gcd(&args[0], &args[1]),
+        "std::math::lcm" => math_lcm(&args[0], &args[1]),
+        "std::math::factorial" => math_factorial(&args[0]),
+        "std::math::binom" => math_binom(&args[0], &args[1]),
+        "std::math::is_nan" => Ok(Value::Bool(want_f64(&args[0])?.is_nan())),
+        "std::math::is_inf" => Ok(Value::Bool(want_f64(&args[0])?.is_infinite())),
         "std::math::pi" => Ok(Value::Float(std::f64::consts::PI)),
+        "std::math::e" => Ok(Value::Float(std::f64::consts::E)),
+        "std::math::tau" => Ok(Value::Float(std::f64::consts::TAU)),
+        "std::math::inf" => Ok(Value::Float(f64::INFINITY)),
+        "std::math::nan" => Ok(Value::Float(f64::NAN)),
         "std::math::ln_gamma" => Ok(Value::Float(ln_gamma(want_f64(&args[0])?))),
         "std::math::digamma" => Ok(Value::Float(digamma(want_f64(&args[0])?))),
         "std::math::floor" => Ok(Value::Float(want_f64(&args[0])?.floor())),
@@ -1606,7 +2019,92 @@ pub(crate) fn call_function(
             Value::Float(x) if x.is_finite() => Ok(Value::Int(*x as i64)),
             other => err(format!("cannot turn {other} into an Int")),
         },
-        "std::map::new" => Ok(Value::map(Vec::new())),
+        p if p.starts_with("std::math::checked_") => {
+            int_math(path, &args, result, IntMode::Checked)
+        }
+        p if p.starts_with("std::math::wrapping_") => {
+            int_math(path, &args, result, IntMode::Wrapping)
+        }
+        p if p.starts_with("std::math::saturating_") => {
+            int_math(path, &args, result, IntMode::Saturating)
+        }
+        // `{}` is an empty map, or an empty set when the annotation says `Set[T]`.
+        "std::map::new" => Ok(if matches!(result, Ty::Set(_)) {
+            Value::set(Vec::new())
+        } else {
+            Value::map(Vec::new())
+        }),
+        "std::set::new" => Ok(Value::set(Vec::new())),
+        "std::set::from_items" => {
+            let items = want_vec(&args[0])?
+                .iter()
+                .map(|v| MapKey::from_value(v).map_err(RuntimeError::new))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::set(items))
+        }
+        "std::set::insert" | "std::set::remove" => {
+            let s = want_set(&args[0])?;
+            let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
+            if path == "std::set::insert" {
+                s.insert(key);
+            } else {
+                s.remove(&key);
+            }
+            Ok(Value::Set(s.clone()))
+        }
+        "std::set::contains" => {
+            let s = want_set(&args[0])?;
+            let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
+            Ok(Value::Bool(s.contains(&key)))
+        }
+        "std::set::insert_all" => {
+            let s = want_set(&args[0])?;
+            let Value::Vec(items) = &args[1] else {
+                return err("insert_all needs a List of items");
+            };
+            items
+                .with_slice(|slice| s.insert_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Set(s.clone()))
+        }
+        "std::set::contains_all" => {
+            let s = want_set(&args[0])?;
+            let Value::Vec(items) = &args[1] else {
+                return err("contains_all needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.contains_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::vec(found.into_iter().map(Value::Bool).collect()))
+        }
+        "std::set::count_present" => {
+            let s = want_set(&args[0])?;
+            let Value::Vec(items) = &args[1] else {
+                return err("count_present needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.count_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Int(found as i64))
+        }
+        "std::set::len" => Ok(Value::Int(want_set(&args[0])?.len() as i64)),
+        "std::set::is_empty" => Ok(Value::Bool(want_set(&args[0])?.is_empty())),
+        "std::set::to_list" => {
+            let s = want_set(&args[0])?;
+            Ok(Value::vec(s.items().iter().map(MapKey::to_value).collect()))
+        }
+        "std::set::union" => Ok(Value::set_from_val(
+            want_set(&args[0])?.union(want_set(&args[1])?),
+        )),
+        "std::set::intersection" => Ok(Value::set_from_val(
+            want_set(&args[0])?.intersection(want_set(&args[1])?),
+        )),
+        "std::set::difference" => Ok(Value::set_from_val(
+            want_set(&args[0])?.difference(want_set(&args[1])?),
+        )),
+        "std::set::is_subset" => Ok(Value::Bool(
+            want_set(&args[0])?.is_subset(want_set(&args[1])?),
+        )),
         "std::iter::any" | "std::iter::all" | "std::iter::find" => {
             let items = want_vec(&args[0])?;
             let which = path.rsplit("::").next().unwrap_or("");
@@ -1804,10 +2302,193 @@ pub(crate) fn call_function(
             }
             Ok(Value::Int(n))
         }
+        "std::iter::insert" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`insert` needs a List");
+            };
+            let i = list_index(&args[1])?;
+            if !v.insert_at(i, args[2].clone()) {
+                return err("`insert`: the index is past the end of the list");
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::remove" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`remove` needs a List");
+            };
+            Ok(Value::option(v.remove_at(list_index(&args[1])?)))
+        }
+        "std::iter::append" | "std::iter::push_all" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`append` needs a List");
+            };
+            for item in want_vec(&args[1])? {
+                v.push(item);
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::unique" => {
+            let mut out: Vec<Value> = Vec::new();
+            for item in want_vec(&args[0])? {
+                if !out.iter().any(|v| v.equals(&item)) {
+                    out.push(item);
+                }
+            }
+            Ok(Value::vec(out))
+        }
+        "std::iter::flat_map" => {
+            let mut out: Vec<Value> = Vec::new();
+            for item in want_vec(&args[0])? {
+                out.extend(want_vec(&interp.apply(&args[1], vec![item])?)?);
+            }
+            Ok(Value::vec(out))
+        }
+        "std::iter::group_by" => {
+            let groups = Value::map(Vec::new());
+            let Value::Map(m) = &groups else { unreachable!() };
+            for item in want_vec(&args[0])? {
+                let key = interp.apply(&args[1], vec![item.clone()])?;
+                let key = MapKey::from_value(&key).map_err(RuntimeError::new)?;
+                match m.get(&key) {
+                    Some(Value::Vec(group)) => group.push(item),
+                    _ => m.insert(key, Value::vec(vec![item])),
+                }
+            }
+            Ok(groups)
+        }
+        "std::iter::sort_by" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`sort_by` needs a List");
+            };
+            let mut items = v.snapshot();
+            // Insertion sort: a stable sort that can carry an error out of the closure.
+            for i in 1..items.len() {
+                let mut j = i;
+                while j > 0 {
+                    let before = match interp.apply(
+                        &args[1],
+                        vec![items[j - 1].clone(), items[j].clone()],
+                    )? {
+                        Value::Bool(b) => b,
+                        other => {
+                            return err(format!(
+                                "`sort_by` needs a predicate giving a Bool, found {}",
+                                other.type_name()
+                            ));
+                        }
+                    };
+                    if before {
+                        break;
+                    }
+                    items.swap(j - 1, j);
+                    j -= 1;
+                }
+            }
+            for (i, item) in items.into_iter().enumerate() {
+                v.set(i, item);
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::sort_by_key" => {
+            let Value::Vec(v) = &args[0] else {
+                return err("`sort_by_key` needs a List");
+            };
+            let mut keyed = Vec::new();
+            for item in want_vec(&args[0])? {
+                keyed.push((interp.apply(&args[1], vec![item.clone()])?, item));
+            }
+            let mut failure = None;
+            keyed.sort_by(|a, b| {
+                value_cmp(&a.0, &b.0).unwrap_or_else(|e| {
+                    failure.get_or_insert(e);
+                    std::cmp::Ordering::Equal
+                })
+            });
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            for (i, (_, item)) in keyed.into_iter().enumerate() {
+                v.set(i, item);
+            }
+            Ok(Value::Unit)
+        }
+        "std::iter::index_of" => {
+            let needle = &args[1];
+            Ok(Value::option(
+                want_vec(&args[0])?
+                    .iter()
+                    .position(|v| v.equals(needle))
+                    .map(|i| Value::Int(i as i64)),
+            ))
+        }
+        "std::iter::chunks" | "std::iter::windows" => {
+            let windows = path.ends_with("windows");
+            let n = want_usize(&args[1])?;
+            if n == 0 {
+                return err("`chunks` and `windows` need a size that is not zero");
+            }
+            let items = want_vec(&args[0])?;
+            let groups: Vec<Value> = if windows {
+                items
+                    .windows(n)
+                    .map(|w| Value::vec(w.to_vec()))
+                    .collect()
+            } else {
+                items
+                    .chunks(n)
+                    .map(|c| Value::vec(c.to_vec()))
+                    .collect()
+            };
+            Ok(Value::vec(groups))
+        }
+        "std::iter::min_by" | "std::iter::max_by" => {
+            let want_max = path.ends_with("max_by");
+            let mut best: Option<(Value, Value)> = None;
+            for item in want_vec(&args[0])? {
+                let key = interp.apply(&args[1], vec![item.clone()])?;
+                let better = match &best {
+                    None => true,
+                    Some((_, current)) => {
+                        let ord = value_cmp(&key, current)?;
+                        if want_max {
+                            ord == std::cmp::Ordering::Greater
+                        } else {
+                            ord == std::cmp::Ordering::Less
+                        }
+                    }
+                };
+                if better {
+                    best = Some((item, key));
+                }
+            }
+            Ok(Value::option(best.map(|(item, _)| item)))
+        }
+        "std::map::get_or" => {
+            let Value::Map(m) = &args[0] else {
+                return err("`get_or` needs a Map");
+            };
+            let key = MapKey::from_value(&args[1]).map_err(RuntimeError::new)?;
+            Ok(m.get(&key).unwrap_or_else(|| args[2].clone()))
+        }
+        "std::map::update" => {
+            let Value::Map(m) = &args[0] else {
+                return err("`update` needs a Map");
+            };
+            let key = MapKey::from_value(&args[1]).map_err(RuntimeError::new)?;
+            let current = m.get(&key);
+            let next = interp.apply(&args[2], vec![Value::option(current)])?;
+            match option_value(&next) {
+                Some(v) => m.insert(key, v.clone()),
+                None => {
+                    m.remove(&key);
+                }
+            }
+            Ok(Value::Unit)
+        }
         "std::collect" => Ok(args[0].clone()),
-        "std::io::print" => interp.write_out(&want_str(&args[0])?).map(|()| Value::Unit),
+        "std::io::print" => interp.write_out(&args[0].to_string()).map(|()| Value::Unit),
         "std::io::println" => interp
-            .write_out(&format!("{}\n", want_str(&args[0])?))
+            .write_out(&format!("{}\n", args[0].to_string()))
             .map(|()| Value::Unit),
         "std::io::read_stdin" => {
             let mut text = String::new();
@@ -1819,6 +2500,40 @@ pub(crate) fn call_function(
                     )))),
                 },
             )
+        }
+        "std::io::read_line" => {
+            use std::io::BufRead;
+            let mut line = String::new();
+            let read = std::io::BufReader::new(std::io::stdin().lock()).read_line(&mut line);
+            if let Ok(0) = read {
+                return Ok(Value::str(""));
+            }
+            read.map_err(|e| RuntimeError::new(format!("cannot read a line: {e}")))?;
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+            }
+            Ok(Value::str(line))
+        }
+        "std::io::eprint" | "std::io::eprintln" => {
+            use std::io::Write;
+            let text = want_str(&args[0])?;
+            let mut err = std::io::stderr().lock();
+            let written = if path.ends_with("eprintln") {
+                writeln!(err, "{text}")
+            } else {
+                write!(err, "{text}")
+            };
+            written
+                .and_then(|()| err.flush())
+                .map_err(|e| RuntimeError::new(format!("cannot write to the standard error: {e}")))?;
+            Ok(Value::Unit)
+        }
+        "std::io::is_terminal" => {
+            use std::io::IsTerminal;
+            Ok(Value::Bool(std::io::stdout().is_terminal()))
         }
         "std::http::Response::new" => Ok(Value::Native(Native::Response(Arc::new(
             crate::value::ResponseVal {
@@ -2091,6 +2806,175 @@ fn math_floor_div(a: &Value, b: &Value) -> Res {
     }
 }
 
+/// Euclid's algorithm on the magnitudes; the result fits in an `i64` except for `gcd(i64::MIN, 0)`.
+fn gcd_unsigned(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn as_int(value: u64) -> Res {
+    i64::try_from(value)
+        .map(Value::Int)
+        .map_err(|_| RuntimeError::new("integer overflow"))
+}
+
+fn math_gcd(a: &Value, b: &Value) -> Res {
+    as_int(gcd_unsigned(want_i64(a)?.unsigned_abs(), want_i64(b)?.unsigned_abs()))
+}
+
+fn math_lcm(a: &Value, b: &Value) -> Res {
+    let (a, b) = (want_i64(a)?.unsigned_abs(), want_i64(b)?.unsigned_abs());
+    let g = gcd_unsigned(a, b);
+    if g == 0 {
+        return Ok(Value::Int(0));
+    }
+    as_int((a / g).checked_mul(b).ok_or_else(|| RuntimeError::new("integer overflow"))?)
+}
+
+fn math_factorial(v: &Value) -> Res {
+    let n = want_i64(v)?;
+    if n < 0 {
+        return err("factorial needs a whole number that is not negative");
+    }
+    let mut result: i64 = 1;
+    for i in 2..=n {
+        result = result
+            .checked_mul(i)
+            .ok_or_else(|| RuntimeError::new("integer overflow"))?;
+    }
+    Ok(Value::Int(result))
+}
+
+fn math_binom(n: &Value, k: &Value) -> Res {
+    let (n, k) = (want_i64(n)?, want_i64(k)?);
+    if n < 0 || k < 0 {
+        return err("binom needs whole numbers that are not negative");
+    }
+    if k > n {
+        return Ok(Value::Int(0));
+    }
+    let k = k.min(n - k);
+    let mut result: i64 = 1;
+    for i in 1..=k {
+        result = result
+            .checked_mul(n - k + i)
+            .and_then(|r| r.checked_div(i))
+            .ok_or_else(|| RuntimeError::new("integer overflow"))?;
+    }
+    Ok(Value::Int(result))
+}
+
+fn math_clamp_value(x: &Value, lo: &Value, hi: &Value) -> Res {
+    let (lo_f, hi_f) = (want_f64(lo)?, want_f64(hi)?);
+    if lo_f > hi_f {
+        return err("clamp: the lower bound is above the upper bound");
+    }
+    if let (Value::Int(_), Value::Int(_), Value::Int(_)) = (x, lo, hi) {
+        Ok(Value::Int(
+            want_i64(x)?.clamp(want_i64(lo)?, want_i64(hi)?),
+        ))
+    } else {
+        let x = want_f64(x)?;
+        // Comparisons, unlike `f64::clamp`, keep a NaN argument as NaN.
+        Ok(Value::Float(if x < lo_f {
+            lo_f
+        } else if x > hi_f {
+            hi_f
+        } else {
+            x
+        }))
+    }
+}
+
+fn math_sign(v: &Value) -> Res {
+    match v {
+        Value::Int(i) => Ok(Value::Int(i.signum())),
+        other => {
+            let x = want_f64(other)?;
+            Ok(Value::Float(if x == 0.0 { x } else { x.signum() }))
+        }
+    }
+}
+
+/// The range of an integer type, in a wide enough signed integer to check every operation.
+fn int_bounds(ty: &Ty) -> Option<(i128, i128)> {
+    if let Ty::Option(inner) = ty {
+        return int_bounds(inner);
+    }
+    Some(match ty {
+        Ty::Prim(Prim::I8) => (i8::MIN as i128, i8::MAX as i128),
+        Ty::Prim(Prim::I16) => (i16::MIN as i128, i16::MAX as i128),
+        Ty::Prim(Prim::I32) => (i32::MIN as i128, i32::MAX as i128),
+        Ty::Prim(Prim::I64) | Ty::IntVar(_) | Ty::Unknown => {
+            (i64::MIN as i128, i64::MAX as i128)
+        }
+        Ty::Prim(Prim::U8) => (0, u8::MAX as i128),
+        Ty::Prim(Prim::U16) => (0, u16::MAX as i128),
+        Ty::Prim(Prim::U32) => (0, u32::MAX as i128),
+        Ty::Prim(Prim::U64) => (0, u64::MAX as i128),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum IntMode {
+    Checked,
+    Wrapping,
+    Saturating,
+}
+
+/// The checked, wrapping and saturating arithmetic of #445 on `Int` and the sized integers.
+fn int_math(path: &str, args: &[Value], result: &Ty, mode: IntMode) -> Res {
+    let op = path.rsplit("::").next().unwrap_or(path);
+    let op = op
+        .strip_prefix("checked_")
+        .or_else(|| op.strip_prefix("wrapping_"))
+        .or_else(|| op.strip_prefix("saturating_"))
+        .unwrap_or(op);
+    let bounds = int_bounds(result).ok_or_else(|| {
+        RuntimeError::new(format!("`{path}` needs an integer result type, found `{result}`"))
+    })?;
+    let a = want_i64(&args[0])? as i128;
+    let b = want_i64(&args[1])? as i128;
+    let exact = match op {
+        "add" => Some(a + b),
+        "sub" => Some(a - b),
+        "mul" => Some(a * b),
+        "div" | "rem" if b == 0 => None,
+        "div" => Some(a / b),
+        "rem" => Some(a % b),
+        _ => return err(format!("unknown integer operation `{op}`")),
+    };
+    let value = match mode {
+        IntMode::Checked => match exact {
+            Some(v) if (bounds.0..=bounds.1).contains(&v) => v,
+            _ => return Ok(Value::none()),
+        },
+        IntMode::Wrapping => {
+            let width = bounds.1 - bounds.0 + 1;
+            (exact.unwrap_or(0) - bounds.0).rem_euclid(width) + bounds.0
+        }
+        IntMode::Saturating => match exact {
+            Some(v) => v.clamp(bounds.0, bounds.1),
+            None => {
+                if b == 0 {
+                    return err("division by zero");
+                }
+                bounds.1
+            }
+        },
+    };
+    let value = i64::try_from(value)
+        .map(Value::Int)
+        .map_err(|_| RuntimeError::new("integer overflow"))?;
+    Ok(match mode {
+        IntMode::Checked => Value::some(value),
+        _ => value,
+    })
+}
+
 /// `{value:spec}` in an f-string: `[[fill]align][sign][#][0][width][grouping][.precision][type]`.
 /// The alignments are `<`, `>`, `^` and `=` (padding between the sign and the digits), the signs
 /// `+`, `-` and a space, the groupings `,` and `_`, and the types `s`, `d`, `f`, `F`, `e`, `E`,
@@ -2346,6 +3230,13 @@ fn arg(args: &[Value], i: usize) -> Result<&Value, RuntimeError> {
         .ok_or_else(|| RuntimeError::new(format!("missing argument {}", i + 1)))
 }
 
+fn want_set(v: &Value) -> Result<&Arc<crate::value::SetVal>, RuntimeError> {
+    match v {
+        Value::Set(s) => Ok(s),
+        other => err(format!("expected a Set, found {}", other.type_name())),
+    }
+}
+
 /// `receiver.name(args)`. For vector-store query builders the piped query is `args[0]`.
 pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args) -> Res {
     match receiver {
@@ -2393,6 +3284,88 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
                     return err("`split` needs a separator that is not empty");
                 }
                 Ok(Value::vec(s.split(&*sep).map(Value::str).collect()))
+            }
+            "trim_start" => Ok(Value::str(s.trim_start())),
+            "trim_end" => Ok(Value::str(s.trim_end())),
+            "strip_prefix" => {
+                let prefix = want_str(arg(&args, 0)?)?;
+                Ok(Value::option(s.strip_prefix(&*prefix).map(Value::str)))
+            }
+            "strip_suffix" => {
+                let suffix = want_str(arg(&args, 0)?)?;
+                Ok(Value::option(s.strip_suffix(&*suffix).map(Value::str)))
+            }
+            "split_once" => {
+                let sep = want_str(arg(&args, 0)?)?;
+                if sep.is_empty() {
+                    return err("`split_once` needs a separator that is not empty");
+                }
+                Ok(Value::option(s.split_once(&*sep).map(|(a, b)| {
+                    Value::Tuple(vec![Value::str(a), Value::str(b)].into())
+                })))
+            }
+            "rsplit" => {
+                let sep = want_str(arg(&args, 0)?)?;
+                if sep.is_empty() {
+                    return err("`rsplit` needs a separator that is not empty");
+                }
+                Ok(Value::vec(s.rsplit(&*sep).map(Value::str).collect()))
+            }
+            "pad_left" | "pad_right" => {
+                let n = want_i64(arg(&args, 0)?)?;
+                if n < 0 {
+                    return err(format!("`{name}` needs a width that is not negative"));
+                }
+                let fill = want_str(arg(&args, 1)?)?;
+                let mut chars = fill.chars();
+                let Some(ch) = chars.next() else {
+                    return err(format!("`{name}` needs a fill of one character"));
+                };
+                if chars.next().is_some() {
+                    return err(format!("`{name}` needs a fill of one character"));
+                }
+                let width = n as usize;
+                let have = s.chars().count();
+                if have >= width {
+                    return Ok(receiver.clone());
+                }
+                let pad: String = std::iter::repeat(ch).take(width - have).collect();
+                Ok(Value::str(if name == "pad_left" {
+                    format!("{pad}{s}")
+                } else {
+                    format!("{s}{pad}")
+                }))
+            }
+            "count" => {
+                let part = want_str(arg(&args, 0)?)?;
+                if part.is_empty() {
+                    return err("`count` needs a part that is not empty");
+                }
+                Ok(Value::Int(s.match_indices(&*part).count() as i64))
+            }
+            "is_digit" | "is_alpha" | "is_upper" => {
+                let mut chars = s.chars();
+                let (Some(ch), None) = (chars.next(), chars.next()) else {
+                    return Ok(Value::Bool(false));
+                };
+                Ok(Value::Bool(match name {
+                    "is_digit" => ch.is_numeric(),
+                    "is_alpha" => ch.is_alphabetic(),
+                    _ => ch.is_uppercase(),
+                }))
+            }
+            "to_title" => {
+                let mut out = String::new();
+                let mut after_word = true;
+                for ch in s.to_lowercase().chars() {
+                    if after_word && ch.is_alphabetic() {
+                        out.extend(ch.to_uppercase());
+                    } else {
+                        out.push(ch);
+                    }
+                    after_word = !ch.is_alphanumeric();
+                }
+                Ok(Value::str(out))
             }
             _ => err(format!("Text has no method `{name}`")),
         },
@@ -2443,6 +3416,7 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             _ => err(format!("Option has no method `{name}`")),
         },
         Value::Map(m) => map_method(m, name, &args),
+        Value::Set(s) => set_method(s, name, &args),
         Value::Native(Native::Response(r)) => {
             let mut next = (**r).clone();
             match name {
@@ -2583,6 +3557,25 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
         Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
         Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
         Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
+        Value::Native(Native::Duration(s)) => match name {
+            "seconds" => Ok(Value::Float(*s)),
+            "minutes" => Ok(Value::Float(*s / 60.0)),
+            "hours" => Ok(Value::Float(*s / 3600.0)),
+            "days" => Ok(Value::Float(*s / 86_400.0)),
+            "add" => Ok(Value::Native(Native::Duration(*s + want_duration(&args[0])?))),
+            "sub" => Ok(Value::Native(Native::Duration(*s - want_duration(&args[0])?))),
+            "compare" => {
+                let other = want_duration(&args[0])?;
+                Ok(Value::Int(if *s < other {
+                    -1
+                } else if *s > other {
+                    1
+                } else {
+                    0
+                }))
+            }
+            _ => err(format!("Duration has no method `{name}`")),
+        },
         Value::Native(Native::Json(j)) => json_method(j, name, &args),
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),
@@ -2756,6 +3749,52 @@ fn map_method(m: &Arc<MapVal>, name: &str, args: &[Value]) -> Res {
                 .collect(),
         )),
         _ => err(format!("Map has no method `{name}`")),
+    }
+}
+
+fn set_method(s: &Arc<crate::value::SetVal>, name: &str, args: &[Value]) -> Res {
+    let key = |i: usize| MapKey::from_value(arg(args, i)?).map_err(RuntimeError::new);
+    match name {
+        "insert" => {
+            s.insert(key(0)?);
+            Ok(Value::Unit)
+        }
+        "insert_all" => {
+            let Value::Vec(items) = arg(args, 0)? else {
+                return err("insert_all needs a List of items");
+            };
+            items
+                .with_slice(|slice| s.insert_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Unit)
+        }
+        "remove" => {
+            s.remove(&key(0)?);
+            Ok(Value::Unit)
+        }
+        "contains" => Ok(Value::Bool(s.contains(&key(0)?))),
+        "contains_all" => {
+            let Value::Vec(items) = arg(args, 0)? else {
+                return err("contains_all needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.contains_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::vec(found.into_iter().map(Value::Bool).collect()))
+        }
+        "count_present" => {
+            let Value::Vec(items) = arg(args, 0)? else {
+                return err("count_present needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.count_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Int(found as i64))
+        }
+        "len" => Ok(Value::Int(s.len() as i64)),
+        "is_empty" => Ok(Value::Bool(s.is_empty())),
+        "to_list" => Ok(Value::vec(s.items().iter().map(MapKey::to_value).collect())),
+        _ => err(format!("Set has no method `{name}`")),
     }
 }
 
@@ -2980,6 +4019,72 @@ fn time_parse(text: &str, pattern: &str) -> Result<f64, String> {
     Err(format!("cannot read `{text}` as `{pattern}`"))
 }
 
+/// Seconds since 1970 of the times `std.time` takes: a number, an ISO `Date` or an ISO `Timestamp`.
+/// The two ISO forms are the ones a `Table` column holds (see `crate::table::parse_date`).
+fn time_seconds(v: &Value) -> Result<f64, RuntimeError> {
+    match v {
+        Value::Str(s) if s.len() == 10 => Ok(f64::from(crate::table::parse_date(s)?) * 86_400.0),
+        Value::Str(s) => Ok(crate::table::parse_timestamp(s)? as f64 / 1e6),
+        Value::Native(Native::Duration(s)) => Ok(*s),
+        other => want_f64(other),
+    }
+}
+
+thread_local! {
+    /// Parsing an IANA name walks the zone database; a program that converts thousands of times
+    /// names the same zone each call, so remember it for the rest of the thread.
+    static TIME_ZONES: RefCell<HashMap<String, chrono_tz::Tz>> = RefCell::new(HashMap::new());
+}
+
+fn time_zone(name: &str) -> Result<chrono_tz::Tz, RuntimeError> {
+    if let Some(tz) = TIME_ZONES.with(|zones| zones.borrow().get(name).copied()) {
+        return Ok(tz);
+    }
+    let tz = name.parse::<chrono_tz::Tz>().map_err(|_| {
+        RuntimeError::new(format!(
+            "`{name}` is not an IANA time zone (try `America/Sao_Paulo`)"
+        ))
+    })?;
+    TIME_ZONES.with(|zones| {
+        zones.borrow_mut().insert(name.to_string(), tz);
+    });
+    Ok(tz)
+}
+
+/// The wall-clock time in a zone at an instant.
+fn time_local(t: f64, tz: chrono_tz::Tz) -> Result<chrono::NaiveDateTime, RuntimeError> {
+    let secs = t.floor() as i64;
+    let moment = chrono::DateTime::from_timestamp(secs, 0)
+        .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+    Ok(moment.with_timezone(&tz).naive_local())
+}
+
+/// The instant of a wall-clock time in a zone, with the daylight-saving rules applied. An ambiguous
+/// time (clocks going back) takes the first occurrence; a nonexistent one (clocks going forward) is
+/// an error, because the program cannot know which of the two instants the caller meant.
+fn time_from_local(naive: chrono::NaiveDateTime, tz: chrono_tz::Tz) -> Result<f64, RuntimeError> {
+    use chrono::LocalResult;
+    let moment = match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => dt,
+        LocalResult::Ambiguous(first, _) => first,
+        LocalResult::None => {
+            return err(format!(
+                "{} does not exist in this time zone (the clocks go forward there)",
+                naive.format("%Y-%m-%dT%H:%M:%S")
+            ))
+        }
+    };
+    Ok(moment.timestamp_micros() as f64 / 1e6)
+}
+
+/// The seconds of a `Duration` argument to one of its methods.
+fn want_duration(v: &Value) -> Result<f64, RuntimeError> {
+    match v {
+        Value::Native(Native::Duration(s)) => Ok(*s),
+        other => err(format!("expected a Duration, found {}", other.type_name())),
+    }
+}
+
 /// `Some(text)` or `None`, as a value.
 fn optional_text(text: Option<String>) -> Value {
     match text {
@@ -3046,6 +4151,126 @@ pub(crate) fn digamma(x: f64) -> f64 {
                 * (1.0 / 120.0
                     - inv2 * (1.0 / 252.0 - inv2 * (1.0 / 240.0 - inv2 * (1.0 / 132.0)))));
     shift + x.ln() - 0.5 * inv - series
+}
+
+/// Directories made by `std.fs.temp_dir` and `temp_file`, removed when the process exits.
+static TEMP_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct CleanupTemp;
+
+impl Drop for CleanupTemp {
+    fn drop(&mut self) {
+        let Ok(paths) = TEMP_PATHS.lock() else { return };
+        for path in paths.iter().rev() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+static CLEANUP_TEMP: CleanupTemp = CleanupTemp;
+
+/// Makes a fresh directory under the system's temporary directory and remembers it for cleanup.
+fn fresh_temp_dir() -> std::io::Result<std::path::PathBuf> {
+    let _ = &CLEANUP_TEMP;
+    let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("telvax-{}-{}", std::process::id(), n));
+    std::fs::create_dir(&path)?;
+    TEMP_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(path.clone());
+    Ok(path)
+}
+
+fn fs_result<T>(r: std::io::Result<T>, what: String, f: impl FnOnce(T) -> Value) -> Value {
+    match r {
+        Ok(v) => Value::Ok(Box::new(f(v))),
+        Err(e) => Value::Err(Box::new(Value::str(format!("{what}: {e}")))),
+    }
+}
+
+#[cfg(unix)]
+fn permissions_text(p: &std::fs::Permissions) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    format!("{:o}", p.mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+fn permissions_text(p: &std::fs::Permissions) -> String {
+    if p.readonly() { "read-only" } else { "writable" }.to_string()
+}
+
+/// Drops `.` and resolves `..` without touching the disk.
+fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        std::path::PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+/// The directory before the first wildcard, used as the root of a `glob` search.
+fn glob_base(pattern: &str) -> std::path::PathBuf {
+    let mut base = std::path::PathBuf::new();
+    for part in std::path::Path::new(pattern).components() {
+        let name = part.as_os_str().to_string_lossy();
+        if name.contains('*') || name.contains('?') {
+            break;
+        }
+        base.push(part.as_os_str());
+    }
+    if base.as_os_str().is_empty() {
+        std::path::PathBuf::from(".")
+    } else {
+        base
+    }
+}
+
+/// `*` and `?` never cross a `/`; `**` does. A recursive matcher is enough for a glob short enough
+/// to be typed by a person.
+fn glob_match(pattern: &[char], path: &[char]) -> bool {
+    match pattern.first() {
+        None => path.is_empty(),
+        Some('*') if pattern.get(1) == Some(&'*') => {
+            (0..=path.len()).any(|i| glob_match(&pattern[2..], &path[i..]))
+        }
+        Some('*') => (0..=path.len())
+            .take_while(|&i| i == 0 || path.get(i - 1) != Some(&'/'))
+            .any(|i| glob_match(&pattern[1..], &path[i..])),
+        Some('?') => {
+            !path.is_empty() && path[0] != '/' && glob_match(&pattern[1..], &path[1..])
+        }
+        Some(c) => !path.is_empty() && path[0] == *c && glob_match(&pattern[1..], &path[1..]),
+    }
+}
+
+/// Every entry under `dir`, directories included, as `prefix/name/...` (links are not followed).
+fn glob_walk(dir: &std::path::Path, prefix: &str, out: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let shown = format!("{}/{name}", prefix.trim_end_matches('/'));
+        let is_dir = entry.file_type()?.is_dir();
+        out.push(shown.clone());
+        if is_dir {
+            glob_walk(&entry.path(), &shown, out)?;
+        }
+    }
+    Ok(())
 }
 
 /// The names in a directory, sorted.

@@ -1,6 +1,6 @@
 //! Runtime values and their JSON conversion.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -10,8 +10,14 @@ use telvax_hir::{Prim, Ty};
 
 /// A fast hasher for the short names the interpreter looks up on every call (FNV-1a). The default
 /// one is built to resist attackers who choose the keys, and these keys come from the program.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct NameHasher(u64);
+
+impl Default for NameHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
 
 impl std::hash::Hasher for NameHasher {
     fn finish(&self) -> u64 {
@@ -19,16 +25,37 @@ impl std::hash::Hasher for NameHasher {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        let mut h = if self.0 == 0 {
-            0xcbf29ce484222325
-        } else {
-            self.0
-        };
         for b in bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x100000001b3);
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
         }
-        self.0 = h;
+    }
+
+    // The default methods hash each integer byte by byte. A Set[Int] hashes two of them per
+    // lookup (the variant and the value), so combine each in one multiply instead.
+    fn write_u64(&mut self, i: u64) {
+        self.0 ^= i;
+        self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_i64(&mut self, i: i64) {
+        self.write_u64(i as u64);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    fn write_isize(&mut self, i: isize) {
+        self.write_u64(i as u64);
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_i32(&mut self, i: i32) {
+        self.write_u64(i as u64);
     }
 }
 
@@ -159,6 +186,12 @@ pub enum MapKey {
     /// The enum and the variant.
     /// The enum, where it declares the variant, and the variant: keys go in the order declared.
     Variant(Arc<str>, u32, Arc<str>),
+    /// A tuple key, with the keys of its parts.
+    Tuple(Arc<Vec<MapKey>>),
+    /// A struct key: its type and its field names and keys, in declaration order.
+    Struct(Arc<str>, Arc<Vec<(Arc<str>, MapKey)>>),
+    /// An enum key whose variant holds values.
+    EnumWith(Arc<str>, u32, Arc<str>, Arc<Vec<MapKey>>),
 }
 
 impl MapKey {
@@ -168,15 +201,40 @@ impl MapKey {
             Value::Int(i) => Ok(MapKey::Int(*i)),
             Value::Str(s) => Ok(MapKey::Str(s.clone())),
             Value::Enum(e) if e.name != "Option" && e.fields.is_empty() => Ok(MapKey::Variant(
-                (&*e.name).into(),
+                e.name.to_string().into(),
                 e.index,
-                (&*e.variant).into(),
+                e.variant.to_string().into(),
             )),
-            Value::Enum(e) if e.name != "Option" => Err(format!(
-                "a Map key that is an enum cannot have values, found {v}"
+            Value::Enum(e) if e.name != "Option" => Ok(MapKey::EnumWith(
+                e.name.to_string().into(),
+                e.index,
+                e.variant.to_string().into(),
+                Arc::new(
+                    e.fields
+                        .iter()
+                        .map(MapKey::from_value)
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
+            )),
+            Value::Tuple(items) => Ok(MapKey::Tuple(Arc::new(
+                items
+                    .iter()
+                    .map(MapKey::from_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ))),
+            Value::Struct(s) => Ok(MapKey::Struct(
+                s.name.clone().into(),
+                Arc::new(
+                    s.fields
+                        .iter()
+                        .map(|(name, value)| {
+                            MapKey::from_value(value).map(|key| (name.clone().into(), key))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
             )),
             other => Err(format!(
-                "a Map key must be a Text, an Int, a Bool or a variant without values, found {}",
+                "a Map key must be a Text, an Int, a Bool, an enum, a tuple or a struct, found {}",
                 other.type_name()
             )),
         }
@@ -193,6 +251,22 @@ impl MapKey {
                 index: *index,
                 fields: Default::default(),
             })),
+            MapKey::Tuple(parts) => Value::Tuple(Arc::new(
+                parts.iter().map(|k| k.to_value()).collect(),
+            )),
+            MapKey::Struct(name, fields) => Value::Struct(Arc::new(StructVal {
+                name: name.to_string(),
+                fields: fields
+                    .iter()
+                    .map(|(n, k)| (n.to_string(), k.to_value()))
+                    .collect(),
+            })),
+            MapKey::EnumWith(name, index, variant, fields) => Value::Enum(Arc::new(EnumVal {
+                name: name.to_string().into(),
+                variant: variant.to_string().into(),
+                index: *index,
+                fields: fields.iter().map(|k| k.to_value()).collect(),
+            })),
         }
     }
 
@@ -203,6 +277,8 @@ impl MapKey {
             MapKey::Int(i) => i.to_string(),
             MapKey::Str(s) => s.to_string(),
             MapKey::Variant(_, _, variant) => variant.to_string(),
+            // JSON objects only have string keys: a composite key is shown by its structure.
+            key => format!("{key:?}"),
         }
     }
 }
@@ -300,6 +376,139 @@ impl MapVal {
     }
 }
 
+/// A `Set[T]`: a reference value like `Map`, so copies share the same elements. Membership is a
+/// hash lookup; the key order used by `to_list`, `show` and JSON is built only when it is read.
+#[derive(Debug, Default)]
+pub struct SetVal(RwLock<SetData>);
+
+/// The hash table behind a `Set`; exposed so set algebra combines two tables directly.
+pub type SetIndex = HashSet<MapKey, std::hash::BuildHasherDefault<NameHasher>>;
+
+#[derive(Debug, Default)]
+struct SetData {
+    items: SetIndex,
+    /// `items` in key order, built on demand and thrown away on the next change.
+    ordered: Option<Vec<MapKey>>,
+}
+
+impl SetVal {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, SetData> {
+        self.0.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn insert(&self, item: MapKey) {
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        data.items.insert(item);
+    }
+
+    /// Inserts a list of program values in one lock and one pass: no intermediate `Vec<MapKey>`.
+    pub fn insert_values(&self, items: &[Value]) -> Result<(), String> {
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        for item in items {
+            data.items.insert(MapKey::from_value(item)?);
+        }
+        Ok(())
+    }
+
+    pub fn contains_values(&self, items: &[Value]) -> Result<Vec<bool>, String> {
+        let data = self.read();
+        items
+            .iter()
+            .map(|v| MapKey::from_value(v).map(|k| data.items.contains(&k)))
+            .collect()
+    }
+
+    pub fn count_values(&self, items: &[Value]) -> Result<u64, String> {
+        let data = self.read();
+        let mut count = 0u64;
+        for item in items {
+            count += u64::from(data.items.contains(&MapKey::from_value(item)?));
+        }
+        Ok(count)
+    }
+
+    /// One write lock for a whole batch, instead of one per item.
+    pub fn insert_all(&self, items: impl IntoIterator<Item = MapKey>) {
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        data.items.extend(items);
+    }
+
+    pub fn remove(&self, item: &MapKey) {
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        data.items.remove(item);
+    }
+
+    pub fn contains(&self, item: &MapKey) -> bool {
+        self.read().items.contains(item)
+    }
+
+    pub fn len(&self) -> usize {
+        self.read().items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.read().items.is_empty()
+    }
+
+    /// The elements in key order, for `to_list`, `show`, JSON and equality.
+    pub fn items(&self) -> Vec<MapKey> {
+        {
+            let data = self.read();
+            if let Some(ordered) = &data.ordered {
+                return ordered.clone();
+            }
+        }
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if data.ordered.is_none() {
+            let mut ordered: Vec<MapKey> = data.items.iter().cloned().collect();
+            ordered.sort();
+            data.ordered = Some(ordered);
+        }
+        data.ordered.clone().unwrap_or_default()
+    }
+
+    /// Each operation builds one new hash table; it never clones a whole table to then insert it
+    /// into another. Both locks are held for the duration of the operation.
+    pub fn union(&self, other: &SetVal) -> SetVal {
+        let (a, b) = (self.read(), other.read());
+        let mut items = SetIndex::with_capacity_and_hasher(a.items.len() + b.items.len(), Default::default());
+        items.extend(a.items.iter().cloned());
+        items.extend(b.items.iter().cloned());
+        SetVal::from_index(items)
+    }
+
+    pub fn intersection(&self, other: &SetVal) -> SetVal {
+        let (a, b) = (self.read(), other.read());
+        let mut items =
+            SetIndex::with_capacity_and_hasher(a.items.len().min(b.items.len()), Default::default());
+        items.extend(a.items.iter().filter(|k| b.items.contains(*k)).cloned());
+        SetVal::from_index(items)
+    }
+
+    pub fn difference(&self, other: &SetVal) -> SetVal {
+        let (a, b) = (self.read(), other.read());
+        let mut items = SetIndex::with_capacity_and_hasher(a.items.len(), Default::default());
+        items.extend(a.items.iter().filter(|k| !b.items.contains(*k)).cloned());
+        SetVal::from_index(items)
+    }
+
+    pub fn is_subset(&self, other: &SetVal) -> bool {
+        let (a, b) = (self.read(), other.read());
+        a.items.iter().all(|k| b.items.contains(k))
+    }
+
+    fn from_index(items: SetIndex) -> SetVal {
+        SetVal(RwLock::new(SetData {
+            items,
+            ordered: None,
+        }))
+    }
+}
+
 /// Shared, mutable element storage of a `Vec`.
 #[derive(Debug, Default)]
 pub struct VecVal(RwLock<Vec<Value>>);
@@ -380,7 +589,31 @@ impl VecVal {
         }
     }
 
+    /// Inserts `v` at `i`, shifting the rest; `false` when `i` is past the end.
+    pub fn insert_at(&self, i: usize, v: Value) -> bool {
+        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if i > items.len() {
+            return false;
+        }
+        items.insert(i, v);
+        true
+    }
+
+    /// Removes and returns element `i`; `None` when out of bounds.
+    pub fn remove_at(&self, i: usize) -> Option<Value> {
+        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if i >= items.len() {
+            return None;
+        }
+        Some(items.remove(i))
+    }
+
     /// A copy of the current elements.
+    /// Reads the elements without copying the list, for bulk operations.
+    pub fn with_slice<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
+        f(&self.read())
+    }
+
     pub fn snapshot(&self) -> Vec<Value> {
         self.read().clone()
     }
@@ -421,6 +654,8 @@ pub enum Value {
     Struct(Arc<StructVal>),
     Enum(Arc<EnumVal>),
     Map(Arc<MapVal>),
+    /// `Set[T]`: unique values with a `Map` key's types.
+    Set(Arc<SetVal>),
     /// Two or more values; the fields are numbered (`pair.0`).
     Tuple(Arc<Vec<Value>>),
     Tensor(Arc<TensorVal>),
@@ -472,6 +707,17 @@ impl Value {
             m.insert(k, v);
         }
         Value::Map(Arc::new(m))
+    }
+
+    pub fn set(items: Vec<MapKey>) -> Value {
+        let s = SetVal::default();
+        s.insert_all(items);
+        Value::Set(Arc::new(s))
+    }
+
+    /// A set from the result of set algebra, which already built the hash table.
+    pub fn set_from_val(s: SetVal) -> Value {
+        Value::Set(Arc::new(s))
     }
 }
 
@@ -656,6 +902,8 @@ pub enum Native {
     Cache(Arc<CacheVal>),
     /// A random number generator with a seed (`std.random.Generator.new`).
     Generator(Arc<GeneratorVal>),
+    /// A length of time in seconds (`std.time.duration`).
+    Duration(f64),
     /// A sequence of bytes (`std.bytes`): a file of any kind, a hash, a body. It does not change.
     Bytes(Arc<Vec<u8>>),
     /// A matrix in compressed sparse row form (`std.sparse`).
@@ -971,6 +1219,7 @@ impl Value {
             Value::Enum(e) if e.name == "Option" => "Option",
             Value::Enum(_) => "enum",
             Value::Map(_) => "Map",
+            Value::Set(_) => "Set",
             Value::Tuple(_) => "tuple",
             Value::Tensor(_) => "Tensor",
             Value::Table(_) => "Table",
@@ -1018,6 +1267,7 @@ impl Value {
                         .zip(&b)
                         .all(|((k1, v1), (k2, v2))| k1 == k2 && v1.equals(v2))
             }
+            (Value::Set(a), Value::Set(b)) => a.items() == b.items(),
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
             (Value::Table(a), Value::Table(b)) => a.schema == b.schema && a.batch == b.batch,
             (Value::Ok(a), Value::Ok(b)) | (Value::Err(a), Value::Err(b)) => a.equals(b),
@@ -1047,6 +1297,7 @@ impl Value {
                 None => Json::Null,
             },
             Value::Tuple(items) => Json::Array(items.iter().map(Value::to_json).collect()),
+            Value::Set(s) => Json::Array(s.items().iter().map(|k| k.to_value().to_json()).collect()),
             Value::Native(Native::Json(j)) => (**j).clone(),
             Value::Map(m) => Json::Object(
                 m.entries()
@@ -1110,6 +1361,7 @@ impl Value {
             Value::Task(_) => "<task>".to_string(),
             Value::Func(name) => format!("<fn {name}>"),
             Value::Native(Native::Bytes(b)) => format!("Bytes({})", b.len()),
+            Value::Native(Native::Duration(s)) => format!("Duration({s}s)"),
             Value::Native(Native::Json(j)) => j.to_string(),
             Value::Native(Native::Features(f)) => {
                 format!(

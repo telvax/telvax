@@ -16,6 +16,8 @@ pub struct Options {
     pub seed: Option<String>,
     pub live: bool,
     pub allow: telvax_runtime::Caps,
+    /// The interpreter's call depth limit; `0` keeps the default or `TELVAX_MAX_DEPTH`.
+    pub max_depth: usize,
     pub quantize: telvax_hir::Quantization,
     pub device: telvax_runtime::Device,
     /// Serve `GET /metrics`.
@@ -127,6 +129,7 @@ impl Options {
             seed: None,
             live: false,
             allow: telvax_runtime::Caps::ALL,
+            max_depth: 0,
             quantize: telvax_hir::Quantization::None,
             device: telvax_runtime::Device::Cpu,
             metrics: on("metrics") || env_flag("TELVAX_METRICS"),
@@ -201,6 +204,12 @@ impl Options {
             if *flag == "--allow" {
                 let (c, _) = crate::take_allow(&["--allow", it.next().copied().unwrap_or("")])?;
                 opts.allow = c;
+                continue;
+            }
+            if *flag == "--max-depth" {
+                let (d, _) =
+                    crate::take_max_depth(&["--max-depth", it.next().copied().unwrap_or("")])?;
+                opts.max_depth = d;
                 continue;
             }
             if *flag == "--quantize" {
@@ -455,9 +464,13 @@ pub fn run(
     if routes.is_empty() {
         return failed("no `@endpoint` functions found, nothing to serve");
     }
-    let interp = Interp::with_caps(program, opts.live, opts.allow)
+    // A service runs other people's requests: it must never start another program on the host.
+    let allow = opts.allow.without(telvax_runtime::Capability::Process);
+    let max_depth = opts.max_depth;
+    let interp = Interp::with_caps(program, opts.live, allow)
         .or_else(|e| failed(e.to_string()))?
         .into_shared();
+    interp.set_max_depth(max_depth);
     interp.set_quantization(opts.quantize);
     interp.set_device(opts.device);
     if let Some((workers, image)) = cluster {

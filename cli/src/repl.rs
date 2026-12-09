@@ -13,7 +13,7 @@ use rustyline::validate::Validator;
 use rustyline::{Context, Editor, Helper};
 use telvax_repl::{Outcome, Session};
 
-use super::{CliError, failed, take_allow};
+use super::{CliError, failed, take_allow, take_max_depth};
 
 const HELP: &str = "\
 Type a definition (fn, type, enum, trait, extend, import), a variable (let, var), a statement
@@ -65,8 +65,10 @@ impl Helper for Completion {}
 /// `telvax repl [file.tvx...] [--allow list]`
 pub fn run(args: &[&str]) -> Result<(), CliError> {
     let (caps, files) = take_allow(args)?;
+    let (max_depth, files) = take_max_depth(&files)?;
     let session = Rc::new(RefCell::new(Session::printing()));
     session.borrow_mut().set_caps(caps);
+    session.borrow_mut().set_max_depth(max_depth);
     for file in files {
         load(&session, file)?;
     }

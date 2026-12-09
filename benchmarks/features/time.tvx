@@ -1,0 +1,15 @@
+# The std.time benchmark: date arithmetic and an IANA zone lookup per item.
+fn time_work(n: Int) -> Int:
+    let base: Float = 1_700_000_000.0
+    var sum = 0
+    var i = 0
+    while i < n:
+        let t = std.time.add_days(base, i)
+        sum += std.time.year(t) + std.time.month(t) + std.time.day(t) + std.time.hour(t)
+        match std.time.zone_offset(t, "America/Sao_Paulo"):
+            case Ok(_):
+                sum += 1
+            case Err(_):
+                sum -= 1
+        i += 1
+    sum

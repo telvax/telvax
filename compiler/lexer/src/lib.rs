@@ -109,6 +109,10 @@ pub enum Token<'src> {
     // Operators
     #[token("|>")]
     Pipe,
+    #[token("<<")]
+    Shl,
+    #[token(">>")]
+    Shr,
     #[token("...")]
     Ellipsis,
     #[token("**")]
@@ -145,6 +149,12 @@ pub enum Token<'src> {
     Gt,
     #[token("|")]
     Bar,
+    #[token("&")]
+    Amp,
+    #[token("^")]
+    Caret,
+    #[token("~")]
+    Tilde,
     #[token("+")]
     Plus,
     #[token("-")]
@@ -224,6 +234,8 @@ impl std::fmt::Display for Token<'_> {
             Ident(s) | MacroOpen(s) | Int(s) | Float(s) | Str(s) | TStr(s) | RStr(s) | FStr(s)
             | FTStr(s) => s,
             Pipe => "|>",
+            Shl => "<<",
+            Shr => ">>",
             Ellipsis => "...",
             StarStar => "**",
             SlashSlash => "//",
@@ -242,6 +254,9 @@ impl std::fmt::Display for Token<'_> {
             Lt => "<",
             Gt => ">",
             Bar => "|",
+            Amp => "&",
+            Caret => "^",
+            Tilde => "~",
             Plus => "+",
             Minus => "-",
             Star => "*",

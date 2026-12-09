@@ -284,8 +284,51 @@ fn is_param_segment(seg: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '_')
 }
 
+/// An arithmetic method with an explicit overflow behaviour.
+/// Whether a type can be used as a `Map` key: numbers (not floats), text, bools and any tuple,
+/// struct or enum whose fields are themselves allowed as keys.
+impl Checker {
+    fn key_type_ok(&self, ty: &Ty) -> bool {
+        match self.resolve(ty) {
+            Ty::Prim(p) => !p.is_float(),
+            Ty::Tuple(parts) => parts.iter().all(|t| self.key_type_ok(t)),
+            Ty::Struct(name) => self
+                .struct_fields
+                .get(&name)
+                .is_none_or(|fields| fields.iter().all(|(_, t)| self.key_type_ok(t))),
+            Ty::Enum(name) => self
+                .enums
+                .get(&name)
+                .is_none_or(|vs| vs.iter().all(|(_, fields)| fields.iter().all(|t| self.key_type_ok(t)))),
+            Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
+            _ => false,
+        }
+    }
+}
+
+fn int_math_method(name: &str) -> bool {
+    matches!(
+        name,
+        "checked_add"
+            | "checked_sub"
+            | "checked_mul"
+            | "checked_div"
+            | "checked_rem"
+            | "wrapping_add"
+            | "wrapping_sub"
+            | "wrapping_mul"
+            | "wrapping_div"
+            | "wrapping_rem"
+            | "saturating_add"
+            | "saturating_sub"
+            | "saturating_mul"
+    )
+}
+
 fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
     match ty {
+        Ty::Prim(p) if p.is_int() && int_math_method(name) => Some("math"),
+        Ty::IntVar(_) if int_math_method(name) => Some("math"),
         Ty::Tensor { .. }
             if matches!(
                 name,
@@ -298,6 +341,14 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "sigmoid"
                     | "ln"
                     | "exp"
+                    | "asin"
+                    | "acos"
+                    | "atan"
+                    | "sinh"
+                    | "cosh"
+                    | "tanh"
+                    | "cbrt"
+                    | "sign"
                     | "softmax"
                     | "sum"
                     | "mean"
@@ -350,9 +401,46 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "min"
                     | "max"
                     | "skip"
+                    | "insert"
+                    | "remove"
+                    | "append"
+                    | "push_all"
+                    | "unique"
+                    | "flat_map"
+                    | "group_by"
+                    | "sort_by"
+                    | "sort_by_key"
+                    | "index_of"
+                    | "chunks"
+                    | "windows"
+                    | "min_by"
+                    | "max_by"
             ) =>
         {
             Some("iter")
+        }
+        Ty::Map(..) if matches!(name, "get_or" | "update") => Some("map"),
+        // The Set methods are functions in `std.set`; the receiver becomes their first argument,
+        // so `s.insert(x)` is `std.set.insert(s, x)` and takes one argument at the call site.
+        Ty::Set(..)
+            if matches!(
+                name,
+                "insert"
+                    | "insert_all"
+                    | "remove"
+                    | "contains"
+                    | "contains_all"
+                    | "count_present"
+                    | "len"
+                    | "is_empty"
+                    | "to_list"
+                    | "union"
+                    | "intersection"
+                    | "difference"
+                    | "is_subset"
+            ) =>
+        {
+            Some("set")
         }
         Ty::Vec(_) if name == "join" => Some("string"),
         Ty::Vec(_) if name == "slice" => Some("iter"),
@@ -1550,12 +1638,12 @@ impl Checker {
             "Map" => match type_args.as_slice() {
                 [k, v] if t.args.len() == 2 => {
                     let key = self.resolve_type(k);
-                    if !matches!(&key, Ty::Prim(p) if p.is_int() || p.is_text() || *p == Prim::Bool)
-                        && !matches!(key, Ty::Unknown)
-                    {
+                    if !self.key_type_ok(&key) {
                         self.err(
                             k.span.clone(),
-                            format!("`Map` keys must be a Text, an Int or a Bool, found `{key}`"),
+                            format!(
+                                "`Map` keys must be a Text, an Int, a Bool, an enum, a tuple or a struct, found `{key}`"
+                            ),
                         );
                     }
                     Ty::Map(Box::new(key), Box::new(self.resolve_type(v)))
@@ -1564,6 +1652,28 @@ impl Checker {
                     self.err(
                         t.span.clone(),
                         "`Map` takes two type arguments: `Map[K, V]`",
+                    );
+                    Ty::Unknown
+                }
+            },
+            // A Set has the element types of a Map key and keeps the same deterministic order.
+            "Set" => match type_args.as_slice() {
+                [item] if t.args.len() == 1 => {
+                    let element = self.resolve_type(item);
+                    if !self.key_type_ok(&element) {
+                        self.err(
+                            item.span.clone(),
+                            format!(
+                                "`Set` elements must be a Text, an Int, a Bool, an enum, a tuple or a struct, found `{element}`"
+                            ),
+                        );
+                    }
+                    Ty::Set(Box::new(element))
+                }
+                _ => {
+                    self.err(
+                        t.span.clone(),
+                        "`Set` takes one type argument: `Set[T]`",
                     );
                     Ty::Unknown
                 }
@@ -1624,7 +1734,7 @@ impl Checker {
             _ => {
                 let mut known: Vec<&str> = vec![
                     "Int", "Float", "Text", "Bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
-                    "u64", "f32", "f64", "List", "Map", "Tensor", "Table", "Result",
+                    "u64", "f32", "f64", "List", "Map", "Set", "Tensor", "Table", "Result",
                 ];
                 known.extend(self.struct_fields.keys().map(String::as_str));
                 known.extend(self.enums.keys().map(String::as_str));
@@ -1637,6 +1747,7 @@ impl Checker {
                     "bool" | "boolean" => Some("Bool".to_string()),
                     "list" | "array" => Some("List".to_string()),
                     "dict" | "map" | "hashmap" => Some("Map".to_string()),
+                    "set" | "hashset" => Some("Set".to_string()),
                     _ => closest(name, known).map(str::to_string),
                 };
                 self.err_hint(
@@ -2062,6 +2173,7 @@ impl Checker {
             Ty::Cache(t) => Ty::Cache(Box::new(self.resolve(t))),
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| self.resolve(t)).collect()),
             Ty::Map(k, v) => Ty::Map(Box::new(self.resolve(k)), Box::new(self.resolve(v))),
+            Ty::Set(t) => Ty::Set(Box::new(self.resolve(t))),
             Ty::Fn(ps, r) => Ty::Fn(
                 ps.iter().map(|p| self.resolve(p)).collect(),
                 Box::new(self.resolve(r)),
@@ -2119,6 +2231,7 @@ impl Checker {
                 Box::new(self.finalize_ty(&k)),
                 Box::new(self.finalize_ty(&v)),
             ),
+            Ty::Set(t) => Ty::Set(Box::new(self.finalize_ty(&t))),
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.finalize_ty(&a)),
                 Box::new(self.finalize_ty(&b)),
@@ -2168,6 +2281,7 @@ impl Checker {
                 let ok = self.unify(k1, k2);
                 self.unify(v1, v2) && ok
             }
+            (Ty::Set(a), Ty::Set(b)) => self.unify(a, b),
             (Ty::Result(a1, b1), Ty::Result(a2, b2)) => {
                 let ok = self.unify(a1, a2);
                 self.unify(b1, b2) && ok
@@ -2869,6 +2983,8 @@ impl Checker {
                     (_, Ty::Unknown) => true,
                     (ast::UnOp::Neg, Ty::IntVar(_) | Ty::FloatVar(_)) => true,
                     (ast::UnOp::Neg, Ty::Prim(p)) => p.is_numeric(),
+                    (ast::UnOp::BitNot, Ty::IntVar(_)) => true,
+                    (ast::UnOp::BitNot, Ty::Prim(p)) => p.is_int(),
                     (ast::UnOp::Not, Ty::Prim(Prim::Bool)) => true,
                     _ => false,
                 };
@@ -3158,7 +3274,11 @@ impl Checker {
                 });
                 // `Vec` and `Map` are shared, so changing their elements from a closure is seen
                 // outside; any other captured value is a copy.
-                if captured && !matches!(self.resolve(&ty), Ty::Vec(_) | Ty::Map(..) | Ty::Unknown)
+                if captured
+                    && !matches!(
+                        self.resolve(&ty),
+                        Ty::Vec(_) | Ty::Map(..) | Ty::Set(..) | Ty::Unknown
+                    )
                 {
                     self.diags.push(
                         Diagnostic::error(
@@ -3361,15 +3481,20 @@ impl Checker {
             ast::ForIter::Expr(v) => {
                 let diags_before = self.diags.len();
                 let mut v = self.expr(v, None);
-                // `for key in m` goes over the keys, as in Python.
-                if matches!(self.resolve(&v.ty), Ty::Map(..)) && self.diags.len() == diags_before {
+                // `for key in m` goes over the keys, `for x in s` over the items, as in Python.
+                let iteration = match self.resolve(&v.ty) {
+                    Ty::Map(..) => Some("keys"),
+                    Ty::Set(..) => Some("to_list"),
+                    _ => None,
+                };
+                if let Some(method) = iteration.filter(|_| self.diags.len() == diags_before) {
                     let keys = ast::Expr {
                         node: ast::ExprKind::Call {
                             callee: Box::new(ast::Expr {
                                 node: ast::ExprKind::Field {
                                     base: Box::new(iter_source(iter)),
                                     name: ast::Ident {
-                                        node: "keys".into(),
+                                        node: method.into(),
                                         span: v.span.clone(),
                                     },
                                 },
@@ -3412,7 +3537,7 @@ impl Checker {
     fn has_param(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Param(_) => true,
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) => self.has_param(t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => self.has_param(t),
             Ty::Result(a, b) | Ty::Map(a, b) => self.has_param(a) || self.has_param(b),
             Ty::Tuple(items) => items.iter().any(|t| self.has_param(t)),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_param(p)) || self.has_param(r),
@@ -3433,6 +3558,7 @@ impl Checker {
             Ty::Option(t) => Ty::Option(Box::new(self.subst_params(t, bind))),
             Ty::Task(t) => Ty::Task(Box::new(self.subst_params(t, bind))),
             Ty::Cache(t) => Ty::Cache(Box::new(self.subst_params(t, bind))),
+            Ty::Set(t) => Ty::Set(Box::new(self.subst_params(t, bind))),
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.subst_params(a, bind)),
                 Box::new(self.subst_params(b, bind)),
@@ -3473,7 +3599,8 @@ impl Checker {
             (Ty::Vec(d), Ty::Vec(a))
             | (Ty::Option(d), Ty::Option(a))
             | (Ty::Task(d), Ty::Task(a))
-            | (Ty::Cache(d), Ty::Cache(a)) => {
+            | (Ty::Cache(d), Ty::Cache(a))
+            | (Ty::Set(d), Ty::Set(a)) => {
                 self.infer_params(d, a, bind);
             }
             (Ty::Result(d1, d2), Ty::Result(a1, a2)) | (Ty::Map(d1, d2), Ty::Map(a1, a2)) => {
@@ -4145,7 +4272,9 @@ impl Checker {
     fn has_literal_var(&self, ty: &Ty) -> bool {
         match self.resolve(ty) {
             Ty::IntVar(_) | Ty::FloatVar(_) => true,
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) => self.has_literal_var(&t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
+                self.has_literal_var(&t)
+            }
             Ty::Result(a, b) | Ty::Map(a, b) => {
                 self.has_literal_var(&a) || self.has_literal_var(&b)
             }
@@ -4160,7 +4289,7 @@ impl Checker {
     fn type_size(&self, ty: &Ty) -> usize {
         let sum = |tys: &[&Ty]| tys.iter().map(|t| self.type_size(t)).sum::<usize>();
         1 + match ty {
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) => self.type_size(t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => self.type_size(t),
             Ty::Tensor { elem, .. } => self.type_size(elem),
             Ty::Result(a, b) | Ty::Map(a, b) => sum(&[a, b]),
             Ty::Tuple(items) => items.iter().map(|t| self.type_size(t)).sum(),
@@ -4347,6 +4476,7 @@ impl Checker {
             Ty::Option(t) => Ty::Option(Box::new(go(t))),
             Ty::Task(t) => Ty::Task(Box::new(go(t))),
             Ty::Cache(t) => Ty::Cache(Box::new(go(t))),
+            Ty::Set(t) => Ty::Set(Box::new(go(t))),
             Ty::Result(a, b) => Ty::Result(Box::new(go(a)), Box::new(go(b))),
             Ty::Map(k, v) => Ty::Map(Box::new(go(k)), Box::new(go(v))),
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(go).collect()),
@@ -5634,7 +5764,30 @@ impl Checker {
             Ty::Prim(p) if p.is_text() => match n {
                 "is_empty" => Ty::Fn(vec![], Box::new(Ty::bool())),
                 "len" => Ty::Fn(vec![], Box::new(Ty::Prim(Prim::U64))),
-                "trim" | "to_lowercase" | "to_uppercase" => Ty::Fn(vec![], Box::new(Ty::str())),
+                "trim"
+                | "trim_start"
+                | "trim_end"
+                | "to_lowercase"
+                | "to_uppercase"
+                | "to_title" => Ty::Fn(vec![], Box::new(Ty::str())),
+                "is_digit" | "is_alpha" | "is_upper" => Ty::Fn(vec![], Box::new(Ty::bool())),
+                "strip_prefix" | "strip_suffix" => Ty::Fn(
+                    vec![Ty::str()],
+                    Box::new(Ty::Option(Box::new(Ty::str()))),
+                ),
+                "split_once" => Ty::Fn(
+                    vec![Ty::str()],
+                    Box::new(Ty::Option(Box::new(Ty::Tuple(vec![
+                        Ty::str(),
+                        Ty::str(),
+                    ])))),
+                ),
+                "rsplit" => Ty::Fn(vec![Ty::str()], Box::new(Ty::Vec(Box::new(Ty::str())))),
+                "pad_left" | "pad_right" => {
+                    let n = self.fresh(false);
+                    Ty::Fn(vec![n, Ty::str()], Box::new(Ty::str()))
+                }
+                "count" => Ty::Fn(vec![Ty::str()], Box::new(Ty::Prim(Prim::U64))),
                 "contains" | "starts_with" | "ends_with" => {
                     Ty::Fn(vec![Ty::str()], Box::new(Ty::bool()))
                 }
@@ -5680,6 +5833,11 @@ impl Checker {
                 }
             },
             Ty::Result(..) => {
+                let shown = base.ty.to_string();
+                let all = stdlib::builtin_method_names(&base.ty);
+                self.no_method(name, &shown, &all)
+            }
+            Ty::Set(_) => {
                 let shown = base.ty.to_string();
                 let all = stdlib::builtin_method_names(&base.ty);
                 self.no_method(name, &shown, &all)
@@ -6590,6 +6748,24 @@ impl Checker {
                     Ty::Unknown
                 } else if l.ty == Ty::Unknown {
                     r.ty.clone()
+                } else {
+                    l.ty.clone()
+                }
+            }
+            BitAnd | BitOr | BitXor | Shl | Shr => {
+                let is_int = |t: &Ty| {
+                    matches!(t, Ty::Prim(p) if p.is_int())
+                        || matches!(t, Ty::IntVar(_) | Ty::Unknown)
+                };
+                if compatible && !is_int(&l.ty) {
+                    self.err(
+                        span.clone(),
+                        format!("bit operations need integers, found `{}`", l.ty),
+                    );
+                    reported = true;
+                }
+                if reported {
+                    Ty::Unknown
                 } else {
                     l.ty.clone()
                 }

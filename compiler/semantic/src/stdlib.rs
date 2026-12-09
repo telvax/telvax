@@ -228,6 +228,259 @@ fn take(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(t))
 }
 
+fn same_elem(t: &Ty, got: &Ty, arg: usize) -> Result<(), String> {
+    if t.accepts(got) {
+        Ok(())
+    } else {
+        Err(format!("argument {arg} must be `{t}`, found `{got}`"))
+    }
+}
+
+fn iter_insert(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let t = elem(args, 0)?;
+    want_int(args, 1)?;
+    same_elem(&t, &args[2], 3)?;
+    Ok(Ty::Unit)
+}
+
+fn iter_remove(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Option(Box::new(t)))
+}
+
+fn iter_append(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    same_elem(&t, &elem(args, 1)?, 2)?;
+    Ok(Ty::Unit)
+}
+
+fn iter_unique(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(vec_of(elem(args, 0)?))
+}
+
+fn iter_index_of(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    same_elem(&t, &args[1], 2)?;
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::U64))))
+}
+
+fn iter_chunks(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let t = elem(args, 0)?;
+    want_int(args, 1)?;
+    Ok(vec_of(vec_of(t)))
+}
+
+fn one_arg_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    if i == 1 {
+        Some(Ty::Fn(
+            vec![elem(prev, 0).ok()?],
+            Box::new(Ty::Unknown),
+        ))
+    } else {
+        None
+    }
+}
+
+fn iter_flat_map(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            Ok(match &**r {
+                Ty::Vec(inner) => vec_of((**inner).clone()),
+                _ => vec_of(Ty::Unknown),
+            })
+        }
+        Ty::Unknown => Ok(vec_of(Ty::Unknown)),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+/// The key of a `group_by` or `min_by`/`max_by` result must be one a `Map` can hold.
+fn map_key_type(t: &Ty, what: &str) -> Result<(), String> {
+    if map_key_ok(t) || matches!(t, Ty::Named(_)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the key of `{what}` must be a Text, an Int, a Bool, an enum, a tuple or a struct, found `{t}`"
+        ))
+    }
+}
+
+fn key_fn_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    one_arg_hint(i, prev)
+}
+
+fn iter_group_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            map_key_type(r, "group_by")?;
+            Ok(Ty::Map(Box::new((**r).clone()), Box::new(vec_of(item))))
+        }
+        Ty::Unknown => Ok(Ty::Map(
+            Box::new(Ty::Unknown),
+            Box::new(vec_of(item)),
+        )),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn sort_by_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    if i == 1 {
+        let item = elem(prev, 0).ok()?;
+        Some(Ty::Fn(
+            vec![item.clone(), item],
+            Box::new(Ty::bool()),
+        ))
+    } else {
+        None
+    }
+}
+
+fn iter_sort_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 2 => {
+            if !p.iter().all(|t| t.accepts(&item)) {
+                return Err(format!(
+                    "the comparison takes `{}` but the vector holds `{item}`",
+                    p[0]
+                ));
+            }
+            if !Ty::bool().accepts(r) {
+                return Err(format!("the comparison must give a Bool, found `{r}`"));
+            }
+            Ok(Ty::Unit)
+        }
+        Ty::Unknown => Ok(Ty::Unit),
+        other => Err(format!(
+            "argument 2 must be a two-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn iter_sort_by_key(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            map_key_type(r, "sort_by_key")?;
+            Ok(Ty::Unit)
+        }
+        Ty::Unknown => Ok(Ty::Unit),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn iter_min_max_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let item = elem(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !p[0].accepts(&item) {
+                return Err(format!(
+                    "the function takes `{}` but the vector holds `{item}`: mismatched element type",
+                    p[0]
+                ));
+            }
+            // min_by/max_by compare keys, which need an order; all the scalar keys have one.
+            map_key_type(r, "min_by / max_by")?;
+            Ok(Ty::Option(Box::new(item)))
+        }
+        Ty::Unknown => Ok(Ty::Option(Box::new(item))),
+        other => Err(format!(
+            "argument 2 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
+fn map_get_or(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    match &args[0] {
+        Ty::Map(k, v) => {
+            same_elem(k, &args[1], 2)?;
+            same_elem(v, &args[2], 3)?;
+            Ok((**v).clone())
+        }
+        other => Err(format!("argument 1 must be a `Map`, found `{other}`")),
+    }
+}
+
+fn map_update_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    if i == 2 {
+        let Ty::Map(_, v) = &prev[0] else { return None };
+        Some(Ty::Fn(
+            vec![Ty::Option(Box::new((**v).clone()))],
+            Box::new(Ty::Option(Box::new((**v).clone()))),
+        ))
+    } else {
+        None
+    }
+}
+
+fn map_update(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let Ty::Map(k, v) = &args[0] else {
+        return Err(format!("argument 1 must be a `Map`, found `{}`", args[0]));
+    };
+    same_elem(k, &args[1], 2)?;
+    match &args[2] {
+        Ty::Fn(p, r) if p.len() == 1 => {
+            if !Ty::Option(Box::new((**v).clone())).accepts(&p[0]) {
+                return Err(format!(
+                    "the function must take `{}?`, found `{}`",
+                    v, p[0]
+                ));
+            }
+            if !Ty::Option(Box::new((**v).clone())).accepts(r) {
+                return Err(format!(
+                    "the function must give `{}?`, found `{r}`",
+                    v
+                ));
+            }
+            Ok(Ty::Unit)
+        }
+        Ty::Unknown => Ok(Ty::Unit),
+        other => Err(format!(
+            "argument 3 must be a one-argument function, found `{other}`"
+        )),
+    }
+}
+
 fn bool_fn_over_vec(args: &[Ty], what: &str) -> Result<Ty, String> {
     arity(args, 2)?;
     let t = elem(args, 0)?;
@@ -369,7 +622,7 @@ fn collect(args: &[Ty]) -> Result<Ty, String> {
 
 fn print(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
-    want(args, 0, &s())?;
+    // As in Python, `print` shows any value, not only text.
     Ok(Ty::Unit)
 }
 
@@ -745,6 +998,60 @@ fn math_to_int(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want_number(args, 0)?;
     Ok(Ty::Prim(Prim::I64))
+}
+
+fn math_hypot(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_number(args, 0)?;
+    want_number(args, 1)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+/// A Float anywhere among the three bounds gives a Float; three Ints give an Int.
+fn math_clamp(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want_number(args, i)?;
+    }
+    Ok(if (0..3).any(|i| is_float_ty(&args[i])) {
+        Ty::Prim(Prim::F64)
+    } else {
+        args[0].clone()
+    })
+}
+
+fn math_int_unary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_int(args, 0)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn math_int_binary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn math_predicate(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_number(args, 0)?;
+    Ok(Ty::Prim(Prim::Bool))
+}
+
+/// `checked_*` gives an option: `None` when the result does not fit the integer's size.
+fn math_checked_binary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Option(Box::new(args[0].clone())))
+}
+
+fn math_wrapping_binary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(args[0].clone())
 }
 
 fn text_to_text(args: &[Ty]) -> Result<Ty, String> {
@@ -1563,17 +1870,31 @@ fn table_take(args: &[Ty]) -> Result<Ty, String> {
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
 
+/// Whether a type can be a time: seconds since 1970 (a number), an ISO `Date` or a `Timestamp`.
+fn time_arg_ok(ty: &Ty) -> bool {
+    match ty {
+        Ty::Prim(p) if p.is_numeric() || matches!(p, Prim::Date | Prim::Timestamp) => true,
+        t if is_dynamic(t) => true,
+        Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => true,
+        _ => false,
+    }
+}
+
+fn time_check_first(args: &[Ty]) -> Result<(), String> {
+    if time_arg_ok(&args[0]) {
+        Ok(())
+    } else {
+        Err(format!(
+            "argument 1 must be a `Timestamp`, a `Date` or seconds since 1970, found `{}`",
+            args[0]
+        ))
+    }
+}
+
 /// `weekday(t)`, `hour(t)` and `epoch(t)`: a time as seconds since 1970 (a number) or a `Date` or `Timestamp`.
 fn time_part(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
-    match &args[0] {
-        Ty::Prim(p) if p.is_numeric() || matches!(p, Prim::Date | Prim::Timestamp) => Ok(()),
-        t if is_dynamic(t) => Ok(()),
-        Ty::IntVar(_) => Ok(()),
-        other => Err(format!(
-            "argument 1 must be a `Timestamp`, a `Date` or seconds since 1970, found `{other}`"
-        )),
-    }?;
+    time_check_first(args)?;
     Ok(int())
 }
 
@@ -1660,10 +1981,130 @@ fn time_now(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Prim(Prim::F64))
 }
 
+/// The parts of a time: the same time as `weekday`, `hour` and `epoch` take, a number of seconds since
+/// 1970 or an ISO `Date`/`Timestamp` text (what a `Table` column holds).
+fn time_year_month_day(args: &[Ty]) -> Result<Ty, String> {
+    time_part(args)?;
+    Ok(int())
+}
+
+/// `date(year, month, day)` and `datetime(year, month, day, hour, minute, second)`: ISO text, the same
+/// representation as the `Date` and `Timestamp` columns of a `Table`.
+fn time_date(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Prim(Prim::Date))
+}
+
+fn time_datetime(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 6)?;
+    for i in 0..6 {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Prim(Prim::Timestamp))
+}
+
+/// `add_days(t, days)`: a day count on a `Date`, seconds on a number or a `Timestamp`.
+fn time_add_days(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let ty = match &args[0] {
+        Ty::Prim(Prim::Date) => Ty::Prim(Prim::Date),
+        Ty::Prim(Prim::Timestamp) => Ty::Prim(Prim::Timestamp),
+        Ty::Prim(p) if p.is_numeric() => float(),
+        Ty::Unknown | Ty::Never => Ty::Unknown,
+        other => {
+            return Err(format!(
+                "argument 1 must be a `Date`, a `Timestamp` or seconds since 1970, found `{other}`"
+            ))
+        }
+    };
+    want_int(args, 1)?;
+    Ok(ty)
+}
+
+/// `duration(seconds)`: a length of time. Its methods read the parts and do the arithmetic.
+fn time_duration(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_number(args, 0)?;
+    Ok(named("Duration"))
+}
+
+fn want_duration_ty(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Duration" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Duration`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+/// `add(t, duration)`: seconds since 1970 plus a `Duration`.
+fn time_add_duration(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    time_check_first(args)?;
+    want_duration_ty(args, 1)?;
+    Ok(float())
+}
+
+/// `zone_offset(t, zone)` and `from_zone(text, zone)`: `Result[Float, Text]`.
+fn time_zone_offset(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    time_check_first(args)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Prim(Prim::F64)), Box::new(s())))
+}
+
+/// `from_zone(text, zone)`: an RFC 3339 wall-clock time and an IANA zone.
+fn time_from_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Prim(Prim::F64)), Box::new(s())))
+}
+
+/// `in_zone(t, zone)` and `add_days_in_zone(t, days, zone)`: `Result[Text, Text]`.
+fn time_in_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    time_check_first(args)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(s()), Box::new(s())))
+}
+
+fn time_add_days_in_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    time_check_first(args)?;
+    want_int(args, 1)?;
+    want(args, 2, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Prim(Prim::F64)), Box::new(s())))
+}
+
+/// `Duration.seconds()`, `.minutes()`, `.hours()` and `.days()`: the length as a `Float`.
+fn duration_part(_args: &[Ty]) -> Result<Ty, String> {
+    Ok(float())
+}
+
+fn duration_arithmetic(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_duration_ty(args, 0)?;
+    Ok(named("Duration"))
+}
+
+fn duration_compare(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_duration_ty(args, 0)?;
+    Ok(int())
+}
+
 fn map_key_ok(t: &Ty) -> bool {
     match t {
         Ty::Prim(p) => !p.is_float(),
-        // The variants of an enum, when none of them holds a value (checked when the map is used).
+        Ty::Tuple(parts) => parts.iter().all(map_key_ok),
+        Ty::Struct(_) => true,
+        // The fields of a struct or an enum are checked where their declarations are known.
         Ty::Enum(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
         _ => false,
     }
@@ -1673,7 +2114,7 @@ fn map_from_entries(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     match elem(args, 0)? {
         Ty::Tuple(parts) if parts.len() == 2 && !map_key_ok(&parts[0]) => Err(format!(
-            "a `Map` key must be a `Text`, an integer, a `Bool` or an enum, found `{}`",
+            "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct, found `{}`",
             parts[0]
         )),
         Ty::Tuple(parts) if parts.len() == 2 => Ok(Ty::Map(
@@ -1891,12 +2332,142 @@ fn zeros_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
 
 fn map_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     match expected {
-        Ty::Map(..) | Ty::Unknown => Ok(expected.clone()),
+        Ty::Map(..) | Ty::Set(..) | Ty::Unknown => Ok(expected.clone()),
         other => Err(format!(
-            "`std.map.new()` and `{{}}` make a `Map[K, V]` but the context expects `{other}`; \
+            "`std.map.new()` and `{{}}` make a `Map[K, V]` or a `Set[T]` but the context expects `{other}`; \
              write `let m: Map[Text, Int] = {{}}`"
         )),
     }
+}
+
+fn set_elem(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Set(k) => Some((**k).clone()),
+        Ty::Unknown | Ty::Never => Some(Ty::Unknown),
+        _ => None,
+    }
+}
+
+fn set_of(args: &[Ty], i: usize) -> Result<Ty, String> {
+    set_elem(&args[i]).ok_or_else(|| {
+        format!("argument {} must be a `Set`, found `{}`", i + 1, args[i])
+    })
+}
+
+fn set_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    match expected {
+        Ty::Set(..) | Ty::Unknown => Ok(expected.clone()),
+        other => Err(format!(
+            "`std.set.new()` makes a `Set[T]` but the context expects `{other}`; \
+             write `let s: Set[Text] = std.set.new()`"
+        )),
+    }
+}
+
+fn set_from_items(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match elem(args, 0)? {
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        t if !map_key_ok(&t) => Err(format!(
+            "a `Set` element must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct, found `{t}`"
+        )),
+        t => Ok(Ty::Set(Box::new(t))),
+    }
+}
+
+fn set_two(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let (a, b) = (set_of(args, 0)?, set_of(args, 1)?);
+    if a.accepts(&b) || b.accepts(&a) {
+        Ok(Ty::Set(Box::new(a)))
+    } else {
+        Err(format!(
+            "the two sets hold different element types: `{}` and `{}`",
+            a, b
+        ))
+    }
+}
+
+fn set_insert(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let s = set_of(args, 0)?;
+    match s {
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        t => {
+            if !t.accepts(&args[1]) {
+                return Err(format!(
+                    "argument 2 must be a `{}`, found `{}`",
+                    t, args[1]
+                ));
+            }
+            Ok(Ty::Set(Box::new(t)))
+        }
+    }
+}
+
+fn set_contains(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let s = set_of(args, 0)?;
+    if !matches!(s, Ty::Unknown | Ty::Never) && !s.accepts(&args[1]) {
+        return Err(format!(
+            "argument 2 must be an element of the Set (`{}`), found `{}`",
+            s, args[1]
+        ));
+    }
+    Ok(Ty::bool())
+}
+
+/// The bulk operations take a `List[T]` in one call: the loop runs in the runtime, not in the
+/// interpreter, which is the way to use a Set over a large amount of data.
+fn set_bulk(args: &[Ty], result: Ty) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let element = set_of(args, 0)?;
+    let items = elem(args, 1)?;
+    match element {
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        t if !t.accepts(&items) => Err(format!(
+            "argument 2 must be a `List[{t}]`, found `{}`",
+            args[1]
+        )),
+        _ => Ok(result),
+    }
+}
+
+fn set_insert_all(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let element = set_of(args, 0)?;
+    let result = Ty::Set(Box::new(element));
+    set_bulk(args, result)
+}
+
+fn set_contains_all(args: &[Ty]) -> Result<Ty, String> {
+    set_bulk(args, vec_of(Ty::bool()))
+}
+
+fn set_count_present(args: &[Ty]) -> Result<Ty, String> {
+    set_bulk(args, Ty::Prim(Prim::U64))
+}
+
+fn set_len(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    set_of(args, 0)?;
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn set_is_empty(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    set_of(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn set_to_list(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(vec_of(set_of(args, 0)?))
+}
+
+fn set_is_subset(args: &[Ty]) -> Result<Ty, String> {
+    set_two(args)?;
+    Ok(Ty::bool())
 }
 
 fn from_vec_check(args: &[Ty]) -> Result<Ty, String> {
@@ -2333,15 +2904,66 @@ fn process_exit(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Never)
 }
 
-fn env_live(args: &[Ty]) -> Result<Ty, String> {
+fn zero_to_bool(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 0)?;
     Ok(Ty::bool())
+}
+
+fn env_live(args: &[Ty]) -> Result<Ty, String> {
+    zero_to_bool(args)
 }
 
 fn env_get(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
     Ok(Ty::Option(Box::new(s())))
+}
+
+fn env_set(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unit)
+}
+
+/// `(status, stdout, stderr)` as a tuple, or the reason the program could not be run.
+fn process_result() -> Ty {
+    Ty::Result(
+        Box::new(Ty::Tuple(vec![
+            Ty::Prim(Prim::I64),
+            s(),
+            s(),
+        ])),
+        Box::new(s()),
+    )
+}
+
+fn process_run(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    match &args[1] {
+        Ty::Vec(item) if **item == s() => {}
+        Ty::Unknown => {}
+        other => {
+            return Err(format!(
+                "argument 2 must be a `List[Text]` of arguments, found `{other}`"
+            ));
+        }
+    }
+    Ok(process_result())
+}
+
+fn process_run_with(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    process_run(&args[..2])?;
+    want(args, 2, &s())?;
+    want_number(args, 3)?;
+    Ok(process_result())
+}
+
+fn zero_to_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(s())
 }
 
 fn fs_read(args: &[Ty]) -> Result<Ty, String> {
@@ -2521,6 +3143,62 @@ fn path_two_to_option(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn fs_exists(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::bool())
+}
+
+/// `size(path) -> Result[u64, Text]`.
+fn fs_size(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(
+        Box::new(Ty::Prim(Prim::U64)),
+        Box::new(s()),
+    ))
+}
+
+/// `modified(path) -> Result[Float, Text]` and `permissions(path) -> Result[Text, Text]`.
+fn fs_info(args: &[Ty], ok: Ty) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(Box::new(ok), Box::new(s())))
+}
+
+fn fs_modified(args: &[Ty]) -> Result<Ty, String> {
+    fs_info(args, Ty::Prim(Prim::F64))
+}
+
+fn fs_permissions(args: &[Ty]) -> Result<Ty, String> {
+    fs_info(args, s())
+}
+
+/// `temp_dir()` and `temp_file()`: a path in `Result[Text, Text]`.
+fn fs_temp(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Result(Box::new(s()), Box::new(s())))
+}
+
+fn fs_read_lines(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(Box::new(vec_of(s())), Box::new(s())))
+}
+
+fn fs_glob(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Result(Box::new(vec_of(s())), Box::new(s())))
+}
+
+/// `absolute(path)` and `normalize(path)`: `Text`.
+fn path_one_to_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(s())
+}
+
+fn path_bool(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
     Ok(Ty::bool())
@@ -3109,6 +3787,26 @@ const FUNCTIONS: &[(&str, Sig)] = &[
             from_expected: None,
         },
     ),
+    ("std::iter::insert", sig(iter_insert)),
+    ("std::iter::remove", sig(iter_remove)),
+    ("std::iter::append", sig(iter_append)),
+    ("std::iter::push_all", sig(iter_append)),
+    ("std::iter::unique", sig(iter_unique)),
+    (
+        "std::iter::flat_map",
+        hinted(iter_flat_map, one_arg_hint),
+    ),
+    ("std::iter::group_by", hinted(iter_group_by, key_fn_hint)),
+    ("std::iter::sort_by", hinted(iter_sort_by, sort_by_hint)),
+    (
+        "std::iter::sort_by_key",
+        hinted(iter_sort_by_key, one_arg_hint),
+    ),
+    ("std::iter::index_of", sig(iter_index_of)),
+    ("std::iter::chunks", sig(iter_chunks)),
+    ("std::iter::windows", sig(iter_chunks)),
+    ("std::iter::min_by", hinted(iter_min_max_by, key_fn_hint)),
+    ("std::iter::max_by", hinted(iter_min_max_by, key_fn_hint)),
     ("std::task::gather", sig(task_gather)),
     ("std::task::run", sig(task_run)),
     ("std::task::spawn", sig(task_spawn)),
@@ -3116,6 +3814,15 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::cache::new", sig_expected(cache_new, cache_new_result)),
     ("std::time::sleep", sig(time_sleep)),
     ("std::time::now", sig(time_now)),
+    ("std::time::date", sig(time_date)),
+    ("std::time::datetime", sig(time_datetime)),
+    ("std::time::add_days", sig(time_add_days)),
+    ("std::time::duration", sig(time_duration)),
+    ("std::time::add", sig(time_add_duration)),
+    ("std::time::zone_offset", sig(time_zone_offset)),
+    ("std::time::in_zone", sig(time_in_zone)),
+    ("std::time::from_zone", sig(time_from_zone)),
+    ("std::time::add_days_in_zone", sig(time_add_days_in_zone)),
     ("std::time::format", sig(time_format)),
     ("std::time::parse", sig(time_parse)),
     ("std::random::uuid", sig(random_uuid)),
@@ -3156,6 +3863,11 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::time::weekday", sig(time_part)),
     ("std::time::hour", sig(time_part)),
     ("std::time::epoch", sig(time_epoch)),
+    ("std::time::year", sig(time_year_month_day)),
+    ("std::time::month", sig(time_year_month_day)),
+    ("std::time::day", sig(time_year_month_day)),
+    ("std::time::minute", sig(time_year_month_day)),
+    ("std::time::second", sig(time_year_month_day)),
     ("std::sparse::from_rows", sig(sparse_from_rows)),
     ("std::sparse::from_triplets", sig(sparse_from_triplets)),
     ("std::sparse::from_dense", sig(sparse_from_dense)),
@@ -3186,7 +3898,27 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::math::cos", sig(math_float_fn)),
     ("std::math::tan", sig(math_float_fn)),
     ("std::math::atan2", sig(math_atan2)),
+    ("std::math::asin", sig(math_float_fn)),
+    ("std::math::acos", sig(math_float_fn)),
+    ("std::math::atan", sig(math_float_fn)),
+    ("std::math::sinh", sig(math_float_fn)),
+    ("std::math::cosh", sig(math_float_fn)),
+    ("std::math::tanh", sig(math_float_fn)),
+    ("std::math::cbrt", sig(math_float_fn)),
+    ("std::math::hypot", sig(math_hypot)),
+    ("std::math::clamp", sig(math_clamp)),
+    ("std::math::sign", sig(math_abs)),
+    ("std::math::gcd", sig(math_int_binary)),
+    ("std::math::lcm", sig(math_int_binary)),
+    ("std::math::factorial", sig(math_int_unary)),
+    ("std::math::binom", sig(math_int_binary)),
+    ("std::math::is_nan", sig(math_predicate)),
+    ("std::math::is_inf", sig(math_predicate)),
     ("std::math::pi", sig(math_pi)),
+    ("std::math::e", sig(math_pi)),
+    ("std::math::tau", sig(math_pi)),
+    ("std::math::inf", sig(math_pi)),
+    ("std::math::nan", sig(math_pi)),
     ("std::math::ln_gamma", sig(math_float_fn)),
     ("std::math::digamma", sig(math_float_fn)),
     ("std::math::floor", sig(math_float_fn)),
@@ -3194,9 +3926,39 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::math::round", sig(math_float_fn)),
     ("std::math::to_float", sig(math_to_float)),
     ("std::math::to_int", sig(math_to_int)),
+    ("std::math::checked_add", sig(math_checked_binary)),
+    ("std::math::checked_sub", sig(math_checked_binary)),
+    ("std::math::checked_mul", sig(math_checked_binary)),
+    ("std::math::checked_div", sig(math_checked_binary)),
+    ("std::math::checked_rem", sig(math_checked_binary)),
+    ("std::math::wrapping_add", sig(math_wrapping_binary)),
+    ("std::math::wrapping_sub", sig(math_wrapping_binary)),
+    ("std::math::wrapping_mul", sig(math_wrapping_binary)),
+    ("std::math::wrapping_div", sig(math_wrapping_binary)),
+    ("std::math::wrapping_rem", sig(math_wrapping_binary)),
+    ("std::math::saturating_add", sig(math_wrapping_binary)),
+    ("std::math::saturating_sub", sig(math_wrapping_binary)),
+    ("std::math::saturating_mul", sig(math_wrapping_binary)),
     ("std::map::from_entries", sig(map_from_entries)),
+    ("std::map::get_or", sig(map_get_or)),
+    ("std::map::update", hinted(map_update, map_update_hint)),
     ("std::collect", sig(collect)),
     ("std::map::new", sig_expected(zeros_check, map_new_result)),
+    ("std::set::new", sig_expected(zeros_check, set_new_result)),
+    ("std::set::from_items", sig(set_from_items)),
+    ("std::set::insert", sig(set_insert)),
+    ("std::set::insert_all", sig(set_insert_all)),
+    ("std::set::remove", sig(set_insert)),
+    ("std::set::contains", sig(set_contains)),
+    ("std::set::contains_all", sig(set_contains_all)),
+    ("std::set::count_present", sig(set_count_present)),
+    ("std::set::len", sig(set_len)),
+    ("std::set::is_empty", sig(set_is_empty)),
+    ("std::set::to_list", sig(set_to_list)),
+    ("std::set::union", sig(set_two)),
+    ("std::set::intersection", sig(set_two)),
+    ("std::set::difference", sig(set_two)),
+    ("std::set::is_subset", sig(set_is_subset)),
     (
         "std::tensor::zeros",
         sig_expected(zeros_check, zeros_result),
@@ -3223,6 +3985,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::tensor::sigmoid", sig(tensor_unary)),
     ("std::tensor::ln", sig(tensor_unary)),
     ("std::tensor::exp", sig(tensor_unary)),
+    ("std::tensor::asin", sig(tensor_unary)),
+    ("std::tensor::acos", sig(tensor_unary)),
+    ("std::tensor::atan", sig(tensor_unary)),
+    ("std::tensor::sinh", sig(tensor_unary)),
+    ("std::tensor::cosh", sig(tensor_unary)),
+    ("std::tensor::tanh", sig(tensor_unary)),
+    ("std::tensor::cbrt", sig(tensor_unary)),
+    ("std::tensor::sign", sig(tensor_unary)),
     ("std::tensor::softmax", sig(tensor_unary)),
     ("std::tensor::sum", sig(tensor_reduce)),
     ("std::tensor::mean", sig(tensor_reduce)),
@@ -3268,6 +4038,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::test::reset_mocks", sig(test_reset_mocks)),
     ("std::debug::dbg", sig(debug_dbg)),
     ("std::env::get", sig(env_get)),
+    ("std::env::set", sig(env_set)),
     ("std::env::live", sig(env_live)),
     ("std::plot::bar", sig(plot_bar)),
     ("std::plot::line", sig(plot_line)),
@@ -3279,6 +4050,9 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::plot::axis_titles", sig(plot_axis_titles)),
     ("std::env::args", sig(env_args)),
     ("std::process::exit", sig(process_exit)),
+    ("std::process::run", sig(process_run)),
+    ("std::process::run_with", sig(process_run_with)),
+    ("std::process::cwd", sig(zero_to_text)),
     ("std::fs::read", sig(fs_read)),
     ("std::fs::embed", sig(fs_embed)),
     ("std::fs::write", sig(fs_write)),
@@ -3312,11 +4086,26 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::path::file_name", sig(path_one_to_option)),
     ("std::path::extension", sig(path_one_to_option)),
     ("std::path::relative", sig(path_two_to_option)),
+    ("std::path::absolute", sig(path_one_to_text)),
+    ("std::path::normalize", sig(path_one_to_text)),
+    ("std::path::is_absolute", sig(path_bool)),
+    ("std::path::stem", sig(path_one_to_option)),
+    ("std::path::with_extension", sig(path_two_to_text)),
     ("std::fs::create_dir", sig(fs_unit_result_1)),
     ("std::fs::remove", sig(fs_unit_result_1)),
     ("std::fs::copy", sig(fs_unit_result_2)),
     ("std::fs::list_dir", sig(fs_list)),
     ("std::fs::walk", sig(fs_list)),
+    ("std::fs::rename", sig(fs_unit_result_2)),
+    ("std::fs::size", sig(fs_size)),
+    ("std::fs::modified", sig(fs_modified)),
+    ("std::fs::is_dir", sig(path_bool)),
+    ("std::fs::permissions", sig(fs_permissions)),
+    ("std::fs::temp_dir", sig(fs_temp)),
+    ("std::fs::temp_file", sig(fs_temp)),
+    ("std::fs::read_lines", sig(fs_read_lines)),
+    ("std::fs::append", sig(fs_write)),
+    ("std::fs::glob", sig(fs_glob)),
     ("std::json::stringify", sig(json_stringify)),
     (
         "std::json::parse",
@@ -3373,6 +4162,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::io::print", sig(print)),
     ("std::io::println", sig(print)),
     ("std::io::read_stdin", sig(read_stdin)),
+    ("std::io::read_line", sig(zero_to_text)),
+    ("std::io::eprint", sig(print)),
+    ("std::io::eprintln", sig(print)),
+    ("std::io::is_terminal", sig(zero_to_bool)),
     ("std::http::Response::new", sig(response_new)),
     ("std::http::Response::text", sig(response_text)),
     ("std::http::Response::html", sig(response_text)),
@@ -3468,6 +4261,13 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Generator", "choice", sig(generator_choice)),
     ("Generator", "shuffle", sig(generator_shuffle)),
     ("Generator", "sample", sig(generator_sample)),
+    ("Duration", "seconds", sig(duration_part)),
+    ("Duration", "minutes", sig(duration_part)),
+    ("Duration", "hours", sig(duration_part)),
+    ("Duration", "days", sig(duration_part)),
+    ("Duration", "add", sig(duration_arithmetic)),
+    ("Duration", "sub", sig(duration_arithmetic)),
+    ("Duration", "compare", sig(duration_compare)),
     ("Value", "get", sig(value_key)),
     ("Value", "at", sig(value_index)),
     ("Value", "as_text", sig(value_as_text)),
@@ -3545,6 +4345,7 @@ const TYPES: &[&str] = &[
     "std::http::Status",
     "std::cache::Cache",
     "std::random::Generator",
+    "std::time::Duration",
     "std::sparse::Sparse",
     "std::onnx::OnnxModel",
     "std::onnx::OnnxValue",
@@ -3658,6 +4459,19 @@ const TEXT_METHODS: &[BuiltinMethod] = &[
     ("is_empty", "() -> Bool"),
     ("len", "() -> u64"),
     ("trim", "() -> Text"),
+    ("trim_start", "() -> Text"),
+    ("trim_end", "() -> Text"),
+    ("strip_prefix", "(prefix: Text) -> Text?"),
+    ("strip_suffix", "(suffix: Text) -> Text?"),
+    ("split_once", "(sep: Text) -> (Text, Text)?"),
+    ("rsplit", "(sep: Text) -> List[Text]"),
+    ("pad_left", "(n, fill: Text) -> Text"),
+    ("pad_right", "(n, fill: Text) -> Text"),
+    ("count", "(part: Text) -> u64"),
+    ("is_digit", "() -> Bool"),
+    ("is_alpha", "() -> Bool"),
+    ("is_upper", "() -> Bool"),
+    ("to_title", "() -> Text"),
     ("to_lowercase", "() -> Text"),
     ("to_uppercase", "() -> Text"),
     ("contains", "(part: Text) -> Bool"),
@@ -3677,6 +4491,20 @@ const LIST_METHODS: &[BuiltinMethod] = &[
     ("is_empty", "() -> Bool"),
     ("len", "() -> u64"),
     ("push", "(x: T)"),
+    ("insert", "(i, x: T)"),
+    ("remove", "(i) -> T?"),
+    ("append", "(other: List[T])"),
+    ("push_all", "(other: List[T])"),
+    ("unique", "() -> List[T]"),
+    ("flat_map", "(f: (T) -> List[U]) -> List[U]"),
+    ("group_by", "(f: (T) -> K) -> Map[K, List[T]]"),
+    ("sort_by", "(before: (T, T) -> Bool)"),
+    ("sort_by_key", "(f: (T) -> K)"),
+    ("index_of", "(x: T) -> u64?"),
+    ("chunks", "(n) -> List[List[T]]"),
+    ("windows", "(n) -> List[List[T]]"),
+    ("min_by", "(f: (T) -> K) -> T?"),
+    ("max_by", "(f: (T) -> K) -> T?"),
     ("contains", "(x: T) -> Bool"),
     ("first", "() -> T?"),
     ("last", "() -> T?"),
@@ -3733,6 +4561,8 @@ const RESULT_METHODS: &[BuiltinMethod] = &[
 const MAP_METHODS: &[BuiltinMethod] = &[
     ("insert", "(key: K, value: V)"),
     ("get", "(key: K) -> V?"),
+    ("get_or", "(key: K, default: V) -> V"),
+    ("update", "(key: K, f: (V?) -> V?)"),
     ("remove", "(key: K) -> V?"),
     ("contains_key", "(key: K) -> Bool"),
     ("len", "() -> u64"),
@@ -3740,6 +4570,22 @@ const MAP_METHODS: &[BuiltinMethod] = &[
     ("keys", "() -> List[K]"),
     ("values", "() -> List[V]"),
     ("entries", "() -> List[(K, V)]"),
+];
+
+const SET_METHODS: &[BuiltinMethod] = &[
+    ("insert", "(item: T)"),
+    ("insert_all", "(items: List[T])"),
+    ("remove", "(item: T)"),
+    ("contains", "(item: T) -> Bool"),
+    ("contains_all", "(items: List[T]) -> List[Bool]"),
+    ("count_present", "(items: List[T]) -> u64"),
+    ("len", "() -> u64"),
+    ("is_empty", "() -> Bool"),
+    ("to_list", "() -> List[T]"),
+    ("union", "(other: Set[T]) -> Set[T]"),
+    ("intersection", "(other: Set[T]) -> Set[T]"),
+    ("difference", "(other: Set[T]) -> Set[T]"),
+    ("is_subset", "(other: Set[T]) -> Bool"),
 ];
 
 const TABLE_METHODS: &[BuiltinMethod] = &[
@@ -3777,6 +4623,14 @@ const TENSOR_METHODS: &[BuiltinMethod] = &[
     ("sigmoid", "() -> Tensor"),
     ("ln", "() -> Tensor"),
     ("exp", "() -> Tensor"),
+    ("asin", "() -> Tensor"),
+    ("acos", "() -> Tensor"),
+    ("atan", "() -> Tensor"),
+    ("sinh", "() -> Tensor"),
+    ("cosh", "() -> Tensor"),
+    ("tanh", "() -> Tensor"),
+    ("cbrt", "() -> Tensor"),
+    ("sign", "() -> Tensor"),
     ("softmax", "() -> Tensor"),
     ("sum", "() -> number"),
     ("mean", "() -> number"),
@@ -3797,6 +4651,7 @@ pub fn builtin_methods(ty: &Ty) -> &'static [BuiltinMethod] {
         Ty::Option(_) => OPTION_METHODS,
         Ty::Result(..) => RESULT_METHODS,
         Ty::Map(..) => MAP_METHODS,
+        Ty::Set(..) => SET_METHODS,
         Ty::Table(_) => TABLE_METHODS,
         Ty::Tensor { .. } => TENSOR_METHODS,
         _ => &[],

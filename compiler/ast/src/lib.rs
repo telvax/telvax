@@ -401,6 +401,8 @@ pub enum Lit {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~x`: the bitwise complement.
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +420,11 @@ pub enum BinOp {
     Mul,
     Div,
     Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl Import {

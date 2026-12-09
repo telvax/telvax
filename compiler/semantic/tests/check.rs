@@ -2358,6 +2358,41 @@ fn a_missing_colon_is_reported_where_it_belongs() {
 // ---- Option and Map ----------------------------------------------------------------------------
 
 #[test]
+fn sets_are_typed_with_methods() {
+    assert_clean(
+        r#"
+fn f(xs: List[Text]) -> u64:
+    let s: Set[Text] = {}
+    for x in xs:
+        s.insert(x)
+    s.len()
+"#,
+    );
+    assert_clean(
+        r#"
+fn f() -> u64:
+    let s = {1, 2, 3}
+    s.insert(4)
+    s.len()
+"#,
+    );
+    assert_err(
+        r#"
+fn f(s: Set[Float]) -> Bool:
+    s.contains(1.5)
+"#,
+        "must be a Text, an Int, a Bool",
+    );
+    assert_err(
+        r#"
+fn f(s: Set[Int]) -> Bool:
+    s.contains("one")
+"#,
+        "must be an element of the Set",
+    );
+}
+
+#[test]
 fn option_and_map_are_typed() {
     assert_clean(
         r#"
@@ -3779,11 +3814,11 @@ fn f() -> Int:
     );
     assert_err(
         "fn f():\n    let v = {[1]: 2}\n",
-        "a `Map` key must be a `Text`, an integer, a `Bool` or an enum",
+        "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct",
     );
     assert_err(
         "fn f():\n    let v = {1.5: 2}\n",
-        "a `Map` key must be a `Text`, an integer, a `Bool` or an enum",
+        "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct",
     );
     // Slices, comprehensions and `??` need a value that has them.
     assert_err(
@@ -4137,7 +4172,7 @@ fn enums_as_keys_and_in_comparisons() {
     );
     assert_err(
         "fn f():\n    let m = {[1]: 2}\n",
-        "a `Map` key must be a `Text`, an integer, a `Bool` or an enum",
+        "a `Map` key must be a `Text`, an integer, a `Bool`, an enum, a tuple or a struct",
     );
 }
 
@@ -4617,6 +4652,114 @@ fn trigonometry_gives_floats() {
     assert_err(
         "fn f() -> Float:\n    std.math.pi(1.0)\n",
         "expected 0 argument(s)",
+    );
+}
+
+#[test]
+fn the_added_math_functions_are_typed() {
+    assert_clean(
+        "fn f(x: Float, n: Int, t: Tensor[f64, R]) -> Bool:\n    let a = std.math.asin(x) + std.math.acos(x) + std.math.atan(n) + std.math.sinh(x) + std.math.cosh(x) + std.math.tanh(x) + std.math.cbrt(x) + std.math.hypot(x, n)\n    let b = std.math.clamp(n, 0, 10) + std.math.sign(n) + std.math.gcd(n, 2) + std.math.lcm(n, 3) + std.math.factorial(n) + std.math.binom(n, 2)\n    let s = std.math.sign(x)\n    let c = t.asin().acos().atan().sinh().cosh().tanh().cbrt().sign()\n    std.math.is_nan(a + s) and std.math.is_inf(std.math.e() + std.math.tau() + std.math.inf() + std.math.nan())\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.math.factorial(1.5)\n",
+        "must be an integer",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.math.gcd(1)\n",
+        "expected 2 argument(s)",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.math.pi(1)\n",
+        "expected 0 argument(s)",
+    );
+}
+
+#[test]
+fn the_everyday_text_methods_are_typed() {
+    assert_clean(
+        "fn f(s: Text) -> Text:\n    let a = s.trim_start().trim_end().to_title().pad_left(6, \" \").pad_right(6, \" \")\n    let b = s.strip_prefix(\"a\").unwrap_or(s)\n    let c = s.split_once(\":\").unwrap_or((\"\", \"\")).0\n    let d = s.rsplit(\":\")\n    let e = s.count(\"a\")\n    let ok = s.is_digit() or s.is_alpha() or s.is_upper()\n    f\"{a} {b} {c} {d[0]} {e} {ok}\"\n",
+    );
+    assert_err(
+        "fn f(s: Text) -> Text:\n    s.strip_prefix()\n",
+        "expected 1 argument(s)",
+    );
+}
+
+#[test]
+fn the_everyday_list_and_map_methods_are_typed() {
+    assert_clean(
+        "fn f(xs: List[Int], m: Map[Text, Int]) -> Text:\n    xs.insert(0, 1)\n    let gone = xs.remove(2)\n    xs.append(xs)\n    xs.push_all(xs)\n    let u = xs.unique()\n    let flat = xs.flat_map(x => [x, x])\n    let groups = xs.group_by(x => x % 2)\n    xs.sort_by((a, b) => a < b)\n    xs.sort_by_key(x => x)\n    let i = xs.index_of(1)\n    let ch = xs.chunks(2)\n    let win = xs.windows(2)\n    let lo = xs.min_by(x => x)\n    let hi = xs.max_by(x => x)\n    let v = m.get_or(\"a\", 0)\n    m.update(\"a\", o => Some(o.unwrap_or(0) + v))\n    f\"{gone} {u} {flat} {groups} {i} {ch} {win} {lo} {hi}\"\n",
+    );
+    assert_err(
+        "fn f(xs: List[Text]) -> Int:\n    xs.insert(0, 1)\n",
+        "argument 3 must be `Text`",
+    );
+    assert_err(
+        "fn f(m: Map[Text, Int]) -> Int:\n    m.get_or(\"a\", \"b\")\n",
+        "argument 3 must be `Int`",
+    );
+}
+
+#[test]
+fn the_new_fs_and_path_functions_are_typed() {
+    assert_clean(
+        "fn f(dir: Text) -> Text:\n    let file = std.path.join(dir, \"a.txt\")\n    let to = std.path.with_extension(file, \"csv\")\n    let w: Result[(), Text] = std.fs.write(file, \"a\\nb\")\n    let a: Result[(), Text] = std.fs.append(file, \"c\")\n    let lines: Result[List[Text], Text] = std.fs.read_lines(file)\n    let size: Result[u64, Text] = std.fs.size(file)\n    let modified: Result[Float, Text] = std.fs.modified(file)\n    let mode: Result[Text, Text] = std.fs.permissions(file)\n    let moved: Result[(), Text] = std.fs.rename(file, to)\n    let globbed: Result[List[Text], Text] = std.fs.glob(std.path.join(dir, \"*.txt\"))\n    let temp: Result[Text, Text] = std.fs.temp_dir()\n    let tmpfile: Result[Text, Text] = std.fs.temp_file()\n    let isdir = std.fs.is_dir(dir)\n    let abs = std.path.absolute(file)\n    let norm = std.path.normalize(file)\n    let isabs = std.path.is_absolute(file)\n    let stem = std.path.stem(file).unwrap_or(\"\")\n    f\"{w} {a} {lines} {size} {modified} {mode} {moved} {globbed} {temp} {tmpfile} {isdir} {abs} {norm} {isabs} {stem}\"\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.fs.size(1)\n",
+        "argument 1 must be `Text`",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.fs.temp_dir(\"a\")\n",
+        "expected 0 argument(s)",
+    );
+}
+
+#[test]
+fn composite_map_keys_are_typed() {
+    assert_clean(
+        "type Key:\n    x: Int\n    y: Text\n\nenum Tag:\n    A(Int)\n    B\n\nfn f() -> Int:\n    let grid: Map[(Int, Int), Int] = std.map.new()\n    let named: Map[Key, Int] = std.map.new()\n    let tagged: Map[Tag, Int] = std.map.new()\n    grid.insert((1, 2), 3)\n    named.insert(Key(x: 1, y: \"a\"), 4)\n    tagged.insert(Tag.A(5), 6)\n    grid.get((1, 2)).unwrap_or(0) + named.get(Key(x: 1, y: \"a\")).unwrap_or(0) + tagged.get(Tag.B).unwrap_or(0)\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    let m: Map[Float, Int] = std.map.new()\n    1\n",
+        "`Map` keys must be",
+    );
+}
+
+#[test]
+fn checked_wrapping_and_saturating_methods_are_typed() {
+    assert_clean(
+        "fn f(a: Int, b: Int, c: u8) -> Text:\n    let x: Int? = a.checked_mul(b)\n    let y = a.wrapping_add(b)\n    let z = a.saturating_sub(b)\n    let w: u8 = c.wrapping_add(100)\n    f\"{x} {y} {z} {w}\"\n",
+    );
+    assert_err(
+        "fn f(a: Int) -> Int?:\n    a.checked_mul(1.5)\n",
+        "must be an integer",
+    );
+}
+
+#[test]
+fn bitwise_operators_are_checked() {
+    assert_clean(
+        "fn f(a: Int, b: Int) -> Int:\n    (a & b) | (a ^ b) << 2 >> 1 | ~a\n",
+    );
+    assert_err(
+        "fn f(x: Float) -> Float:\n    x & 1.0\n",
+        "bit operations need integers",
+    );
+}
+
+#[test]
+fn the_process_env_and_io_functions_are_typed() {
+    assert_clean(
+        "fn f(command: Text, args: List[Text], input: Text) -> Text:\n    std.env.set(\"KEY\", \"value\")\n    let key = std.env.get(\"KEY\").unwrap_or(\"\")\n    let dir = std.process.cwd()\n    let one: Result[(Int, Text, Text), Text] = std.process.run(command, args)\n    let two: Result[(Int, Text, Text), Text] = std.process.run_with(command, args, input, 1.0)\n    std.io.eprint(key)\n    std.io.eprintln(dir)\n    let line = std.io.read_line()\n    let terminal = std.io.is_terminal()\n    f\"{key} {dir} {one} {two} {line} {terminal}\"\n",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.process.run(\"echo\")\n",
+        "expected 2 argument(s)",
+    );
+    assert_err(
+        "fn f() -> Int:\n    std.env.set(\"a\")\n",
+        "expected 2 argument(s)",
     );
 }
 

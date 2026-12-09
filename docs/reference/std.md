@@ -298,6 +298,134 @@ std.math.atan2(y, x) -> Float
 
 The angle in radians, from `-pi` to `pi`, of the point `(x, y)`: the arc tangent of `y / x` in the right quadrant. `atan2(0.0, 0.0)` is `0.0`.
 
+#### `std.math.asin`
+
+```text
+std.math.asin(x) -> Float
+```
+
+The arc sine, in radians from `-pi / 2` to `pi / 2`. Outside `[-1, 1]` it is `NaN`.
+
+#### `std.math.acos`
+
+```text
+std.math.acos(x) -> Float
+```
+
+The arc cosine, in radians from `0` to `pi`. Outside `[-1, 1]` it is `NaN`.
+
+#### `std.math.atan`
+
+```text
+std.math.atan(x) -> Float
+```
+
+The arc tangent, in radians from `-pi / 2` to `pi / 2`.
+
+#### `std.math.sinh`
+
+```text
+std.math.sinh(x) -> Float
+```
+
+The hyperbolic sine.
+
+#### `std.math.cosh`
+
+```text
+std.math.cosh(x) -> Float
+```
+
+The hyperbolic cosine.
+
+#### `std.math.tanh`
+
+```text
+std.math.tanh(x) -> Float
+```
+
+The hyperbolic tangent.
+
+#### `std.math.cbrt`
+
+```text
+std.math.cbrt(x) -> Float
+```
+
+The cube root. It is negative for a negative `x`, unlike `x ** (1.0 / 3.0)`.
+
+#### `std.math.hypot`
+
+```text
+std.math.hypot(x, y) -> Float
+```
+
+The length of the hypotenuse `sqrt(x*x + y*y)`, without overflowing on large values.
+
+#### `std.math.clamp`
+
+```text
+std.math.clamp(x, lo, hi)
+```
+
+`x` restricted to `[lo, hi]`: `lo` when it is below, `hi` when it is above, otherwise `x`. Three `Int`s give an `Int` and a `Float` anywhere gives a `Float`. `lo` above `hi` is an error; a `NaN` value stays `NaN`.
+
+#### `std.math.sign`
+
+```text
+std.math.sign(x)
+```
+
+`-1`, `0` or `1` for an `Int`; `-1.0`, `0.0` or `1.0` for a `Float`. A `NaN` value stays `NaN`.
+
+#### `std.math.gcd`
+
+```text
+std.math.gcd(a: Int, b: Int) -> Int
+```
+
+The greatest common divisor, never negative; `gcd(0, 0)` is `0`. The magnitude of `i64::MIN` does not fit in an `Int` and is an error.
+
+#### `std.math.lcm`
+
+```text
+std.math.lcm(a: Int, b: Int) -> Int
+```
+
+The least common multiple, never negative. An overflow is an error.
+
+#### `std.math.factorial`
+
+```text
+std.math.factorial(n: Int) -> Int
+```
+
+`n!` for a whole number that is not negative. An overflow is an error; `factorial(20)` is the largest value that fits in an `Int`.
+
+#### `std.math.binom`
+
+```text
+std.math.binom(n: Int, k: Int) -> Int
+```
+
+The binomial coefficient, the number of ways to choose `k` items from `n`. It is `0` when `k > n`; negative arguments and an overflow are errors.
+
+#### `std.math.is_nan`
+
+```text
+std.math.is_nan(x) -> Bool
+```
+
+Whether `x` is `NaN`, the result of an undefined float operation.
+
+#### `std.math.is_inf`
+
+```text
+std.math.is_inf(x) -> Bool
+```
+
+Whether `x` is positive or negative infinity. `NaN` is not infinity.
+
 #### `std.math.pi`
 
 ```text
@@ -305,6 +433,38 @@ std.math.pi() -> Float
 ```
 
 The number pi, the ratio of a circle to its diameter (`3.141592653589793`).
+
+#### `std.math.e`
+
+```text
+std.math.e() -> Float
+```
+
+Euler's number, the base of the natural logarithm (`2.718281828459045`).
+
+#### `std.math.tau`
+
+```text
+std.math.tau() -> Float
+```
+
+The number tau, one full turn in radians (`6.283185307179586`), twice `pi`.
+
+#### `std.math.inf`
+
+```text
+std.math.inf() -> Float
+```
+
+Positive infinity, for example the result of `1.0 / 0.0`.
+
+#### `std.math.nan`
+
+```text
+std.math.nan() -> Float
+```
+
+`NaN`, the result of an undefined float operation such as `0.0 / 0.0`.
 
 #### `std.math.ln_gamma`
 
@@ -361,6 +521,112 @@ std.math.to_int(x) -> Int
 ```
 
 A number as an `Int`, dropping the fraction (toward zero). `NaN` and infinity are errors.
+
+#### `std.math.checked_add`
+
+```text
+std.math.checked_add(a: Int, b: Int) -> Int?
+std.math.wrapping_add(a: Int, b: Int) -> Int
+std.math.saturating_add(a: Int, b: Int) -> Int
+```
+
+Addition that reports the result in an option, wraps around the integer's size, or saturates at its largest and smallest values. The same three forms exist for `sub`, `mul`, `div` and `rem` (`checked_sub` / `wrapping_sub` / `saturating_sub`, and so on). `div` and `rem` by zero are `None` when checked and an error otherwise. A `None` means the exact result did not fit in the type; an ordinary `+` is still an error on overflow.
+
+#### `std.math.checked_sub`
+
+```text
+std.math.checked_sub(a: Int, b: Int) -> Int?
+```
+
+The difference in an option, `None` when it does not fit.
+
+#### `std.math.checked_mul`
+
+```text
+std.math.checked_mul(a: Int, b: Int) -> Int?
+```
+
+The product in an option, `None` when it does not fit.
+
+#### `std.math.checked_div`
+
+```text
+std.math.checked_div(a: Int, b: Int) -> Int?
+```
+
+The quotient in an option; a zero divisor gives `None`.
+
+#### `std.math.checked_rem`
+
+```text
+std.math.checked_rem(a: Int, b: Int) -> Int?
+```
+
+The remainder in an option; a zero divisor gives `None`.
+
+#### `std.math.wrapping_add`
+
+```text
+std.math.wrapping_add(a: Int, b: Int) -> Int
+```
+
+Addition that wraps around the integer's size.
+
+#### `std.math.wrapping_sub`
+
+```text
+std.math.wrapping_sub(a: Int, b: Int) -> Int
+```
+
+Subtraction that wraps around the integer's size.
+
+#### `std.math.wrapping_mul`
+
+```text
+std.math.wrapping_mul(a: Int, b: Int) -> Int
+```
+
+Multiplication that wraps around the integer's size.
+
+#### `std.math.wrapping_div`
+
+```text
+std.math.wrapping_div(a: Int, b: Int) -> Int
+```
+
+Division by a non-zero number; a zero divisor is an error.
+
+#### `std.math.wrapping_rem`
+
+```text
+std.math.wrapping_rem(a: Int, b: Int) -> Int
+```
+
+The remainder of division by a non-zero number; a zero divisor is an error.
+
+#### `std.math.saturating_add`
+
+```text
+std.math.saturating_add(a: Int, b: Int) -> Int
+```
+
+Addition that stops at the largest or smallest value of the integer.
+
+#### `std.math.saturating_sub`
+
+```text
+std.math.saturating_sub(a: Int, b: Int) -> Int
+```
+
+Subtraction that stops at the largest or smallest value of the integer.
+
+#### `std.math.saturating_mul`
+
+```text
+std.math.saturating_mul(a: Int, b: Int) -> Int
+```
+
+Multiplication that stops at the largest or smallest value of the integer.
 
 ### `iter`
 
@@ -487,6 +753,118 @@ std.iter.count(items: List[T], f: (T) -> Bool) -> u64
 
 The number of items, or with `f` how many of them make `f` true (the method `xs.count(f)`).
 
+#### `std.iter.insert`
+
+```text
+std.iter.insert(items: List[T], i: Int, x: T)
+```
+
+Puts `x` at position `i`, moving the items after it. An index past the end or a negative one is an error. `xs.insert(0, x)`.
+
+#### `std.iter.remove`
+
+```text
+std.iter.remove(items: List[T], i: Int) -> T?
+```
+
+Removes the item at `i` and gives it, or `None` when `i` is out of bounds.
+
+#### `std.iter.append`
+
+```text
+std.iter.append(items: List[T], other: List[T])
+```
+
+Adds every item of `other` to the end of `items`. `push_all` is the same function; `extend` is a keyword in Telvax and cannot be a method name. `xs.append(ys)`.
+
+#### `std.iter.push_all`
+
+```text
+std.iter.push_all(items: List[T], other: List[T])
+```
+
+The same as `std.iter.append`.
+
+#### `std.iter.unique`
+
+```text
+std.iter.unique(items: List[T]) -> List[T]
+```
+
+The items with duplicates removed, keeping the first occurrence of each.
+
+#### `std.iter.flat_map`
+
+```text
+std.iter.flat_map(items: List[T], f: (T) -> List[U]) -> List[U]
+```
+
+Applies `f` to every item and joins the lists it gives, in order.
+
+#### `std.iter.group_by`
+
+```text
+std.iter.group_by(items: List[T], f: (T) -> K) -> Map[K, List[T]]
+```
+
+Groups the items by `f(item)`: each key maps to the items that produced it, in order. A key is a `Text`, an integer, a `Bool`, an enum, a tuple or a struct whose fields are themselves keys; a `Float` is not a key.
+
+#### `std.iter.sort_by`
+
+```text
+std.iter.sort_by(items: List[T], before: (T, T) -> Bool)
+```
+
+Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is stable, and ties keep the original order.
+
+#### `std.iter.sort_by_key`
+
+```text
+std.iter.sort_by_key(items: List[T], f: (T) -> K)
+```
+
+Sorts in place by `f(item)`, with the natural order of numbers, text, booleans and enum variants. The sort is stable.
+
+#### `std.iter.index_of`
+
+```text
+std.iter.index_of(items: List[T], x: T) -> u64?
+```
+
+The position of the first item equal to `x`, or `None`.
+
+#### `std.iter.chunks`
+
+```text
+std.iter.chunks(items: List[T], n: Int) -> List[List[T]]
+```
+
+Splits the list into lists of at most `n` items; the last one can be shorter. A size of 0 is an error.
+
+#### `std.iter.windows`
+
+```text
+std.iter.windows(items: List[T], n: Int) -> List[List[T]]
+```
+
+Every run of `n` consecutive items, overlapping. A shorter list gives no windows; a size of 0 is an error.
+
+#### `std.iter.min_by`
+
+```text
+std.iter.min_by(items: List[T], f: (T) -> K) -> T?
+```
+
+The item with the smallest `f(item)`, or `None` for an empty list. Ties keep the first item.
+
+#### `std.iter.max_by`
+
+```text
+std.iter.max_by(items: List[T], f: (T) -> K) -> T?
+```
+
+The item with the largest `f(item)`, or `None` for an empty list. Ties keep the first item.
+
 #### `std.iter.slice`
 
 ```text
@@ -538,7 +916,23 @@ An empty map. The key and value types come from the annotation: `let m: Map[Text
 std.map.from_entries(entries: List[(K, V)]) -> Map[K, V]
 ```
 
-A map from `(key, value)` pairs. A key is a `Text`, an integer, a `Bool` or an enum without data; a later pair replaces an earlier one with the same key.
+A map from `(key, value)` pairs. A key is a `Text`, an integer, a `Bool`, an enum, a tuple or a struct whose fields are themselves keys; a `Float` is not a key. Two equal keys compare by value, so `(1, 2)` is a key for a grid. A later pair replaces an earlier one with the same key.
+
+#### `std.map.get_or`
+
+```text
+std.map.get_or(m: Map[K, V], key: K, default: V) -> V
+```
+
+The value at `key`, or `default` when it is absent. `m.get_or("a", 0)`.
+
+#### `std.map.update`
+
+```text
+std.map.update(m: Map[K, V], key: K, f: (V?) -> V?)
+```
+
+Calls `f` with the current value in an option. A `Some(v)` replaces it; a `None` removes the key. This counts words without a separate `get` and `insert`: `m.update(word, |v| Some(v.unwrap_or(0) + 1))`.
 
 ### `option`
 
@@ -799,6 +1193,70 @@ std.tensor.sigmoid(t: Tensor) -> Tensor
 ```
 
 `1 / (1 + e^-x)` for every element.
+
+#### `std.tensor.asin`
+
+```text
+std.tensor.asin(t: Tensor) -> Tensor
+```
+
+The arc sine of every element, in the same shape. Outside `[-1, 1]` an element is `NaN`, as `std.math.asin` gives.
+
+#### `std.tensor.acos`
+
+```text
+std.tensor.acos(t: Tensor) -> Tensor
+```
+
+The arc cosine of every element, in the same shape.
+
+#### `std.tensor.atan`
+
+```text
+std.tensor.atan(t: Tensor) -> Tensor
+```
+
+The arc tangent of every element, in the same shape.
+
+#### `std.tensor.sinh`
+
+```text
+std.tensor.sinh(t: Tensor) -> Tensor
+```
+
+The hyperbolic sine of every element, in the same shape.
+
+#### `std.tensor.cosh`
+
+```text
+std.tensor.cosh(t: Tensor) -> Tensor
+```
+
+The hyperbolic cosine of every element, in the same shape.
+
+#### `std.tensor.tanh`
+
+```text
+std.tensor.tanh(t: Tensor) -> Tensor
+```
+
+The hyperbolic tangent of every element, in the same shape.
+
+#### `std.tensor.cbrt`
+
+```text
+std.tensor.cbrt(t: Tensor) -> Tensor
+```
+
+The cube root of every element, in the same shape.
+
+#### `std.tensor.sign`
+
+```text
+std.tensor.sign(t: Tensor) -> Tensor
+```
+
+`-1`, `0` or `1` for every element (`NaN` stays `NaN`), in the same shape.
 
 #### `std.tensor.softmax`
 
@@ -1132,7 +1590,7 @@ A task that finishes after `ms` milliseconds.
 
 ### `time`
 
-Clock and waiting.
+Clock and waiting, dates, durations and time zones.
 
 #### `std.time.sleep`
 
@@ -1156,7 +1614,7 @@ The seconds since 1970-01-01 00:00 UTC, with a fraction.
 std.time.format(t: Float, pattern: Text) -> Text
 ```
 
-The time `t` (seconds since 1970-01-01 00:00 UTC, as `now` gives) written in UTC with a `strftime` pattern: `format(0.0, "%Y%m%d-%H%M%S")` is `"19700101-000000"`. A pattern with an unknown `%` code is an error. There is no local time zone and no date arithmetic.
+The time `t` (seconds since 1970-01-01 00:00 UTC, as `now` gives) written in UTC with a `strftime` pattern: `format(0.0, "%Y%m%d-%H%M%S")` is `"19700101-000000"`. A pattern with an unknown `%` code is an error. This writes UTC; `in_zone` writes another IANA zone, and `date`, `add_days` and `add_days_in_zone` do date arithmetic.
 
 #### `std.time.parse`
 
@@ -1189,6 +1647,242 @@ std.time.epoch(t: Timestamp | Date | Float) -> Float
 ```
 
 Seconds since 1970-01-01 UTC, the number a model reads for a time.
+
+#### `std.time.year`
+
+```text
+std.time.year(t: Timestamp | Date | Float) -> Int
+```
+
+The calendar year in UTC of a time, which can be a `Timestamp`, a `Date` or seconds since 1970.
+
+#### `std.time.month`
+
+```text
+std.time.month(t: Timestamp | Date | Float) -> Int
+```
+
+The month in UTC, 1 to 12.
+
+#### `std.time.day`
+
+```text
+std.time.day(t: Timestamp | Date | Float) -> Int
+```
+
+The day of the month in UTC, 1 to 31.
+
+#### `std.time.minute`
+
+```text
+std.time.minute(t: Timestamp | Date | Float) -> Int
+```
+
+The minute of the hour in UTC, 0 to 59.
+
+#### `std.time.second`
+
+```text
+std.time.second(t: Timestamp | Date | Float) -> Int
+```
+
+The second of the minute in UTC, 0 to 59.
+
+#### `std.time.date`
+
+```text
+std.time.date(year: Int, month: Int, day: Int) -> Date
+```
+
+A day written as ISO `YYYY-MM-DD` text, the same representation as a `Date` column of a `Table`. An invalid day is an error.
+
+#### `std.time.datetime`
+
+```text
+std.time.datetime(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Timestamp
+```
+
+An instant written as ISO `YYYY-MM-DDTHH:MM:SSZ` text, the same representation as a `Timestamp` column of a `Table`. An invalid date or time is an error.
+
+#### `std.time.add_days`
+
+```text
+std.time.add_days(t: Timestamp | Date | Float, days: Int) -> Timestamp | Date | Float
+```
+
+A number of days later (or earlier, when negative). A `Date` gives a `Date`, a `Timestamp` gives a `Timestamp`, a number gives seconds since 1970. This is UTC arithmetic: for day-by-day work across a daylight-saving change, use `add_days_in_zone`.
+
+#### `std.time.duration`
+
+```text
+std.time.duration(seconds: Float) -> Duration
+```
+
+A length of time. Its `seconds`, `minutes`, `hours` and `days` methods read it, `add` and `sub` combine two of them, and `compare` says which is longer.
+
+#### `std.time.add`
+
+```text
+std.time.add(t: Timestamp | Date | Float, d: Duration) -> Float
+```
+
+A time plus a duration, as seconds since 1970.
+
+#### `std.time.zone_offset`
+
+```text
+std.time.zone_offset(t: Timestamp | Date | Float, zone: Text) -> Result[Float, Text]
+```
+
+The offset east of UTC in seconds at that instant in an IANA zone such as `America/Sao_Paulo`, with the daylight-saving rule for that date. An unknown zone is an `Err`.
+
+#### `std.time.in_zone`
+
+```text
+std.time.in_zone(t: Timestamp | Date | Float, zone: Text) -> Result[Text, Text]
+```
+
+The instant written with the offset of an IANA zone (RFC 3339), for example `2026-12-03T09:30:00-03:00`. An unknown zone is an `Err`.
+
+#### `std.time.from_zone`
+
+```text
+std.time.from_zone(text: Text, zone: Text) -> Result[Float, Text]
+```
+
+Reads an RFC 3339 wall-clock time in an IANA zone and gives seconds since 1970, applying that zone's daylight-saving rule. A wall-clock time that does not exist because the clocks went forward is an `Err`.
+
+#### `std.time.add_days_in_zone`
+
+```text
+std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) -> Result[Float, Text]
+```
+
+A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.
+
+### `set`
+
+Sets of unique values (`Set[T]`).
+
+#### `std.set.new`
+
+```text
+std.set.new() -> Set[T]
+```
+
+An empty set. The element type comes from the annotation: `let s: Set[Text] = std.set.new()`. Elements have the types a `Map` key has.
+
+#### `std.set.from_items`
+
+```text
+std.set.from_items(items: List[T]) -> Set[T]
+```
+
+A set of the items of a list, with duplicates removed and the same order as `to_list`: the order of `Map` keys.
+
+#### `std.set.insert`
+
+```text
+std.set.insert(s: Set[T], item: T) -> Set[T]
+```
+
+The set with `item` added. Copies share the storage, so this changes `s` too, as `Map.insert` does.
+
+#### `std.set.insert_all`
+
+```text
+std.set.insert_all(s: Set[T], items: List[T]) -> Set[T]
+```
+
+Adds every item of the list in one call. The loop runs in the runtime instead of the interpreter, which is the way to build a large set; `s.insert_all(items)`.
+
+#### `std.set.remove`
+
+```text
+std.set.remove(s: Set[T], item: T) -> Set[T]
+```
+
+The set with `item` taken away; an item that is not there changes nothing.
+
+#### `std.set.contains`
+
+```text
+std.set.contains(s: Set[T], item: T) -> Bool
+```
+
+Whether the item is in the set. `item in s` writes the same check.
+
+#### `std.set.contains_all`
+
+```text
+std.set.contains_all(s: Set[T], items: List[T]) -> List[Bool]
+```
+
+Whether each item of the list is in the set, in the same order, checked in one runtime call; `s.contains_all(items)`.
+
+#### `std.set.count_present`
+
+```text
+std.set.count_present(s: Set[T], items: List[T]) -> u64
+```
+
+How many of the items are in the set, counted in one runtime call; `s.count_present(items)`.
+
+#### `std.set.len`
+
+```text
+std.set.len(s: Set[T]) -> u64
+```
+
+The number of different items.
+
+#### `std.set.is_empty`
+
+```text
+std.set.is_empty(s: Set[T]) -> Bool
+```
+
+Whether the set has no items.
+
+#### `std.set.to_list`
+
+```text
+std.set.to_list(s: Set[T]) -> List[T]
+```
+
+The items as a list, in the deterministic order of `Map` keys; `for x in s` iterates that list.
+
+#### `std.set.union`
+
+```text
+std.set.union(a: Set[T], b: Set[T]) -> Set[T]
+```
+
+The items in either set. Both sets are unchanged.
+
+#### `std.set.intersection`
+
+```text
+std.set.intersection(a: Set[T], b: Set[T]) -> Set[T]
+```
+
+The items in both sets. Both sets are unchanged.
+
+#### `std.set.difference`
+
+```text
+std.set.difference(a: Set[T], b: Set[T]) -> Set[T]
+```
+
+The items of `a` that are not in `b`. Both sets are unchanged.
+
+#### `std.set.is_subset`
+
+```text
+std.set.is_subset(a: Set[T], b: Set[T]) -> Bool
+```
+
+Whether every item of `a` is in `b`.
 
 ### `cache`
 
@@ -1492,23 +2186,23 @@ The values of a tensor of 2 dimensions that are not zero, as `f32`.
 
 ### `io`
 
-Writing to the standard output.
+Writing to the standard output and the standard error, and reading the standard input.
 
 #### `std.io.print`
 
 ```text
-std.io.print(text: Text)
+std.io.print(value: T)
 ```
 
-Writes the text to the standard output, without a new line.
+Shows the value as text and writes it to the standard output, without a new line.
 
 #### `std.io.println`
 
 ```text
-std.io.println(text: Text)
+std.io.println(value: T)
 ```
 
-Writes the text and a new line. This is the `print` that needs no `std.` prefix.
+Shows any value as text and writes it with a new line. This is the `print` that needs no `std.` prefix.
 
 #### `std.io.read_stdin`
 
@@ -1517,6 +2211,38 @@ std.io.read_stdin() -> Result[Text, Text]
 ```
 
 Everything that comes on the standard input, until it ends, as text: a command that reads what is piped into it (`echo text | telvax run app.tvx`). An input that is not UTF-8 is an `Err`.
+
+#### `std.io.read_line`
+
+```text
+std.io.read_line() -> Text
+```
+
+One line from the standard input, without its line break; an empty text when the input has ended. For an interactive prompt, unlike `read_stdin`, it does not wait for the whole input to end.
+
+#### `std.io.eprint`
+
+```text
+std.io.eprint(text: Text)
+```
+
+Writes the text to the standard error, without a new line.
+
+#### `std.io.eprintln`
+
+```text
+std.io.eprintln(text: Text)
+```
+
+Writes the text and a new line to the standard error. Errors and diagnostics belong there, not on the standard output.
+
+#### `std.io.is_terminal`
+
+```text
+std.io.is_terminal() -> Bool
+```
+
+Whether the standard output is a terminal, so a program can choose between a prompt and a format that another program reads.
 
 ### `fs`
 
@@ -1594,6 +2320,86 @@ std.fs.copy(from: Text, to: Text) -> Result[(), Text]
 
 Copies a file to `to`, replacing it. The directory of `to` must exist. Needs `fs.read` and `fs.write`.
 
+#### `std.fs.rename`
+
+```text
+std.fs.rename(from: Text, to: Text) -> Result[(), Text]
+```
+
+Moves or renames a file or a directory to `to`, replacing what is there. The directories above `to` must exist. Needs `fs.write`.
+
+#### `std.fs.size`
+
+```text
+std.fs.size(path: Text) -> Result[u64, Text]
+```
+
+The size of a file in bytes, or the reason it could not be read. Needs `fs.read`.
+
+#### `std.fs.modified`
+
+```text
+std.fs.modified(path: Text) -> Result[Float, Text]
+```
+
+When the file was last changed, as seconds since the Unix epoch (UTC), or the reason it could not be read. Needs `fs.read`.
+
+#### `std.fs.is_dir`
+
+```text
+std.fs.is_dir(path: Text) -> Bool
+```
+
+Whether the path is a directory. A path that does not exist gives `False`. Needs `fs.read`.
+
+#### `std.fs.permissions`
+
+```text
+std.fs.permissions(path: Text) -> Result[Text, Text]
+```
+
+The permissions of a file as three octal digits (for example `"644"`) on Unix, and `"writable"` or `"read-only"` elsewhere, or the reason it could not be read. Needs `fs.read`.
+
+#### `std.fs.temp_dir`
+
+```text
+std.fs.temp_dir() -> Result[Text, Text]
+```
+
+A fresh empty directory under the system's temporary directory, as a path with `/` separators. It and everything in it are removed when the program exits. Needs `fs.write`.
+
+#### `std.fs.temp_file`
+
+```text
+std.fs.temp_file() -> Result[Text, Text]
+```
+
+The path of an empty file in a fresh temporary directory, removed with it when the program exits. Needs `fs.write`.
+
+#### `std.fs.read_lines`
+
+```text
+std.fs.read_lines(path: Text) -> Result[List[Text], Text]
+```
+
+The lines of a file without their line breaks, or the reason it could not be read. A final empty line after a trailing newline is not a line. Needs `fs.read`.
+
+#### `std.fs.append`
+
+```text
+std.fs.append(path: Text, text: Text) -> Result[(), Text]
+```
+
+Adds `text` at the end of a file, creating it when it does not exist. Needs `fs.write`.
+
+#### `std.fs.glob`
+
+```text
+std.fs.glob(pattern: Text) -> Result[List[Text], Text]
+```
+
+The files and directories whose path matches `pattern`, in alphabetical order. `*` and `?` match inside one path part; `**` crosses parts. A pattern with no wildcards that does not exist gives an empty list. A path is written with `/` on every system. Needs `fs.read`.
+
 #### `std.fs.read_bytes`
 
 ```text
@@ -1654,6 +2460,46 @@ std.path.relative(path: Text, base: Text) -> Text?
 
 `path` seen from `base`: `relative("a/b/c.txt", "a")` is `"b/c.txt"`. `None` when `path` is not under `base`. It compares parts, not characters, so `"ab/c"` is not under `"a"`, and it never reads the disk.
 
+#### `std.path.absolute`
+
+```text
+std.path.absolute(path: Text) -> Text
+```
+
+`path` seen from the current directory when it is relative, with `.` and `..` resolved. It never checks that the path exists and needs no capability.
+
+#### `std.path.normalize`
+
+```text
+std.path.normalize(path: Text) -> Text
+```
+
+The path with `.` parts dropped and `..` resolved where it can be. It only reads the text, never the disk, and needs no capability.
+
+#### `std.path.is_absolute`
+
+```text
+std.path.is_absolute(path: Text) -> Bool
+```
+
+Whether the path starts at a root (a `/` on Unix, a drive on Windows). It needs no capability.
+
+#### `std.path.stem`
+
+```text
+std.path.stem(path: Text) -> Text?
+```
+
+The last part without its extension: `stem("a/b.tar.gz")` is `"b.tar"`. `None` when there is no file name.
+
+#### `std.path.with_extension`
+
+```text
+std.path.with_extension(path: Text, extension: Text) -> Text
+```
+
+The path with the extension of its last part replaced: `with_extension("a/b.txt", "csv")` is `"a/b.csv"`. An empty `extension` removes it.
+
 ### `env`
 
 Environment variables (`get`, which needs the `env` permission) and the words given to the program on the command line (`args`).
@@ -1674,6 +2520,14 @@ std.env.get(name: Text) -> Text?
 
 The value of an environment variable, or `None` if it is not set. Needs `env`.
 
+#### `std.env.set`
+
+```text
+std.env.set(name: Text, value: Text)
+```
+
+Sets a variable for this program: later calls to `std.env.get(name)` in the same program see `value`. It does not change the environment of the process that started the program (that is not safe when other threads are running), and the value is gone when the program ends. Needs `env`.
+
 #### `std.env.live`
 
 ```text
@@ -1684,7 +2538,7 @@ Whether the program runs against the real services (`--live`, or `TELVAX_LIVE=1`
 
 ### `process`
 
-The running program.
+The working directory and running other programs. The functions that start programs need the `process` capability and are refused in a service.
 
 #### `std.process.exit`
 
@@ -1693,6 +2547,30 @@ std.process.exit(code: Int) -> Never
 ```
 
 Ends the program at once with the status `code`, from 0 to 255 (0 is success). The output written so far is flushed. It does not return, so it can end any branch. A `main` that returns an `Err` ends the program with status 1 and the error on the standard error without it.
+
+#### `std.process.cwd`
+
+```text
+std.process.cwd() -> Text
+```
+
+The working directory as an absolute path with `/` separators. Needs no capability.
+
+#### `std.process.run`
+
+```text
+std.process.run(command: Text, args: List[Text]) -> Result[(Int, Text, Text), Text]
+```
+
+Runs another program and waits for it. The result is `(status, stdout, stderr)`; the streams are text even when the program wrote bytes (invalid UTF-8 becomes the replacement character). A command that cannot be started gives an `Err`. A command that exits with a non-zero status is still `Ok` with that status. `telvax serve` and the playground refuse it with an error: a service cannot let a request start a program on the host. Needs `process`.
+
+#### `std.process.run_with`
+
+```text
+std.process.run_with(command: Text, args: List[Text], input: Text, timeout_seconds: Float) -> Result[(Int, Text, Text), Text]
+```
+
+Like `std.process.run`, but sends `input` to the child's standard input and kills it when it has not finished in `timeout_seconds`. A timeout is an `Err` with that reason. Needs `process`.
 
 ### `bytes`
 
@@ -2418,6 +3296,20 @@ Made by `std.random.Generator.new(seed)`. The algorithm is documented and fixed:
 | `shuffle(items: List[T]) -> List[T]` | A new list with the same items in a random order. The list that was given is not changed. |
 | `sample(items: List[T], n: Int) -> List[T]` | `n` different items of the list, in random order (a list of `n` places, not a draw with repeats). `n` is from 0 to the length of the list. The list that was given is not changed. |
 
+### `std.time.Duration`
+
+Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. It is an object, so use the methods and `std.time.add(t, d)` instead of operators.
+
+| Method | What it does |
+|---|---|
+| `seconds() -> Float` | The length as a number of seconds. |
+| `minutes() -> Float` | The length in minutes (60 seconds). |
+| `hours() -> Float` | The length in hours (3600 seconds). |
+| `days() -> Float` | The length in days (86400 seconds). |
+| `add(other: Duration) -> Duration` | The two lengths added, as a new duration. |
+| `sub(other: Duration) -> Duration` | The other length taken away from this one, as a new duration. |
+| `compare(other: Duration) -> Int` | -1, 0 or 1 when this duration is shorter, equal to or longer than the other. |
+
 ### `std.cache.Cache`
 
 Made by `std.cache.new(max, ttl_seconds)`. Keys are `Text`. Written `Cache[Text, V]` (or `Cache[V]`) in an annotation, its values are of type `V`: `set` checks them and `get` and `remove` give a `V?`. `get` and `set` count as a use of the key; an entry older than the ttl is not returned.
@@ -2529,6 +3421,19 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `is_empty() -> Bool` | Whether the text has no characters. |
 | `len() -> u64` | The length in bytes (a letter with an accent is more than one). |
 | `trim() -> Text` | Removes whitespace at both ends. |
+| `trim_start() -> Text` | Removes whitespace at the start. |
+| `trim_end() -> Text` | Removes whitespace at the end. |
+| `strip_prefix(prefix: Text) -> Text?` | The text without `prefix`, or `None` when it does not begin with it. |
+| `strip_suffix(suffix: Text) -> Text?` | The text without `suffix`, or `None` when it does not end with it. |
+| `split_once(sep: Text) -> (Text, Text)?` | The text before and after the first `sep` as a pair in an option, or `None` when `sep` is absent. An empty separator is an error. |
+| `rsplit(sep: Text) -> List[Text]` | The pieces separated by `sep`, from the right: the last piece comes first. `len()` counts bytes but the separator is compared as text; an empty separator is an error. |
+| `pad_left(n, fill: Text) -> Text` | Pads on the left with the one-character `fill` until the text has `n` characters (`len()` still counts bytes). A text already that long is unchanged; a negative `n` or a `fill` of another length is an error. |
+| `pad_right(n, fill: Text) -> Text` | Pads on the right with the one-character `fill` until the text has `n` characters. The same limits as `pad_left` apply. |
+| `count(part: Text) -> u64` | How many times `part` appears without overlapping. An empty `part` is an error. |
+| `is_digit() -> Bool` | Whether the text is exactly one Unicode numeric character (`'7'`, `'²'`). An empty or longer text is false. |
+| `is_alpha() -> Bool` | Whether the text is exactly one Unicode alphabetic character (`'a'`, `'é'`). An empty or longer text is false. |
+| `is_upper() -> Bool` | Whether the text is exactly one uppercase character (`'A'`, `'É'`). An empty or longer text is false. |
+| `to_title() -> Text` | The text in title case: each word starts with an uppercase character and the rest is lower case. `len()` counts bytes, not characters. |
 | `to_lowercase() -> Text` | The text in lower case. |
 | `to_uppercase() -> Text` | The text in upper case. |
 | `contains(part: Text) -> Bool` | Whether `part` appears in the text. |
@@ -2550,6 +3455,20 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `is_empty() -> Bool` | Whether the list has no items. |
 | `len() -> u64` | The number of items. |
 | `push(x: T)` | Adds an item at the end. Lists are shared: every name for the list sees it. |
+| `insert(i, x: T)` | See `std.iter.insert`. |
+| `remove(i) -> T?` | See `std.iter.remove`. |
+| `append(other: List[T])` | See `std.iter.append`. |
+| `push_all(other: List[T])` | See `std.iter.push_all`. |
+| `unique() -> List[T]` | See `std.iter.unique`. |
+| `flat_map(f: (T) -> List[U]) -> List[U]` | See `std.iter.flat_map`. |
+| `group_by(f: (T) -> K) -> Map[K, List[T]]` | See `std.iter.group_by`. |
+| `sort_by(before: (T, T) -> Bool)` | See `std.iter.sort_by`. |
+| `sort_by_key(f: (T) -> K)` | See `std.iter.sort_by_key`. |
+| `index_of(x: T) -> u64?` | See `std.iter.index_of`. |
+| `chunks(n) -> List[List[T]]` | See `std.iter.chunks`. |
+| `windows(n) -> List[List[T]]` | See `std.iter.windows`. |
+| `min_by(f: (T) -> K) -> T?` | See `std.iter.min_by`. |
+| `max_by(f: (T) -> K) -> T?` | See `std.iter.max_by`. |
 | `contains(x: T) -> Bool` | Whether an item equal to `x` is in the list. |
 | `first() -> T?` | The first item, or `None`. |
 | `last() -> T?` | The last item, or `None`. |
@@ -2612,6 +3531,8 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 |---|---|
 | `insert(key: K, value: V)` | Sets the value of a key, replacing the old one. Maps are shared like lists. |
 | `get(key: K) -> V?` | The value of a key, or `None`. |
+| `get_or(key: K, default: V) -> V` | See `std.map.get_or`. |
+| `update(key: K, f: (V?) -> V?)` | See `std.map.update`. |
 | `remove(key: K) -> V?` | Removes a key and returns its value, or `None`. |
 | `contains_key(key: K) -> Bool` | Whether the key is in the map. |
 | `len() -> u64` | The number of entries. |
@@ -2619,6 +3540,24 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `keys() -> List[K]` | The keys, in key order. |
 | `values() -> List[V]` | The values, in key order. |
 | `entries() -> List[(K, V)]` | The `(key, value)` pairs, in key order. |
+
+### `Set`
+
+| Method | What it does |
+|---|---|
+| `insert(item: T)` | Adds an item. Sets are shared like maps. |
+| `insert_all(items: List[T])` | Adds a whole list in one runtime call. |
+| `remove(item: T)` | Takes an item away; one that is not there changes nothing. |
+| `contains(item: T) -> Bool` | Whether the item is in the set; `x in s` writes the same check. |
+| `contains_all(items: List[T]) -> List[Bool]` | Whether each item of a list is present, in one runtime call. |
+| `count_present(items: List[T]) -> u64` | How many items of a list are present, in one runtime call. |
+| `len() -> u64` | The number of different items. |
+| `is_empty() -> Bool` | Whether the set has no items. |
+| `to_list() -> List[T]` | The items as a list, in the deterministic order of map keys. |
+| `union(other: Set[T]) -> Set[T]` | See `std.set.union`. |
+| `intersection(other: Set[T]) -> Set[T]` | See `std.set.intersection`. |
+| `difference(other: Set[T]) -> Set[T]` | See `std.set.difference`. |
+| `is_subset(other: Set[T]) -> Bool` | See `std.set.is_subset`. |
 
 ### `Table`
 
@@ -2654,6 +3593,14 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `sigmoid() -> Tensor` | See `std.tensor.sigmoid`. |
 | `ln() -> Tensor` | See `std.tensor.ln`. |
 | `exp() -> Tensor` | See `std.tensor.exp`. |
+| `asin() -> Tensor` | See `std.tensor.asin`. |
+| `acos() -> Tensor` | See `std.tensor.acos`. |
+| `atan() -> Tensor` | See `std.tensor.atan`. |
+| `sinh() -> Tensor` | See `std.tensor.sinh`. |
+| `cosh() -> Tensor` | See `std.tensor.cosh`. |
+| `tanh() -> Tensor` | See `std.tensor.tanh`. |
+| `cbrt() -> Tensor` | See `std.tensor.cbrt`. |
+| `sign() -> Tensor` | See `std.tensor.sign`. |
 | `softmax() -> Tensor` | See `std.tensor.softmax`. |
 | `sum() -> number` | See `std.tensor.sum`. |
 | `mean() -> number` | See `std.tensor.mean`. |

@@ -375,6 +375,16 @@ pub(crate) fn call(
         })),
         "ln" => Ok(map(want_float_tensor(&args[0])?, f64::ln)),
         "exp" => Ok(map(want_float_tensor(&args[0])?, f64::exp)),
+        "asin" => Ok(map(want_float_tensor(&args[0])?, f64::asin)),
+        "acos" => Ok(map(want_float_tensor(&args[0])?, f64::acos)),
+        "atan" => Ok(map(want_float_tensor(&args[0])?, f64::atan)),
+        "sinh" => Ok(map(want_float_tensor(&args[0])?, f64::sinh)),
+        "cosh" => Ok(map(want_float_tensor(&args[0])?, f64::cosh)),
+        "tanh" => Ok(map(want_float_tensor(&args[0])?, f64::tanh)),
+        "cbrt" => Ok(map(want_float_tensor(&args[0])?, f64::cbrt)),
+        "sign" => Ok(map(want_float_tensor(&args[0])?, |x| {
+            if x == 0.0 { x } else { x.signum() }
+        })),
         "softmax" => {
             let a = want_float_tensor(&args[0])?;
             let width = *a.shape.last().unwrap_or(&1);

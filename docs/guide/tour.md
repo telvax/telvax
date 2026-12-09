@@ -32,9 +32,14 @@ fn main() -> i32:
   `let x: Int = 1` writes the type down. The last expression of a function is its value, so
   `return` is only needed to leave early.
 * Types start with a capital, like the types you write yourself: `Int` (64 bits), `Float`
-  (64 bits), `Bool`, `Text`, `List[T]`, `Map[K, V]`, `T?` (a value or `None`), `Result[T, E]`,
+  (64 bits), `Bool`, `Text`, `List[T]`, `Map[K, V]`, `Set[T]`, `T?` (a value or `None`), `Result[T, E]`,
   `Tensor[T, dims]` and `Table[Row]` (a table's columns may also be `Date` and `Timestamp`). When the size matters: `i8`, `i16`, `i32`, `u8` to `u64`,
   `f32`, `f64`.
+* A `Map` key — and a `Set` element — can be a `Text`, an integer, a `Bool`, an enum, a tuple or a
+  struct whose fields are themselves keys. `Map[(Int, Int), Int]` counts a grid, `Map[(Text, Int), Int]` a
+  counter by user and day; they compare by value, not by identity. `Float` is not a key: `NaN` would not
+  equal itself. A set is written like Python's: `let s = {1, 2, 3}`, or `let s: Set[Int] = {}` for
+  an empty one; `s.insert(x)`, `x in s`, `a.union(b)` and `for x in s` need no `std.` prefix.
 * A function without `->` returns the type of its last expression: `fn double(x: Int): x * 2` returns
   an `Int`. It works for methods too (`fn area(self): self.r * self.r`), and a method that implements a
   trait returns what the trait declares for it. Write the `->` for `main`, tests, endpoints and generic
@@ -43,11 +48,44 @@ fn main() -> i32:
 * Control flow: `if` / `elif` / `else`, `while`, `for x in items`, `for i in range(n)`,
   `for i in range(a, b)`, `break`, `continue`, `pass` and `return`. `a if cond else b` is an
   expression. `and`, `or`, `not`, `in` and `not in` are the operators.
+* A recursive function stops after 2000 nested calls with a stack overflow error. Pass
+  `--max-depth N` to `telvax run` / `test` / `profile` / `repl`, or set `TELVAX_MAX_DEPTH=N`, for a
+  parser or a tree walk that needs more; there is no tail-call optimisation yet.
 * Comments start with `#`. Strings use `"` or `'`, and `f"..."` interpolates `{expr}`. `"""..."""` runs over lines,
   and a raw `r"..."` keeps its backslashes (for regular expressions).
 * The escapes of a string are `\n`, `\t`, `\r`, `\0`, `\\` (a backslash), `\"`, `\'`, `\{` and `\}`, and `\u{e9}`
   for any Unicode character by its hex code (one to six digits). Any other backslash is an error that names it, so
   `"\d+"` is refused: write `r"\d+"` or `"\\d+"`.
+
+## Operators
+
+`+`, `-`, `*`, `/`, `//`, `%` and `**` work on numbers; `and`, `or` and `not` are logical on `Bool`.
+For integers there are also the bitwise operators: `&` (and), `|` (or), `^` (xor), `<<` (shift
+left), `>>` (shift right) and the unary `~` (complement). A shift must be from 0 to 63 bits, or it
+is an error.
+
+```telvax
+fn main() -> Int:
+    let read = 1 << 0
+    let write = 1 << 1
+    let both = read | write
+    print(f"{both} {both & read} {both ^ write} {~read}")
+    both
+```
+
+From tightest to loosest: `**`, unary `-` and `~`, `* / // %`, `+ -`, `<< >>`, comparisons,
+`== !=`, `&`, `^`, `|`, `not`, `and`, `or`, `??` and `|>`. A single `|` here is bitwise OR; `|>`
+is the pipeline (one token), and a `match` pattern uses `|` for alternatives. `&&` and `||` are not
+Telvax operators: write `and` and `or`.
+
+An integer operation that does not fit stops with `integer overflow`; there is no `BigInt`. To
+choose another behaviour, use a method: `x.checked_mul(y)` gives an `Int?` (`None` on overflow),
+`x.wrapping_add(y)` wraps around the size of the integer, and `x.saturating_sub(y)` stops at its
+largest or smallest value. The same three forms exist for `sub`, `mul`, `div` and `rem`.
+
+Unlike Python, the sign of a remainder follows the dividend and division truncates toward zero:
+`-5 % 3` is `-2` and `-7 / 2` is `-3`. Floor division is a separate operator: `7 // 2` is `3`
+(and `-7 // 2` is `-4`).
 
 ## Named arguments and defaults
 
@@ -187,8 +225,10 @@ fn warm(t: Table[Reading]) -> Table[Reading]:
 `Date` and `Timestamp` are column types for dates and times. In the table they are Arrow `Date32` and
 `Timestamp(µs, UTC)`, so Parquet, SQL and PyArrow see real dates. In the program a value is a `Text` in ISO-8601:
 `"2026-10-17"` and `"2026-10-17T16:53:03Z"`. `from_rows` and CSV accept any offset (`+02:00`) and store UTC; a
-text that is not a date is an error that says to write `YYYY-MM-DD`. There is no date arithmetic yet: compare
-the text, sort the table, or use SQL.
+text that is not a date is an error that says to write `YYYY-MM-DD`. `std.time.date` and `std.time.datetime`
+build those texts, the parts (`year`, `month`, `day`, `hour`, `minute`, `second`, `weekday`) read them, and
+`add_days` does date arithmetic; `std.time.zone_offset`, `in_zone`, `from_zone` and `add_days_in_zone` work in
+IANA zones with daylight-saving rules. The text still compares and sorts as before, and SQL works on the columns.
 
 ```telvax
 type Event:

@@ -128,6 +128,8 @@ pub enum Ty {
     Option(Box<Ty>),
     /// `Map<K, V>`: keys are strings, integers or booleans.
     Map(Box<Ty>, Box<Ty>),
+    /// `Set[T]`: unique values with the types a `Map` key has.
+    Set(Box<Ty>),
     /// `Task[T]`: what an `async fn` returns; `await` runs it and gives the `T`.
     Task(Box<Ty>),
     /// `Cache[Text, V]`: a `std.cache` whose values are `V` (keys are always `Text`).
@@ -203,6 +205,7 @@ impl Ty {
                 a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.accepts(y))
             }
             (Map(k1, v1), Map(k2, v2)) => k1.accepts(k2) && v1.accepts(v2),
+            (Set(a), Set(b)) => a.accepts(b),
             (Fn(p1, r1), Fn(p2, r2)) => {
                 p1.len() == p2.len()
                     && p1.iter().zip(p2).all(|(a, b)| a.accepts(b))
@@ -246,6 +249,7 @@ impl fmt::Display for Ty {
                 write!(f, "({})", shown.join(", "))
             }
             Ty::Map(k, v) => write!(f, "Map[{k}, {v}]"),
+            Ty::Set(t) => write!(f, "Set[{t}]"),
             Ty::Fn(params, ret) => {
                 let ps: Vec<_> = params.iter().map(|p| p.to_string()).collect();
                 write!(f, "({}) -> {ret}", ps.join(", "))

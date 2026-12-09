@@ -14,18 +14,18 @@ usage:
   telvax migrate [--check] [file.tvx|dir]...                rewrite a program to the next edition (2027-preview)
   telvax schema <file.csv|.parquet|.arrow> [--name Row]      the `type` for the columns of a data file
   telvax doc [--public] [-o out.md] [file.tvx|dir]...      Markdown reference from the types, signatures and `#` comments
-  telvax test [file.tvx|dir] [name] [--allow list] [--coverage] [--fail-under N]
+  telvax test [file.tvx|dir] [name] [--allow list] [--max-depth N] [--coverage] [--fail-under N]
                                                             run the `test_*` functions (a directory: `test_*.tvx`, `*_test.tvx`)
-  telvax run <file.tvx> [function] [args...] [--allow list] [--quantize int8|int8-channel|int4-channel] [--device gpu]
-  telvax profile <file.tvx> [function] [args...] [--allow list] [--top N] [--json f] [--collapsed f] [--speedscope f]
+  telvax run <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--quantize int8|int8-channel|int4-channel] [--device gpu]
+  telvax profile <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--top N] [--json f] [--collapsed f] [--speedscope f]
                                                             time per function, line and std operation, and memory
   telvax doctor                                             what this build can do and how it is set up
   telvax self update [version] | self uninstall             update or remove what the install script installed
-  telvax repl [file.tvx...] [--allow list]                  type definitions, variables and expressions and see the result
+  telvax repl [file.tvx...] [--allow list] [--max-depth N]  type definitions, variables and expressions and see the result
   telvax dap                                                debug adapter over stdio (breakpoints, stepping, variables)
   telvax lsp                                                language server over stdio
   telvax worker [--listen host:port] [--token T]            run calls for a coordinator
-  telvax serve <file.tvx> [--port N] [--host H] [--seed docs.jsonl] [--live] [--allow list] [--quantize int8|int8-channel|int4-channel] [--device gpu] [--metrics] [--log-format json|text] [--log-level debug|info|warn|error] [--cors origins] [--rate-limit N/min] [--security-headers] [--process-time-header] [--shutdown-wait N] [--error-format telvax|detail] [--static DIR] [--watch]
+  telvax serve <file.tvx> [--port N] [--host H] [--seed docs.jsonl] [--live] [--allow list] [--max-depth N] [--quantize int8|int8-channel|int4-channel] [--device gpu] [--metrics] [--log-format json|text] [--log-level debug|info|warn|error] [--cors origins] [--rate-limit N/min] [--security-headers] [--process-time-header] [--shutdown-wait N] [--error-format telvax|detail] [--static DIR] [--watch]
   telvax build --serve <file.tvx> [-o out] [--dockerfile]   single-binary server (+ Dockerfile)
   telvax build --bundle <file.tvx> [-o out] [--function f] [--dockerfile]
                                                             single binary that runs `main` (or `f`) with its flags
@@ -33,7 +33,7 @@ usage:
   telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo] [-O 0-3] [--sm sm_80]
                                                     (all but stablehlo need --features llvm)
 
---allow takes a list of fs.read, fs.write, fs, env, net, all, none. Without it everything is allowed.
+--allow takes a list of fs.read, fs.write, fs, env, net, process, all, none. Without it everything is allowed.
 ```
 
 This block is the output of `telvax --help`, and a test checks that it still is.
@@ -49,10 +49,13 @@ This block is the output of `telvax --help`, and a test checks that it still is.
 ## Options several commands share
 
 `--allow list`
-: The permissions the program has: `fs.read`, `fs.write`, `fs` (both), `env`, `net`, `all` or `none`, separated by commas
-  (`--allow fs.read,net`). A function that needs one that was not given stops with an error. Without `--allow`
+: The permissions the program has: `fs.read`, `fs.write`, `fs` (both), `env`, `net`, `process`, `all` or `none`, separated by commas
+  (`--allow fs.read,net`). A function that needs one that was not given stops with an error. `telvax serve` and the playground never grant `process`, so a request cannot start a program on the host. Without `--allow`
   everything is allowed. Taken by `run`, `test`, `profile`, `repl` and `serve`. (`lint` has its own
   `--allow rule`, see below.)
+
+`--max-depth N`
+: How deep calls may go before the interpreter reports a stack overflow. The default is 2000; `TELVAX_MAX_DEPTH=N` sets it too, which also covers a binary made by `telvax build --bundle` or `--serve`. The native stack grows on demand, so a larger number is safe; there is no tail-call optimisation. Taken by `run`, `test`, `profile`, `repl` and `serve`.
 
 `--quantize int8 | int8-channel | int4-channel | none`
 : Runs `f32` matrix products with integer arithmetic. See the section Quantization of the [tour](../guide/tour.md). Taken by `run`, `serve` and `build`.

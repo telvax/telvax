@@ -90,6 +90,7 @@ impl Decls {
 const GENERIC_TYPES: &[(&str, &str)] = &[
     ("List", "List[T]: a growable list"),
     ("Map", "Map[K, V]: keys to values"),
+    ("Set", "Set[T]: unique values"),
     ("Tensor", "Tensor[f32, 2, 3]: numbers with a fixed shape"),
     ("Table", "Table[Row]: columns, one per field of Row"),
     ("Result", "Result[T, E]: a value or an error"),
@@ -342,12 +343,28 @@ fn builtin_result(ty: &Ty, name: &str) -> Option<Ty> {
     let text = || Ty::Prim(Prim::Str);
     let option = |t: Ty| Ty::Option(Box::new(t));
     Some(match (ty, name) {
-        (Ty::Prim(p), "trim" | "to_lowercase" | "to_uppercase" | "replace" | "slice")
-            if p.is_text() =>
-        {
-            text()
+        (
+            Ty::Prim(p),
+            "trim"
+                | "trim_start"
+                | "trim_end"
+                | "to_lowercase"
+                | "to_uppercase"
+                | "to_title"
+                | "pad_left"
+                | "pad_right"
+                | "replace"
+                | "slice",
+        ) if p.is_text() => text(),
+        (Ty::Prim(p), "split" | "chars" | "lines" | "rsplit") if p.is_text() => {
+            Ty::Vec(Box::new(text()))
         }
-        (Ty::Prim(p), "split" | "chars" | "lines") if p.is_text() => Ty::Vec(Box::new(text())),
+        (Ty::Prim(p), "strip_prefix" | "strip_suffix") if p.is_text() => option(text()),
+        (Ty::Prim(p), "split_once") if p.is_text() => {
+            option(Ty::Tuple(vec![text(), text()]))
+        }
+        (Ty::Prim(p), "count") if p.is_text() => Ty::Prim(Prim::U64),
+        (Ty::Prim(p), "is_digit" | "is_alpha" | "is_upper") if p.is_text() => Ty::bool(),
         (Ty::Prim(p), "find") if p.is_text() => option(Ty::Prim(Prim::U64)),
         (Ty::Prim(p), "to_int") if p.is_text() => option(Ty::Prim(Prim::I64)),
         (Ty::Prim(p), "to_float") if p.is_text() => option(Ty::Prim(Prim::F64)),
@@ -364,6 +381,11 @@ fn builtin_result(ty: &Ty, name: &str) -> Option<Ty> {
         (Ty::Map(k, v), "entries") => {
             Ty::Vec(Box::new(Ty::Tuple(vec![(**k).clone(), (**v).clone()])))
         }
+        (Ty::Set(e), "to_list") => Ty::Vec(e.clone()),
+        (Ty::Set(_), "insert" | "remove") => Ty::Unit,
+        (Ty::Set(_), "contains" | "is_empty" | "is_subset") => Ty::bool(),
+        (Ty::Set(_), "len") => Ty::Prim(telvax_hir::Prim::U64),
+        (Ty::Set(e), "union" | "intersection" | "difference") => Ty::Set(e.clone()),
         _ => return None,
     })
 }
