@@ -620,9 +620,8 @@ fn collect(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(elem(args, 0)?))
 }
 
-fn print(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    // As in Python, `print` shows any value, not only text.
+fn print(_args: &[Ty]) -> Result<Ty, String> {
+    // As in Python, `print` shows any number of values, separated by spaces.
     Ok(Ty::Unit)
 }
 
@@ -1111,6 +1110,12 @@ fn iter_range(args: &[Ty]) -> Result<Ty, String> {
         .find(|t| !matches!(t, Ty::IntVar(_)))
         .unwrap_or(&args[0]);
     Ok(vec_of(ty.clone()))
+}
+
+/// `len(x)`: the number of items of a list, map, set, tuple, text or table, whatever the type.
+fn iter_len(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(Ty::Prim(Prim::U64))
 }
 
 fn task_gather(args: &[Ty]) -> Result<Ty, String> {
@@ -3875,6 +3880,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::iter::slice", sig(iter_slice)),
     ("std::iter::concat", sig(iter_concat)),
     ("std::iter::range", sig(iter_range)),
+    ("std::iter::len", sig(iter_len)),
     ("std::string::slice", sig(string_slice)),
     ("std::string::repeat", sig(string_repeat)),
     ("std::text::slice", sig(string_slice)),

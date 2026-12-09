@@ -643,6 +643,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The integers from `start` (0 if omitted) up to, not including, `end`.",
     ),
     f(
+        "std::iter::len",
+        "std.iter.len(value: T) -> u64",
+        "The number of items of a `List`, `Map`, `Set`, `Tuple`, `Text`, `Table` or `Tensor`; `len(x)` needs no prefix. Text length is bytes, as in `Text.len`.",
+    ),
+    f(
         "std::collect",
         "std.collect(items: List[T]) -> List[T]",
         "Returns the list it is given.",
@@ -1163,13 +1168,13 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     // ---- io
     f(
         "std::io::print",
-        "std.io.print(value: T)",
-        "Shows the value as text and writes it to the standard output, without a new line.",
+        "std.io.print(values: T...)",
+        "Shows the values as text, separated by spaces, and writes them to the standard output without a new line.",
     ),
     f(
         "std::io::println",
-        "std.io.println(value: T)",
-        "Shows any value as text and writes it with a new line. This is the `print` that needs no `std.` prefix.",
+        "std.io.println(values: T...)",
+        "Shows any number of values as text, separated by spaces, and writes them with a new line. This is the `print` that needs no `std.` prefix.",
     ),
     f(
         "std::io::read_stdin",
