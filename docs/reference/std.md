@@ -1788,6 +1788,14 @@ std.set.insert(s: Set[T], item: T) -> Set[T]
 
 The set with `item` added. Copies share the storage, so this changes `s` too, as `Map.insert` does.
 
+#### `std.set.insert_all`
+
+```text
+std.set.insert_all(s: Set[T], items: List[T]) -> Set[T]
+```
+
+Adds every item of the list in one call. The loop runs in the runtime instead of the interpreter, which is the way to build a large set; `s.insert_all(items)`.
+
 #### `std.set.remove`
 
 ```text
@@ -1803,6 +1811,22 @@ std.set.contains(s: Set[T], item: T) -> Bool
 ```
 
 Whether the item is in the set. `item in s` writes the same check.
+
+#### `std.set.contains_all`
+
+```text
+std.set.contains_all(s: Set[T], items: List[T]) -> List[Bool]
+```
+
+Whether each item of the list is in the set, in the same order, checked in one runtime call; `s.contains_all(items)`.
+
+#### `std.set.count_present`
+
+```text
+std.set.count_present(s: Set[T], items: List[T]) -> u64
+```
+
+How many of the items are in the set, counted in one runtime call; `s.count_present(items)`.
 
 #### `std.set.len`
 
@@ -3522,8 +3546,11 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | Method | What it does |
 |---|---|
 | `insert(item: T)` | Adds an item. Sets are shared like maps. |
+| `insert_all(items: List[T])` | Adds a whole list in one runtime call. |
 | `remove(item: T)` | Takes an item away; one that is not there changes nothing. |
 | `contains(item: T) -> Bool` | Whether the item is in the set; `x in s` writes the same check. |
+| `contains_all(items: List[T]) -> List[Bool]` | Whether each item of a list is present, in one runtime call. |
+| `count_present(items: List[T]) -> u64` | How many items of a list are present, in one runtime call. |
 | `len() -> u64` | The number of different items. |
 | `is_empty() -> Bool` | Whether the set has no items. |
 | `to_list() -> List[T]` | The items as a list, in the deterministic order of map keys. |

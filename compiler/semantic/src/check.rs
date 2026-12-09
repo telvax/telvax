@@ -426,8 +426,11 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
             if matches!(
                 name,
                 "insert"
+                    | "insert_all"
                     | "remove"
                     | "contains"
+                    | "contains_all"
+                    | "count_present"
                     | "len"
                     | "is_empty"
                     | "to_list"

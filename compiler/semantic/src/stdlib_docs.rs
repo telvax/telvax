@@ -685,6 +685,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The set with `item` added. Copies share the storage, so this changes `s` too, as `Map.insert` does.",
     ),
     f(
+        "std::set::insert_all",
+        "std.set.insert_all(s: Set[T], items: List[T]) -> Set[T]",
+        "Adds every item of the list in one call. The loop runs in the runtime instead of the interpreter, which is the way to build a large set; `s.insert_all(items)`.",
+    ),
+    f(
         "std::set::remove",
         "std.set.remove(s: Set[T], item: T) -> Set[T]",
         "The set with `item` taken away; an item that is not there changes nothing.",
@@ -693,6 +698,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::set::contains",
         "std.set.contains(s: Set[T], item: T) -> Bool",
         "Whether the item is in the set. `item in s` writes the same check.",
+    ),
+    f(
+        "std::set::contains_all",
+        "std.set.contains_all(s: Set[T], items: List[T]) -> List[Bool]",
+        "Whether each item of the list is in the set, in the same order, checked in one runtime call; `s.contains_all(items)`.",
+    ),
+    f(
+        "std::set::count_present",
+        "std.set.count_present(s: Set[T], items: List[T]) -> u64",
+        "How many of the items are in the set, counted in one runtime call; `s.count_present(items)`.",
     ),
     f(
         "std::set::len",
@@ -3094,8 +3109,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("Map", "values", "The values, in key order."),
     ("Map", "entries", "The `(key, value)` pairs, in key order."),
     ("Set", "insert", "Adds an item. Sets are shared like maps."),
+    ("Set", "insert_all", "Adds a whole list in one runtime call."),
     ("Set", "remove", "Takes an item away; one that is not there changes nothing."),
     ("Set", "contains", "Whether the item is in the set; `x in s` writes the same check."),
+    ("Set", "contains_all", "Whether each item of a list is present, in one runtime call."),
+    ("Set", "count_present", "How many items of a list are present, in one runtime call."),
     ("Set", "len", "The number of different items."),
     ("Set", "is_empty", "Whether the set has no items."),
     ("Set", "to_list", "The items as a list, in the deterministic order of map keys."),

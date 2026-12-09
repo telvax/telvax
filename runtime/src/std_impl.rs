@@ -2057,33 +2057,54 @@ pub(crate) fn call_function(
             let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
             Ok(Value::Bool(s.contains(&key)))
         }
+        "std::set::insert_all" => {
+            let s = want_set(&args[0])?;
+            let Value::Vec(items) = &args[1] else {
+                return err("insert_all needs a List of items");
+            };
+            items
+                .with_slice(|slice| s.insert_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Set(s.clone()))
+        }
+        "std::set::contains_all" => {
+            let s = want_set(&args[0])?;
+            let Value::Vec(items) = &args[1] else {
+                return err("contains_all needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.contains_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::vec(found.into_iter().map(Value::Bool).collect()))
+        }
+        "std::set::count_present" => {
+            let s = want_set(&args[0])?;
+            let Value::Vec(items) = &args[1] else {
+                return err("count_present needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.count_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Int(found as i64))
+        }
         "std::set::len" => Ok(Value::Int(want_set(&args[0])?.len() as i64)),
         "std::set::is_empty" => Ok(Value::Bool(want_set(&args[0])?.is_empty())),
         "std::set::to_list" => {
             let s = want_set(&args[0])?;
             Ok(Value::vec(s.items().iter().map(MapKey::to_value).collect()))
         }
-        "std::set::union" | "std::set::intersection" | "std::set::difference" => {
-            let a = want_set(&args[0])?;
-            let b = want_set(&args[1])?;
-            let items = if path == "std::set::union" {
-                let mut items = a.unordered();
-                items.extend(b.unordered());
-                items
-            } else {
-                let keep_in = path == "std::set::intersection";
-                a.unordered()
-                    .into_iter()
-                    .filter(|k| b.contains(k) == keep_in)
-                    .collect()
-            };
-            Ok(Value::set(items))
-        }
-        "std::set::is_subset" => {
-            let a = want_set(&args[0])?;
-            let b = want_set(&args[1])?;
-            Ok(Value::Bool(a.items().iter().all(|k| b.contains(k))))
-        }
+        "std::set::union" => Ok(Value::set_from_val(
+            want_set(&args[0])?.union(want_set(&args[1])?),
+        )),
+        "std::set::intersection" => Ok(Value::set_from_val(
+            want_set(&args[0])?.intersection(want_set(&args[1])?),
+        )),
+        "std::set::difference" => Ok(Value::set_from_val(
+            want_set(&args[0])?.difference(want_set(&args[1])?),
+        )),
+        "std::set::is_subset" => Ok(Value::Bool(
+            want_set(&args[0])?.is_subset(want_set(&args[1])?),
+        )),
         "std::iter::any" | "std::iter::all" | "std::iter::find" => {
             let items = want_vec(&args[0])?;
             let which = path.rsplit("::").next().unwrap_or("");
@@ -3738,11 +3759,38 @@ fn set_method(s: &Arc<crate::value::SetVal>, name: &str, args: &[Value]) -> Res 
             s.insert(key(0)?);
             Ok(Value::Unit)
         }
+        "insert_all" => {
+            let Value::Vec(items) = arg(args, 0)? else {
+                return err("insert_all needs a List of items");
+            };
+            items
+                .with_slice(|slice| s.insert_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Unit)
+        }
         "remove" => {
             s.remove(&key(0)?);
             Ok(Value::Unit)
         }
         "contains" => Ok(Value::Bool(s.contains(&key(0)?))),
+        "contains_all" => {
+            let Value::Vec(items) = arg(args, 0)? else {
+                return err("contains_all needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.contains_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::vec(found.into_iter().map(Value::Bool).collect()))
+        }
+        "count_present" => {
+            let Value::Vec(items) = arg(args, 0)? else {
+                return err("count_present needs a List of items");
+            };
+            let found = items
+                .with_slice(|slice| s.count_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Int(found as i64))
+        }
         "len" => Ok(Value::Int(s.len() as i64)),
         "is_empty" => Ok(Value::Bool(s.is_empty())),
         "to_list" => Ok(Value::vec(s.items().iter().map(MapKey::to_value).collect())),

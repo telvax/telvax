@@ -1,0 +1,13 @@
+# The bulk Set benchmark: the data-language way, one call per operation.
+# The Python side uses set.update / intersection / | & - on the same lists.
+fn set_bulk_work(n: Int) -> Int:
+    let xs = std.iter.range(n)
+    let s: Set[Int] = {}
+    s.insert_all(xs)
+    let half = std.iter.range(n / 2)
+    let evens = std.set.from_items(half)
+    let both = s.union(evens)
+    let common = s.intersection(evens)
+    let diff = s.difference(evens)
+    let found = s.count_present(xs)
+    found + std.math.to_int(both.len()) + std.math.to_int(common.len()) + std.math.to_int(diff.len())

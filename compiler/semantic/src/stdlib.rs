@@ -2417,6 +2417,37 @@ fn set_contains(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::bool())
 }
 
+/// The bulk operations take a `List[T]` in one call: the loop runs in the runtime, not in the
+/// interpreter, which is the way to use a Set over a large amount of data.
+fn set_bulk(args: &[Ty], result: Ty) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let element = set_of(args, 0)?;
+    let items = elem(args, 1)?;
+    match element {
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        t if !t.accepts(&items) => Err(format!(
+            "argument 2 must be a `List[{t}]`, found `{}`",
+            args[1]
+        )),
+        _ => Ok(result),
+    }
+}
+
+fn set_insert_all(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let element = set_of(args, 0)?;
+    let result = Ty::Set(Box::new(element));
+    set_bulk(args, result)
+}
+
+fn set_contains_all(args: &[Ty]) -> Result<Ty, String> {
+    set_bulk(args, vec_of(Ty::bool()))
+}
+
+fn set_count_present(args: &[Ty]) -> Result<Ty, String> {
+    set_bulk(args, Ty::Prim(Prim::U64))
+}
+
 fn set_len(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     set_of(args, 0)?;
@@ -3916,8 +3947,11 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::set::new", sig_expected(zeros_check, set_new_result)),
     ("std::set::from_items", sig(set_from_items)),
     ("std::set::insert", sig(set_insert)),
+    ("std::set::insert_all", sig(set_insert_all)),
     ("std::set::remove", sig(set_insert)),
     ("std::set::contains", sig(set_contains)),
+    ("std::set::contains_all", sig(set_contains_all)),
+    ("std::set::count_present", sig(set_count_present)),
     ("std::set::len", sig(set_len)),
     ("std::set::is_empty", sig(set_is_empty)),
     ("std::set::to_list", sig(set_to_list)),
@@ -4540,8 +4574,11 @@ const MAP_METHODS: &[BuiltinMethod] = &[
 
 const SET_METHODS: &[BuiltinMethod] = &[
     ("insert", "(item: T)"),
+    ("insert_all", "(items: List[T])"),
     ("remove", "(item: T)"),
     ("contains", "(item: T) -> Bool"),
+    ("contains_all", "(items: List[T]) -> List[Bool]"),
+    ("count_present", "(items: List[T]) -> u64"),
     ("len", "() -> u64"),
     ("is_empty", "() -> Bool"),
     ("to_list", "() -> List[T]"),

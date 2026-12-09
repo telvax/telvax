@@ -16,6 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CASES = [
     ("set", "set_work", "set.tvx", "set.py"),
+    ("set-bulk", "set_bulk_work", "set-bulk.tvx", "set-bulk.py"),
     ("time", "time_work", "time.tvx", "time.py"),
 ]
 

@@ -10,7 +10,7 @@ use telvax_hir::{Prim, Ty};
 
 /// A fast hasher for the short names the interpreter looks up on every call (FNV-1a). The default
 /// one is built to resist attackers who choose the keys, and these keys come from the program.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct NameHasher(u64);
 
 impl std::hash::Hasher for NameHasher {
@@ -354,9 +354,12 @@ impl MapVal {
 #[derive(Debug, Default)]
 pub struct SetVal(RwLock<SetData>);
 
+/// The hash table behind a `Set`; exposed so set algebra combines two tables directly.
+pub type SetIndex = HashSet<MapKey, std::hash::BuildHasherDefault<NameHasher>>;
+
 #[derive(Debug, Default)]
 struct SetData {
-    items: HashSet<MapKey, std::hash::BuildHasherDefault<NameHasher>>,
+    items: SetIndex,
     /// `items` in key order, built on demand and thrown away on the next change.
     ordered: Option<Vec<MapKey>>,
 }
@@ -370,6 +373,40 @@ impl SetVal {
         let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
         data.ordered = None;
         data.items.insert(item);
+    }
+
+    /// Inserts a list of program values in one lock and one pass: no intermediate `Vec<MapKey>`.
+    pub fn insert_values(&self, items: &[Value]) -> Result<(), String> {
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        for item in items {
+            data.items.insert(MapKey::from_value(item)?);
+        }
+        Ok(())
+    }
+
+    pub fn contains_values(&self, items: &[Value]) -> Result<Vec<bool>, String> {
+        let data = self.read();
+        items
+            .iter()
+            .map(|v| MapKey::from_value(v).map(|k| data.items.contains(&k)))
+            .collect()
+    }
+
+    pub fn count_values(&self, items: &[Value]) -> Result<u64, String> {
+        let data = self.read();
+        let mut count = 0u64;
+        for item in items {
+            count += u64::from(data.items.contains(&MapKey::from_value(item)?));
+        }
+        Ok(count)
+    }
+
+    /// One write lock for a whole batch, instead of one per item.
+    pub fn insert_all(&self, items: impl IntoIterator<Item = MapKey>) {
+        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        data.ordered = None;
+        data.items.extend(items);
     }
 
     pub fn remove(&self, item: &MapKey) {
@@ -407,9 +444,41 @@ impl SetVal {
         data.ordered.clone().unwrap_or_default()
     }
 
-    /// The elements in hash order, for set algebra: the result is sorted when it is read.
-    pub fn unordered(&self) -> Vec<MapKey> {
-        self.read().items.iter().cloned().collect()
+    /// Each operation builds one new hash table; it never clones a whole table to then insert it
+    /// into another. Both locks are held for the duration of the operation.
+    pub fn union(&self, other: &SetVal) -> SetVal {
+        let (a, b) = (self.read(), other.read());
+        let mut items = SetIndex::with_capacity_and_hasher(a.items.len() + b.items.len(), Default::default());
+        items.extend(a.items.iter().cloned());
+        items.extend(b.items.iter().cloned());
+        SetVal::from_index(items)
+    }
+
+    pub fn intersection(&self, other: &SetVal) -> SetVal {
+        let (a, b) = (self.read(), other.read());
+        let mut items =
+            SetIndex::with_capacity_and_hasher(a.items.len().min(b.items.len()), Default::default());
+        items.extend(a.items.iter().filter(|k| b.items.contains(*k)).cloned());
+        SetVal::from_index(items)
+    }
+
+    pub fn difference(&self, other: &SetVal) -> SetVal {
+        let (a, b) = (self.read(), other.read());
+        let mut items = SetIndex::with_capacity_and_hasher(a.items.len(), Default::default());
+        items.extend(a.items.iter().filter(|k| !b.items.contains(*k)).cloned());
+        SetVal::from_index(items)
+    }
+
+    pub fn is_subset(&self, other: &SetVal) -> bool {
+        let (a, b) = (self.read(), other.read());
+        a.items.iter().all(|k| b.items.contains(k))
+    }
+
+    fn from_index(items: SetIndex) -> SetVal {
+        SetVal(RwLock::new(SetData {
+            items,
+            ordered: None,
+        }))
     }
 }
 
@@ -513,6 +582,11 @@ impl VecVal {
     }
 
     /// A copy of the current elements.
+    /// Reads the elements without copying the list, for bulk operations.
+    pub fn with_slice<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
+        f(&self.read())
+    }
+
     pub fn snapshot(&self) -> Vec<Value> {
         self.read().clone()
     }
@@ -610,9 +684,12 @@ impl Value {
 
     pub fn set(items: Vec<MapKey>) -> Value {
         let s = SetVal::default();
-        for item in items {
-            s.insert(item);
-        }
+        s.insert_all(items);
+        Value::Set(Arc::new(s))
+    }
+
+    /// A set from the result of set algebra, which already built the hash table.
+    pub fn set_from_val(s: SetVal) -> Value {
         Value::Set(Arc::new(s))
     }
 }
