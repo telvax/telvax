@@ -55,4 +55,34 @@ with tempfile.TemporaryDirectory() as folder:
     assert "b" * 64 in (root / "manifests/scoop/bucket/telvax.json").read_text()
     assert "B" * 64 in (root / "manifests/winget/Telvax.Telvax.installer.yaml").read_text()
 
+# The Python bindings wheel uses the release tag, not the 0.0.4 development placeholder.
+import importlib.util
+
+spec = importlib.util.spec_from_file_location("set_python_version", HERE / "set-python-version.py")
+setter = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(setter)
+
+assert setter.pypi_version("v1.2.0") == "1.2.0"
+assert setter.pypi_version("v1.2.0-rc.1") == "1.2.0rc1"
+
+with tempfile.TemporaryDirectory() as folder:
+    py = Path(folder) / "python"
+    py.mkdir()
+    (py / "pyproject.toml").write_text('[project]\nname = "telvax"\nversion = "0.0.4"\n')
+    (py / "Cargo.toml").write_text('[package]\nname = "telvax_py"\nversion = "0.0.4"\n')
+    setter.ROOT = Path(folder)
+    old_argv = sys.argv
+    sys.argv = ["set-python-version.py", "v1.2.0-rc.1"]
+    try:
+        setter.main()
+    finally:
+        sys.argv = old_argv
+    assert 'version = "1.2.0rc1"' in (py / "pyproject.toml").read_text()
+    assert 'version = "1.2.0rc1"' in (py / "Cargo.toml").read_text()
+
+readme = (HERE.parent / "python" / "README.md").read_text()
+assert 'pip install "telvax[kernel]"' in readme
+release = (HERE.parent / ".github" / "workflows" / "release.yml").read_text()
+assert "pypi-python" in release and "PYPI_PUBLISH_BINDINGS" in release
+
 print("packaging: ok")
