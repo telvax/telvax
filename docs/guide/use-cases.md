@@ -158,3 +158,59 @@ telvax build examples/basics/primes.tvx -o primes     # native, needs --features
 It is an alpha. The native backend covers a small subset, PTX and StableHLO output has not been run
 on NVIDIA GPUs or TPUs, and syntax can still change. [`docs/design/status.md`](../design/status.md)
 lists what was verified and how.
+
+## 11. Kaggle competitions
+
+Kaggle accepts two kinds of submission. A **file submission** is a CSV or Parquet file you upload; a
+**notebook submission** is a Kaggle Notebook that the host reruns and that must write the submission
+file itself. Telvax can generate either.
+
+### File submissions
+
+Run Telvax locally and upload the result. [`examples/kaggle/submission.tvx`](../examples/kaggle/submission.tvx)
+reads the competition CSVs with declared row types, fits `std.ml.Features` on the training split only,
+and writes a typed `submission.parquet`:
+
+```sh
+telvax run examples/kaggle/submission.tvx main
+```
+
+`write_parquet` needs the full build; `telvax-lite` fails with a clear diagnostic. `write_csv` works in
+both. A misspelled column is a compile error, so a schema change in the competition data is found
+before the run, not after a submission.
+
+### Notebook submissions
+
+A notebook competition reruns the notebook with the internet setting chosen by the author and a
+per-run time limit. Install from a pinned source and keep the notebook reproducible:
+
+```sh
+# once the bindings are published (issue #496); prefer a pinned version
+pip install "telvax==<version>[kernel]"
+
+# before #496, or in an offline rerun: publish the wheel as a Kaggle Dataset
+pip install /kaggle/input/telvax-wheel/telvax-<version>-*.whl
+```
+
+Then either switch the notebook kernel to **Telvax** and write cells in Telvax, or stay in Python and
+call the compiled program from a cell:
+
+```python
+import subprocess, sys
+subprocess.run([sys.executable, "-m", "telvax", "run", "pipeline.tvx", "main"], check=True)
+```
+
+Both paths write the same file. Declare the submission row type in the Telvax program so the
+competition's required filename and columns are checked before the rerun.
+
+### What to check before submitting
+
+- the output path and column names match the competition's `sample_submission` file;
+- the program runs with internet **off**, using only files from the competition input or a Dataset;
+- the whole run fits the competition limit (prize competitions currently allow 540 CPU minutes);
+- `telvax check examples/kaggle/submission.tvx` and `telvax fmt --check examples/kaggle/submission.tvx`
+  pass, so the program keeps compiling as the language evolves.
+
+The point of using a compiler here is not a better leaderboard score by itself: it is that a target
+leak or a train/serve schema mismatch fails before the run instead of producing a plausible, wrong
+submission.
