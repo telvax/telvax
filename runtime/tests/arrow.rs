@@ -69,6 +69,23 @@ fn tvx_path_escapes_windows_separators() {
     assert_eq!(tvx_path(r"C:\Users\me\in.csv"), r"C:\\Users\\me\\in.csv");
 }
 
+#[cfg(not(windows))]
+#[test]
+fn a_literal_path_with_backslashes_is_escaped_and_read() {
+    // On Linux a backslash is a legal character in a file name, so this exercises the same
+    // escaping the Windows tests need without a Windows runner.
+    let path = scratch(r"win\like.csv");
+    std::fs::write(&path, "id,name\n1,ann\n").unwrap();
+    let path_lit = tvx_path(&path);
+    let i = load(&format!(
+        "fn rows() -> List[Text]:\n    let t = std.table.read_csv(\"{path_lit}\")\n    t.to_rows().map(r => f\"{{r.id}} {{r.name}}\")\n"
+    ));
+    let Value::Vec(rows) = i.call("rows", vec![]).unwrap() else {
+        panic!()
+    };
+    assert_eq!(rows.snapshot()[0].to_string(), "Some(1) Some(\"ann\")");
+}
+
 #[test]
 fn elementwise_and_reductions() {
     let src = r#"
@@ -1508,8 +1525,9 @@ fn read_csv_of_a_literal_path_takes_its_columns_from_the_file() {
     )
     .unwrap();
     // The path is a literal, so the row type is the file's: no `Table[Row]` is written.
+    let path_lit = tvx_path(&path);
     let i = load(&format!(
-        "fn rows() -> List[Text]:\n    let t = std.table.read_csv(\"{path}\")\n    t.to_rows().map(r => f\"{{r.id}} {{r.score}} {{r.name}} {{r.ok}}\")\n\nfn both() -> u64:\n    let a = std.table.read_csv(\"{path}\")\n    a.concat(std.table.read_csv(\"{path}\")).len()\n"
+        "fn rows() -> List[Text]:\n    let t = std.table.read_csv(\"{path_lit}\")\n    t.to_rows().map(r => f\"{{r.id}} {{r.score}} {{r.name}} {{r.ok}}\")\n\nfn both() -> u64:\n    let a = std.table.read_csv(\"{path_lit}\")\n    a.concat(std.table.read_csv(\"{path_lit}\")).len()\n"
     ));
     let Value::Vec(rows) = i.call("rows", vec![]).unwrap() else {
         panic!()
@@ -1533,8 +1551,10 @@ fn sql_without_a_row_type_takes_the_columns_from_the_query() {
     std::fs::write(&ids, "id,name\n2,bob\n1,ann\n3,cy\n").unwrap();
     let grades = scratch("q_grades.csv");
     std::fs::write(&grades, "id,grade\n1,A\n2,B\n").unwrap();
+    let ids_lit = tvx_path(&ids);
+    let grades_lit = tvx_path(&grades);
     let i = load(&format!(
-        "fn rows() -> List[Text]:\n    let a = std.table.read_csv(\"{ids}\")\n    let g = std.table.read_csv(\"{grades}\")\n    let j = a.sql(\"SELECT n.name, g.grade, n.id * 10 AS tens FROM t n JOIN u g ON n.id = g.id ORDER BY n.id\", g)\n    j.to_rows().map(r => f\"{{r.name}} {{r.grade}} {{r.tens}}\")\n\nfn counts() -> List[Text]:\n    let a = std.table.read_csv(\"{ids}\")\n    let c = a.sql(\"SELECT COUNT(*) AS n, MAX(id) AS top FROM t\")\n    c.to_rows().map(r => f\"{{r.n}} {{r.top}}\")\n"
+        "fn rows() -> List[Text]:\n    let a = std.table.read_csv(\"{ids_lit}\")\n    let g = std.table.read_csv(\"{grades_lit}\")\n    let j = a.sql(\"SELECT n.name, g.grade, n.id * 10 AS tens FROM t n JOIN u g ON n.id = g.id ORDER BY n.id\", g)\n    j.to_rows().map(r => f\"{{r.name}} {{r.grade}} {{r.tens}}\")\n\nfn counts() -> List[Text]:\n    let a = std.table.read_csv(\"{ids_lit}\")\n    let c = a.sql(\"SELECT COUNT(*) AS n, MAX(id) AS top FROM t\")\n    c.to_rows().map(r => f\"{{r.n}} {{r.top}}\")\n"
     ));
     let strings = |name: &str| -> Vec<String> {
         let Value::Vec(v) = i.call(name, vec![]).unwrap() else {
