@@ -1,0 +1,12 @@
+# The Telvax side of benchmarks/kaggle/compare.py.
+# Reads the generated CSV into a typed Arrow table and reduces one column.
+
+type Row:
+    id: Int
+    age: Int
+    income: Float
+    label: Bool
+
+fn main() -> Float:
+    let t: Table[Row] = std.table.read_csv("benchmarks/kaggle/data.csv")
+    t.income.mean()
