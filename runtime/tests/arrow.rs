@@ -58,6 +58,17 @@ fn scratch(name: &str) -> String {
         .into_owned()
 }
 
+/// A path written inside a Telvax text literal. Windows paths have backslashes, and Telvax text
+/// escapes them like any other language: `\U` is not a valid escape.
+fn tvx_path(path: &str) -> String {
+    path.replace('\\', "\\\\")
+}
+
+#[test]
+fn tvx_path_escapes_windows_separators() {
+    assert_eq!(tvx_path(r"C:\Users\me\in.csv"), r"C:\\Users\\me\\in.csv");
+}
+
 #[test]
 fn elementwise_and_reductions() {
     let src = r#"
