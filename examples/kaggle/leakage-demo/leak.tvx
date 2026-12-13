@@ -1,0 +1,14 @@
+# Deliberately broken: `attrition` is both the target and a feature.
+# `telvax check` accepts the syntax; `telvax run` refuses to fit with:
+#   the target `attrition` is also given as a feature
+
+type Row:
+    id: Int
+    age: Int
+    income: Float
+    attrition: Bool
+
+fn main() -> Int:
+    let t: Table[Row] = std.table.read_csv("examples/kaggle/leakage-demo/train.csv")
+    let f = std.ml.Features.fit(t, "attrition", ["age", "income", "attrition"], [])
+    f.width()

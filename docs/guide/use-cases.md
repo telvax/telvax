@@ -214,3 +214,20 @@ competition's required filename and columns are checked before the rerun.
 The point of using a compiler here is not a better leaderboard score by itself: it is that a target
 leak or a train/serve schema mismatch fails before the run instead of producing a plausible, wrong
 submission.
+### The compiler as a leakage check
+
+A notebook can put the target among the features and still print a perfect validation score. Telvax
+refuses to fit in that situation: `std.ml.Features.fit(train, target, numeric, categorical)` takes the
+target as a separate argument and errors when it also appears in `numeric` or `categorical`. The two
+programs under `examples/kaggle/leakage-demo/` show the difference on the same CSV:
+
+```sh
+telvax run examples/kaggle/leakage-demo/no-leak.tvx main   # prints the honest AUC
+telvax run examples/kaggle/leakage-demo/leak.tvx main      # fails: target also given as a feature
+python3 examples/kaggle/leakage-demo/check.py ./target/release/telvax
+```
+
+The check script asserts both outcomes, so the demo cannot silently become a no-op. The same
+guarantee applies at predict time: `Features.transform` reads only feature columns, and
+`std.model.save` keeps the fitted steps with the model, so a served prediction cannot skip or change
+the preprocessing.
