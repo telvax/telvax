@@ -1573,11 +1573,9 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 BinOp::LtEq => arith::cmpf(ctx, CmpfPredicate::Ole, l, r, loc),
                 BinOp::Gt => arith::cmpf(ctx, CmpfPredicate::Ogt, l, r, loc),
                 BinOp::GtEq => arith::cmpf(ctx, CmpfPredicate::Oge, l, r, loc),
-                BinOp::BitAnd
-                | BinOp::BitOr
-                | BinOp::BitXor
-                | BinOp::Shl
-                | BinOp::Shr => unreachable!("bit operations need integers"),
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                    unreachable!("bit operations need integers")
+                }
                 BinOp::And | BinOp::Or => unreachable!("lowered as control flow"),
             }
         } else {

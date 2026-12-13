@@ -4759,9 +4759,7 @@ fn checked_wrapping_and_saturating_methods_are_typed() {
 
 #[test]
 fn bitwise_operators_are_checked() {
-    assert_clean(
-        "fn f(a: Int, b: Int) -> Int:\n    (a & b) | (a ^ b) << 2 >> 1 | ~a\n",
-    );
+    assert_clean("fn f(a: Int, b: Int) -> Int:\n    (a & b) | (a ^ b) << 2 >> 1 | ~a\n");
     assert_err(
         "fn f(x: Float) -> Float:\n    x & 1.0\n",
         "bit operations need integers",

@@ -342,7 +342,8 @@ impl Interp {
     /// Sets the deepest chain of calls the interpreter allows. `0` keeps the default.
     pub fn set_max_depth(&self, depth: usize) {
         if depth > 0 {
-            self.max_depth.store(depth, std::sync::atomic::Ordering::Relaxed);
+            self.max_depth
+                .store(depth, std::sync::atomic::Ordering::Relaxed);
         }
     }
 

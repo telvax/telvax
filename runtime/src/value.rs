@@ -251,9 +251,9 @@ impl MapKey {
                 index: *index,
                 fields: Default::default(),
             })),
-            MapKey::Tuple(parts) => Value::Tuple(Arc::new(
-                parts.iter().map(|k| k.to_value()).collect(),
-            )),
+            MapKey::Tuple(parts) => {
+                Value::Tuple(Arc::new(parts.iter().map(|k| k.to_value()).collect()))
+            }
             MapKey::Struct(name, fields) => Value::Struct(Arc::new(StructVal {
                 name: name.to_string(),
                 fields: fields
@@ -475,7 +475,8 @@ impl SetVal {
     /// into another. Both locks are held for the duration of the operation.
     pub fn union(&self, other: &SetVal) -> SetVal {
         let (a, b) = (self.read(), other.read());
-        let mut items = SetIndex::with_capacity_and_hasher(a.items.len() + b.items.len(), Default::default());
+        let mut items =
+            SetIndex::with_capacity_and_hasher(a.items.len() + b.items.len(), Default::default());
         items.extend(a.items.iter().cloned());
         items.extend(b.items.iter().cloned());
         SetVal::from_index(items)
@@ -483,8 +484,10 @@ impl SetVal {
 
     pub fn intersection(&self, other: &SetVal) -> SetVal {
         let (a, b) = (self.read(), other.read());
-        let mut items =
-            SetIndex::with_capacity_and_hasher(a.items.len().min(b.items.len()), Default::default());
+        let mut items = SetIndex::with_capacity_and_hasher(
+            a.items.len().min(b.items.len()),
+            Default::default(),
+        );
         items.extend(a.items.iter().filter(|k| b.items.contains(*k)).cloned());
         SetVal::from_index(items)
     }
@@ -1297,7 +1300,9 @@ impl Value {
                 None => Json::Null,
             },
             Value::Tuple(items) => Json::Array(items.iter().map(Value::to_json).collect()),
-            Value::Set(s) => Json::Array(s.items().iter().map(|k| k.to_value().to_json()).collect()),
+            Value::Set(s) => {
+                Json::Array(s.items().iter().map(|k| k.to_value().to_json()).collect())
+            }
             Value::Native(Native::Json(j)) => (**j).clone(),
             Value::Map(m) => Json::Object(
                 m.entries()

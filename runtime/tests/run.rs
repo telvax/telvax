@@ -630,7 +630,6 @@ fn main() -> i32:
 }
 
 #[test]
-#[test]
 fn a_bare_assignment_runs_as_a_declaration() {
     let src = r#"
 fn f(n: Int) -> Int:
@@ -673,10 +672,7 @@ fn lengths() -> Text:
     let m: Map[Text, Int] = {"a": 1, "b": 2}
     f"{len([1, 2, 3])} {len(s)} {len("abc")} {len(m)} {str(True)} {int(12.7)} {float(2)}"
 "#;
-    assert_eq!(
-        text(run(src, "lengths", vec![])),
-        "3 2 3 2 True 12 2.0"
-    );
+    assert_eq!(text(run(src, "lengths", vec![])), "3 2 3 2 True 12 2.0");
 }
 
 #[test]
@@ -4147,7 +4143,10 @@ fn next_day(t: Float) -> Float:
     assert_eq!(int(call("minute", vec![Value::Float(1_700_000_000.0)])), 13);
     assert_eq!(int(call("second", vec![Value::Float(1_700_000_000.0)])), 20);
     assert_eq!(
-        text(call("make_date", vec![Value::Int(2026), Value::Int(12), Value::Int(3)])),
+        text(call(
+            "make_date",
+            vec![Value::Int(2026), Value::Int(12), Value::Int(3)]
+        )),
         "2026-12-03"
     );
     let stamp = text(call(
@@ -4170,10 +4169,19 @@ fn next_day(t: Float) -> Float:
         text(call("add_day_to_stamp", vec![Value::str(stamp.as_str())])),
         "2023-11-15T22:13:20Z"
     );
-    assert_eq!(float(call("duration_seconds", vec![Value::Float(3600.0)])), 3600.0);
-    assert_eq!(float(call("duration_hours", vec![Value::Float(7200.0)])), 2.0);
     assert_eq!(
-        int(call("duration_compare", vec![Value::Float(60.0), Value::Float(120.0)])),
+        float(call("duration_seconds", vec![Value::Float(3600.0)])),
+        3600.0
+    );
+    assert_eq!(
+        float(call("duration_hours", vec![Value::Float(7200.0)])),
+        2.0
+    );
+    assert_eq!(
+        int(call(
+            "duration_compare",
+            vec![Value::Float(60.0), Value::Float(120.0)]
+        )),
         -1
     );
     // Sao Paulo is UTC-3 in January, with no daylight saving since 2019.
@@ -4211,7 +4219,10 @@ fn next_day(t: Float) -> Float:
         ],
     ));
     let before = float(call("epoch", vec![Value::str(march.as_str())]));
-    assert_eq!(float(call("next_day", vec![Value::Float(before)])) - before, 82_800.0);
+    assert_eq!(
+        float(call("next_day", vec![Value::Float(before)])) - before,
+        82_800.0
+    );
 }
 
 #[test]
@@ -5318,20 +5329,14 @@ fn down(n: Int) -> Int:
 fn the_call_depth_limit_is_adjustable() {
     let interp = load(RECURSION_PROGRAM);
     assert_eq!(interp.max_depth(), telvax_runtime::DEFAULT_MAX_DEPTH);
-    assert_eq!(
-        int(interp.call("down", vec![Value::Int(1999)]).unwrap()),
-        0
-    );
+    assert_eq!(int(interp.call("down", vec![Value::Int(1999)]).unwrap()), 0);
     let e = interp
         .call("down", vec![Value::Int(2000)])
         .unwrap_err()
         .to_string();
     assert!(e.contains("call depth limit reached in `down`"), "{e}");
     interp.set_max_depth(5000);
-    assert_eq!(
-        int(interp.call("down", vec![Value::Int(3000)]).unwrap()),
-        0
-    );
+    assert_eq!(int(interp.call("down", vec![Value::Int(3000)]).unwrap()), 0);
 }
 
 const BITWISE_PROGRAM: &str = r#"
@@ -5351,10 +5356,7 @@ fn too_far() -> Int:
 /// The bitwise operators of #444, with a checked shift amount.
 #[test]
 fn bitwise_operators() {
-    assert_eq!(
-        text(run(BITWISE_PROGRAM, "bits", vec![])),
-        "1 7 6 16 -4 -6"
-    );
+    assert_eq!(text(run(BITWISE_PROGRAM, "bits", vec![])), "1 7 6 16 -4 -6");
     let e = load(BITWISE_PROGRAM).call("too_far", vec![]).unwrap_err();
     assert!(e.to_string().contains("shift must be from 0 to 63"), "{e}");
 }
@@ -5380,10 +5382,7 @@ fn commands(cmd: Text) -> Text:
 /// `std.process`, `std.env.set` and the standard-error functions of #452, and the sandbox refusal.
 #[test]
 fn the_process_env_and_io_functions() {
-    assert_eq!(
-        text(run(PROCESS_ENV_IO, "env", vec![])),
-        "ok|True|False"
-    );
+    assert_eq!(text(run(PROCESS_ENV_IO, "env", vec![])), "ok|True|False");
     let result = run(PROCESS_ENV_IO, "commands", vec![Value::str("rustc")]);
     assert_eq!(text(result), "0|True|0");
 
@@ -5525,7 +5524,11 @@ fn characters() -> Text:
 #[test]
 fn the_everyday_text_methods() {
     assert_eq!(
-        text(run(TEXT_METHODS_PROGRAM, "everyday", vec![Value::str("  hello  ")])),
+        text(run(
+            TEXT_METHODS_PROGRAM,
+            "everyday",
+            vec![Value::str("  hello  ")]
+        )),
         "hello  |  hello|llo|hel"
     );
     assert_eq!(

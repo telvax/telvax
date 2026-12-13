@@ -279,10 +279,7 @@ fn iter_chunks(args: &[Ty]) -> Result<Ty, String> {
 
 fn one_arg_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
     if i == 1 {
-        Some(Ty::Fn(
-            vec![elem(prev, 0).ok()?],
-            Box::new(Ty::Unknown),
-        ))
+        Some(Ty::Fn(vec![elem(prev, 0).ok()?], Box::new(Ty::Unknown)))
     } else {
         None
     }
@@ -340,10 +337,7 @@ fn iter_group_by(args: &[Ty]) -> Result<Ty, String> {
             map_key_type(r, "group_by")?;
             Ok(Ty::Map(Box::new((**r).clone()), Box::new(vec_of(item))))
         }
-        Ty::Unknown => Ok(Ty::Map(
-            Box::new(Ty::Unknown),
-            Box::new(vec_of(item)),
-        )),
+        Ty::Unknown => Ok(Ty::Map(Box::new(Ty::Unknown), Box::new(vec_of(item)))),
         other => Err(format!(
             "argument 2 must be a one-argument function, found `{other}`"
         )),
@@ -353,10 +347,7 @@ fn iter_group_by(args: &[Ty]) -> Result<Ty, String> {
 fn sort_by_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
     if i == 1 {
         let item = elem(prev, 0).ok()?;
-        Some(Ty::Fn(
-            vec![item.clone(), item],
-            Box::new(Ty::bool()),
-        ))
+        Some(Ty::Fn(vec![item.clone(), item], Box::new(Ty::bool())))
     } else {
         None
     }
@@ -461,16 +452,10 @@ fn map_update(args: &[Ty]) -> Result<Ty, String> {
     match &args[2] {
         Ty::Fn(p, r) if p.len() == 1 => {
             if !Ty::Option(Box::new((**v).clone())).accepts(&p[0]) {
-                return Err(format!(
-                    "the function must take `{}?`, found `{}`",
-                    v, p[0]
-                ));
+                return Err(format!("the function must take `{}?`, found `{}`", v, p[0]));
             }
             if !Ty::Option(Box::new((**v).clone())).accepts(r) {
-                return Err(format!(
-                    "the function must give `{}?`, found `{r}`",
-                    v
-                ));
+                return Err(format!("the function must give `{}?`, found `{r}`", v));
             }
             Ok(Ty::Unit)
         }
@@ -2022,7 +2007,7 @@ fn time_add_days(args: &[Ty]) -> Result<Ty, String> {
         other => {
             return Err(format!(
                 "argument 1 must be a `Date`, a `Timestamp` or seconds since 1970, found `{other}`"
-            ))
+            ));
         }
     };
     want_int(args, 1)?;
@@ -2354,9 +2339,8 @@ fn set_elem(t: &Ty) -> Option<Ty> {
 }
 
 fn set_of(args: &[Ty], i: usize) -> Result<Ty, String> {
-    set_elem(&args[i]).ok_or_else(|| {
-        format!("argument {} must be a `Set`, found `{}`", i + 1, args[i])
-    })
+    set_elem(&args[i])
+        .ok_or_else(|| format!("argument {} must be a `Set`, found `{}`", i + 1, args[i]))
 }
 
 fn set_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
@@ -2400,10 +2384,7 @@ fn set_insert(args: &[Ty]) -> Result<Ty, String> {
         Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
         t => {
             if !t.accepts(&args[1]) {
-                return Err(format!(
-                    "argument 2 must be a `{}`, found `{}`",
-                    t, args[1]
-                ));
+                return Err(format!("argument 2 must be a `{}`, found `{}`", t, args[1]));
             }
             Ok(Ty::Set(Box::new(t)))
         }
@@ -2934,11 +2915,7 @@ fn env_set(args: &[Ty]) -> Result<Ty, String> {
 /// `(status, stdout, stderr)` as a tuple, or the reason the program could not be run.
 fn process_result() -> Ty {
     Ty::Result(
-        Box::new(Ty::Tuple(vec![
-            Ty::Prim(Prim::I64),
-            s(),
-            s(),
-        ])),
+        Box::new(Ty::Tuple(vec![Ty::Prim(Prim::I64), s(), s()])),
         Box::new(s()),
     )
 }
@@ -3157,10 +3134,7 @@ fn fs_exists(args: &[Ty]) -> Result<Ty, String> {
 fn fs_size(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
-    Ok(Ty::Result(
-        Box::new(Ty::Prim(Prim::U64)),
-        Box::new(s()),
-    ))
+    Ok(Ty::Result(Box::new(Ty::Prim(Prim::U64)), Box::new(s())))
 }
 
 /// `modified(path) -> Result[Float, Text]` and `permissions(path) -> Result[Text, Text]`.
@@ -3797,10 +3771,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::iter::append", sig(iter_append)),
     ("std::iter::push_all", sig(iter_append)),
     ("std::iter::unique", sig(iter_unique)),
-    (
-        "std::iter::flat_map",
-        hinted(iter_flat_map, one_arg_hint),
-    ),
+    ("std::iter::flat_map", hinted(iter_flat_map, one_arg_hint)),
     ("std::iter::group_by", hinted(iter_group_by, key_fn_hint)),
     ("std::iter::sort_by", hinted(iter_sort_by, sort_by_hint)),
     (
