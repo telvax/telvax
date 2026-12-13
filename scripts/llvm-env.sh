@@ -15,6 +15,12 @@ if [ -z "${LLVM_PREFIX:-}" ]; then
     return 1 2>/dev/null || exit 1
   fi
 fi
+# bindgen (used by the LLVM crates) looks for libclang next to the prefix on
+# systems where it is not in a standard linker directory.
+if [ -z "${LIBCLANG_PATH:-}" ] && ls "$LLVM_PREFIX"/lib/libclang.so* >/dev/null 2>&1; then
+  LIBCLANG_PATH="$LLVM_PREFIX/lib"
+  export LIBCLANG_PATH
+fi
 export LLVM_SYS_221_PREFIX="$LLVM_PREFIX"
 export MLIR_SYS_220_PREFIX="$LLVM_PREFIX"
 export TABLEGEN_220_PREFIX="$LLVM_PREFIX"

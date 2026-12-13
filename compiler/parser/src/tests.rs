@@ -50,7 +50,8 @@ fn bitwise_operators_and_the_name_of_a_missing_one() {
     ok_program("fn f(a: Int, b: Int) -> Int:\n    (a & b) | a ^ b << 2 >> 1 | ~a\n");
     let (_, errs) = parse("fn f(a: Int) -> Int:\n    a && 3\n");
     assert!(
-        errs.iter().any(|e| e.message.contains("`&&` is not used in Telvax")),
+        errs.iter()
+            .any(|e| e.message.contains("`&&` is not used in Telvax")),
         "{errs:?}"
     );
     let (_, errs) = parse("fn f(a: Int) -> Int:\n    a || 3\n");

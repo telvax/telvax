@@ -296,10 +296,10 @@ impl Checker {
                 .struct_fields
                 .get(&name)
                 .is_none_or(|fields| fields.iter().all(|(_, t)| self.key_type_ok(t))),
-            Ty::Enum(name) => self
-                .enums
-                .get(&name)
-                .is_none_or(|vs| vs.iter().all(|(_, fields)| fields.iter().all(|t| self.key_type_ok(t)))),
+            Ty::Enum(name) => self.enums.get(&name).is_none_or(|vs| {
+                vs.iter()
+                    .all(|(_, fields)| fields.iter().all(|t| self.key_type_ok(t)))
+            }),
             Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
             _ => false,
         }
@@ -494,9 +494,6 @@ fn prelude(name: &str) -> Option<Vec<String>> {
         "abs" => &["std", "math", "abs"],
         "min" => &["std", "math", "min"],
         "max" => &["std", "math", "max"],
-        "float" => &["std", "math", "to_float"],
-        "int" => &["std", "math", "to_int"],
-        "str" => &["std", "text", "to_text"],
         "range" => &["std", "iter", "range"],
         _ => return None,
     };
@@ -1677,10 +1674,7 @@ impl Checker {
                     Ty::Set(Box::new(element))
                 }
                 _ => {
-                    self.err(
-                        t.span.clone(),
-                        "`Set` takes one type argument: `Set[T]`",
-                    );
+                    self.err(t.span.clone(), "`Set` takes one type argument: `Set[T]`");
                     Ty::Unknown
                 }
             },
@@ -3561,7 +3555,9 @@ impl Checker {
     fn has_param(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Param(_) => true,
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => self.has_param(t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
+                self.has_param(t)
+            }
             Ty::Result(a, b) | Ty::Map(a, b) => self.has_param(a) || self.has_param(b),
             Ty::Tuple(items) => items.iter().any(|t| self.has_param(t)),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_param(p)) || self.has_param(r),
@@ -4313,7 +4309,9 @@ impl Checker {
     fn type_size(&self, ty: &Ty) -> usize {
         let sum = |tys: &[&Ty]| tys.iter().map(|t| self.type_size(t)).sum::<usize>();
         1 + match ty {
-            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => self.type_size(t),
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
+                self.type_size(t)
+            }
             Ty::Tensor { elem, .. } => self.type_size(elem),
             Ty::Result(a, b) | Ty::Map(a, b) => sum(&[a, b]),
             Ty::Tuple(items) => items.iter().map(|t| self.type_size(t)).sum(),
@@ -5788,23 +5786,15 @@ impl Checker {
             Ty::Prim(p) if p.is_text() => match n {
                 "is_empty" => Ty::Fn(vec![], Box::new(Ty::bool())),
                 "len" => Ty::Fn(vec![], Box::new(Ty::Prim(Prim::U64))),
-                "trim"
-                | "trim_start"
-                | "trim_end"
-                | "to_lowercase"
-                | "to_uppercase"
+                "trim" | "trim_start" | "trim_end" | "to_lowercase" | "to_uppercase"
                 | "to_title" => Ty::Fn(vec![], Box::new(Ty::str())),
                 "is_digit" | "is_alpha" | "is_upper" => Ty::Fn(vec![], Box::new(Ty::bool())),
-                "strip_prefix" | "strip_suffix" => Ty::Fn(
-                    vec![Ty::str()],
-                    Box::new(Ty::Option(Box::new(Ty::str()))),
-                ),
+                "strip_prefix" | "strip_suffix" => {
+                    Ty::Fn(vec![Ty::str()], Box::new(Ty::Option(Box::new(Ty::str()))))
+                }
                 "split_once" => Ty::Fn(
                     vec![Ty::str()],
-                    Box::new(Ty::Option(Box::new(Ty::Tuple(vec![
-                        Ty::str(),
-                        Ty::str(),
-                    ])))),
+                    Box::new(Ty::Option(Box::new(Ty::Tuple(vec![Ty::str(), Ty::str()])))),
                 ),
                 "rsplit" => Ty::Fn(vec![Ty::str()], Box::new(Ty::Vec(Box::new(Ty::str())))),
                 "pad_left" | "pad_right" => {
@@ -6788,11 +6778,7 @@ impl Checker {
                     );
                     reported = true;
                 }
-                if reported {
-                    Ty::Unknown
-                } else {
-                    l.ty.clone()
-                }
+                if reported { Ty::Unknown } else { l.ty.clone() }
             }
             Lt | LtEq | Gt | GtEq => {
                 let unit_enum = matches!(&l.ty, Ty::Enum(name)

@@ -11,8 +11,8 @@ use chrono::{Datelike, Offset, TimeZone, Timelike};
 
 use crate::interp::{Interp, RuntimeError};
 use crate::value::{Db, MapKey, MapVal, Native, Query, StructVal, TensorVal, Value};
-use telvax_hir::{Prim, Ty};
 use telvax_hir::stdlib::EMBEDDING_DIM;
+use telvax_hir::{Prim, Ty};
 
 type Res = Result<Value, RuntimeError>;
 
@@ -341,12 +341,7 @@ fn list_index(v: &Value) -> Result<usize, RuntimeError> {
 
 /// `std.process.run`: the status and the two streams of another program. The child is polled so a
 /// timeout can kill it; without one this waits as long as the child runs.
-fn run_process(
-    cmd: &str,
-    args: &[Value],
-    input: Option<&str>,
-    timeout: Option<f64>,
-) -> Res {
+fn run_process(cmd: &str, args: &[Value], input: Option<&str>, timeout: Option<f64>) -> Res {
     let mut command = std::process::Command::new(cmd);
     for a in args {
         command.arg(&*want_str(a)?);
@@ -366,9 +361,8 @@ fn run_process(
     }
     // Close stdin even without input, so a child that reads it is not left waiting.
     drop(child.stdin.take());
-    let deadline = timeout.map(|s| {
-        std::time::Instant::now() + std::time::Duration::from_secs_f64(s.max(0.0))
-    });
+    let deadline =
+        timeout.map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s.max(0.0)));
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -941,13 +935,15 @@ pub(crate) fn call_function(
         "std::env::live" => Ok(Value::Bool(interp.is_live())),
         "std::env::get" => {
             let name = want_str(&args[0])?;
-            Ok(match ENV_SET.with(|set| set.borrow().get(&*name).cloned()) {
-                Some(v) => Value::some(Value::str(v)),
-                None => match std::env::var(&*name) {
-                    Ok(v) => Value::some(Value::str(v)),
-                    Err(_) => Value::none(),
+            Ok(
+                match ENV_SET.with(|set| set.borrow().get(&*name).cloned()) {
+                    Some(v) => Value::some(Value::str(v)),
+                    None => match std::env::var(&*name) {
+                        Ok(v) => Value::some(Value::str(v)),
+                        Err(_) => Value::none(),
+                    },
                 },
-            })
+            )
         }
         "std::env::set" => {
             let name = want_str(&args[0])?;
@@ -958,8 +954,9 @@ pub(crate) fn call_function(
             Ok(Value::Unit)
         }
         "std::process::cwd" => {
-            let dir = std::env::current_dir()
-                .map_err(|e| RuntimeError::new(format!("cannot read the working directory: {e}")))?;
+            let dir = std::env::current_dir().map_err(|e| {
+                RuntimeError::new(format!("cannot read the working directory: {e}"))
+            })?;
             Ok(Value::str(portable(dir.to_string_lossy().into_owned())))
         }
         "std::process::run" => {
@@ -1392,9 +1389,7 @@ pub(crate) fn call_function(
             let full = if given.is_absolute() {
                 given.to_path_buf()
             } else {
-                std::env::current_dir()
-                    .unwrap_or_default()
-                    .join(given)
+                std::env::current_dir().unwrap_or_default().join(given)
             };
             Ok(Value::str(portable(
                 normalize_path(&full).to_string_lossy().into_owned(),
@@ -1779,10 +1774,16 @@ pub(crate) fn call_function(
             })
         }
         "std::time::date" => {
-            let (y, m, d) = (want_i64(&args[0])?, want_i64(&args[1])?, want_i64(&args[2])?);
+            let (y, m, d) = (
+                want_i64(&args[0])?,
+                want_i64(&args[1])?,
+                want_i64(&args[2])?,
+            );
             let (Ok(y), Ok(m), Ok(d)) = (i32::try_from(y), u32::try_from(m), u32::try_from(d))
             else {
-                return err("std.time.date: the year, month and day must be whole numbers in range");
+                return err(
+                    "std.time.date: the year, month and day must be whole numbers in range",
+                );
             };
             let Some(date) = chrono::NaiveDate::from_ymd_opt(y, m, d) else {
                 return err(format!("std.time.date: {y}-{m}-{d} is not a date"));
@@ -1800,7 +1801,9 @@ pub(crate) fn call_function(
             };
             let Some(time) = chrono::NaiveTime::from_hms_opt(*h as u32, *mi as u32, *s as u32)
             else {
-                return err(format!("std.time.datetime: {h}:{mi}:{s} is not a time of day"));
+                return err(format!(
+                    "std.time.datetime: {h}:{mi}:{s} is not a time of day"
+                ));
             };
             Ok(Value::str(
                 date.and_time(time)
@@ -1824,7 +1827,9 @@ pub(crate) fn call_function(
                     let micros = crate::table::parse_timestamp(s)? + days * 86_400_000_000;
                     let moment = chrono::DateTime::from_timestamp_micros(micros)
                         .ok_or_else(|| RuntimeError::new("this time is out of range"))?;
-                    Ok(Value::str(moment.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)))
+                    Ok(Value::str(
+                        moment.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                    ))
                 }
                 other => Ok(Value::Float(want_f64(other)? + days as f64 * 86_400.0)),
             }
@@ -1842,16 +1847,20 @@ pub(crate) fn call_function(
         "std::time::zone_offset" => {
             let tz = time_zone(&want_str(&args[1])?)?;
             let t = time_seconds(&args[0])?;
-            let moment = chrono::DateTime::from_timestamp(t.floor() as i64, 0)
-                .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+            let moment =
+                chrono::DateTime::from_timestamp(t.floor() as i64, 0).ok_or_else(|| {
+                    RuntimeError::new(format!("{t} is outside the times that can be written"))
+                })?;
             let offset = moment.with_timezone(&tz).offset().fix().local_minus_utc();
             Ok(Value::Ok(Box::new(Value::Float(f64::from(offset)))))
         }
         "std::time::in_zone" => {
             let tz = time_zone(&want_str(&args[1])?)?;
             let t = time_seconds(&args[0])?;
-            let moment = chrono::DateTime::from_timestamp(t.floor() as i64, 0)
-                .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+            let moment =
+                chrono::DateTime::from_timestamp(t.floor() as i64, 0).ok_or_else(|| {
+                    RuntimeError::new(format!("{t} is outside the times that can be written"))
+                })?;
             Ok(Value::Ok(Box::new(Value::str(
                 moment.with_timezone(&tz).to_rfc3339(),
             ))))
@@ -2008,9 +2017,7 @@ pub(crate) fn call_function(
         "std::math::cosh" => Ok(Value::Float(want_f64(&args[0])?.cosh())),
         "std::math::tanh" => Ok(Value::Float(want_f64(&args[0])?.tanh())),
         "std::math::cbrt" => Ok(Value::Float(want_f64(&args[0])?.cbrt())),
-        "std::math::hypot" => {
-            Ok(Value::Float(want_f64(&args[0])?.hypot(want_f64(&args[1])?)))
-        }
+        "std::math::hypot" => Ok(Value::Float(want_f64(&args[0])?.hypot(want_f64(&args[1])?))),
         "std::math::clamp" => math_clamp_value(&args[0], &args[1], &args[2]),
         "std::math::sign" => math_sign(&args[0]),
         "std::math::gcd" => math_gcd(&args[0], &args[1]),
@@ -2361,7 +2368,9 @@ pub(crate) fn call_function(
         }
         "std::iter::group_by" => {
             let groups = Value::map(Vec::new());
-            let Value::Map(m) = &groups else { unreachable!() };
+            let Value::Map(m) = &groups else {
+                unreachable!()
+            };
             for item in want_vec(&args[0])? {
                 let key = interp.apply(&args[1], vec![item.clone()])?;
                 let key = MapKey::from_value(&key).map_err(RuntimeError::new)?;
@@ -2381,10 +2390,9 @@ pub(crate) fn call_function(
             for i in 1..items.len() {
                 let mut j = i;
                 while j > 0 {
-                    let before = match interp.apply(
-                        &args[1],
-                        vec![items[j - 1].clone(), items[j].clone()],
-                    )? {
+                    let before = match interp
+                        .apply(&args[1], vec![items[j - 1].clone(), items[j].clone()])?
+                    {
                         Value::Bool(b) => b,
                         other => {
                             return err(format!(
@@ -2445,15 +2453,9 @@ pub(crate) fn call_function(
             }
             let items = want_vec(&args[0])?;
             let groups: Vec<Value> = if windows {
-                items
-                    .windows(n)
-                    .map(|w| Value::vec(w.to_vec()))
-                    .collect()
+                items.windows(n).map(|w| Value::vec(w.to_vec())).collect()
             } else {
-                items
-                    .chunks(n)
-                    .map(|c| Value::vec(c.to_vec()))
-                    .collect()
+                items.chunks(n).map(|c| Value::vec(c.to_vec())).collect()
             };
             Ok(Value::vec(groups))
         }
@@ -2504,7 +2506,11 @@ pub(crate) fn call_function(
         "std::collect" => Ok(args[0].clone()),
         // Python's `print`: any number of values, separated by spaces.
         "std::io::print" | "std::io::println" => {
-            let line = args.iter().map(Value::to_string).collect::<Vec<_>>().join(" ");
+            let line = args
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
             let line = if path == "std::io::println" {
                 format!("{line}\n")
             } else {
@@ -2548,9 +2554,9 @@ pub(crate) fn call_function(
             } else {
                 write!(err, "{text}")
             };
-            written
-                .and_then(|()| err.flush())
-                .map_err(|e| RuntimeError::new(format!("cannot write to the standard error: {e}")))?;
+            written.and_then(|()| err.flush()).map_err(|e| {
+                RuntimeError::new(format!("cannot write to the standard error: {e}"))
+            })?;
             Ok(Value::Unit)
         }
         "std::io::is_terminal" => {
@@ -2843,7 +2849,10 @@ fn as_int(value: u64) -> Res {
 }
 
 fn math_gcd(a: &Value, b: &Value) -> Res {
-    as_int(gcd_unsigned(want_i64(a)?.unsigned_abs(), want_i64(b)?.unsigned_abs()))
+    as_int(gcd_unsigned(
+        want_i64(a)?.unsigned_abs(),
+        want_i64(b)?.unsigned_abs(),
+    ))
 }
 
 fn math_lcm(a: &Value, b: &Value) -> Res {
@@ -2852,7 +2861,11 @@ fn math_lcm(a: &Value, b: &Value) -> Res {
     if g == 0 {
         return Ok(Value::Int(0));
     }
-    as_int((a / g).checked_mul(b).ok_or_else(|| RuntimeError::new("integer overflow"))?)
+    as_int(
+        (a / g)
+            .checked_mul(b)
+            .ok_or_else(|| RuntimeError::new("integer overflow"))?,
+    )
 }
 
 fn math_factorial(v: &Value) -> Res {
@@ -2894,9 +2907,7 @@ fn math_clamp_value(x: &Value, lo: &Value, hi: &Value) -> Res {
         return err("clamp: the lower bound is above the upper bound");
     }
     if let (Value::Int(_), Value::Int(_), Value::Int(_)) = (x, lo, hi) {
-        Ok(Value::Int(
-            want_i64(x)?.clamp(want_i64(lo)?, want_i64(hi)?),
-        ))
+        Ok(Value::Int(want_i64(x)?.clamp(want_i64(lo)?, want_i64(hi)?)))
     } else {
         let x = want_f64(x)?;
         // Comparisons, unlike `f64::clamp`, keep a NaN argument as NaN.
@@ -2929,9 +2940,7 @@ fn int_bounds(ty: &Ty) -> Option<(i128, i128)> {
         Ty::Prim(Prim::I8) => (i8::MIN as i128, i8::MAX as i128),
         Ty::Prim(Prim::I16) => (i16::MIN as i128, i16::MAX as i128),
         Ty::Prim(Prim::I32) => (i32::MIN as i128, i32::MAX as i128),
-        Ty::Prim(Prim::I64) | Ty::IntVar(_) | Ty::Unknown => {
-            (i64::MIN as i128, i64::MAX as i128)
-        }
+        Ty::Prim(Prim::I64) | Ty::IntVar(_) | Ty::Unknown => (i64::MIN as i128, i64::MAX as i128),
         Ty::Prim(Prim::U8) => (0, u8::MAX as i128),
         Ty::Prim(Prim::U16) => (0, u16::MAX as i128),
         Ty::Prim(Prim::U32) => (0, u32::MAX as i128),
@@ -2956,7 +2965,9 @@ fn int_math(path: &str, args: &[Value], result: &Ty, mode: IntMode) -> Res {
         .or_else(|| op.strip_prefix("saturating_"))
         .unwrap_or(op);
     let bounds = int_bounds(result).ok_or_else(|| {
-        RuntimeError::new(format!("`{path}` needs an integer result type, found `{result}`"))
+        RuntimeError::new(format!(
+            "`{path}` needs an integer result type, found `{result}`"
+        ))
     })?;
     let a = want_i64(&args[0])? as i128;
     let b = want_i64(&args[1])? as i128;
@@ -3351,7 +3362,7 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
                 if have >= width {
                     return Ok(receiver.clone());
                 }
-                let pad: String = std::iter::repeat(ch).take(width - have).collect();
+                let pad: String = std::iter::repeat_n(ch, width - have).collect();
                 Ok(Value::str(if name == "pad_left" {
                     format!("{pad}{s}")
                 } else {
@@ -3584,8 +3595,12 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             "minutes" => Ok(Value::Float(*s / 60.0)),
             "hours" => Ok(Value::Float(*s / 3600.0)),
             "days" => Ok(Value::Float(*s / 86_400.0)),
-            "add" => Ok(Value::Native(Native::Duration(*s + want_duration(&args[0])?))),
-            "sub" => Ok(Value::Native(Native::Duration(*s - want_duration(&args[0])?))),
+            "add" => Ok(Value::Native(Native::Duration(
+                *s + want_duration(&args[0])?,
+            ))),
+            "sub" => Ok(Value::Native(Native::Duration(
+                *s - want_duration(&args[0])?,
+            ))),
             "compare" => {
                 let other = want_duration(&args[0])?;
                 Ok(Value::Int(if *s < other {
@@ -4076,8 +4091,9 @@ fn time_zone(name: &str) -> Result<chrono_tz::Tz, RuntimeError> {
 /// The wall-clock time in a zone at an instant.
 fn time_local(t: f64, tz: chrono_tz::Tz) -> Result<chrono::NaiveDateTime, RuntimeError> {
     let secs = t.floor() as i64;
-    let moment = chrono::DateTime::from_timestamp(secs, 0)
-        .ok_or_else(|| RuntimeError::new(format!("{t} is outside the times that can be written")))?;
+    let moment = chrono::DateTime::from_timestamp(secs, 0).ok_or_else(|| {
+        RuntimeError::new(format!("{t} is outside the times that can be written"))
+    })?;
     Ok(moment.with_timezone(&tz).naive_local())
 }
 
@@ -4093,7 +4109,7 @@ fn time_from_local(naive: chrono::NaiveDateTime, tz: chrono_tz::Tz) -> Result<f6
             return err(format!(
                 "{} does not exist in this time zone (the clocks go forward there)",
                 naive.format("%Y-%m-%dT%H:%M:%S")
-            ))
+            ));
         }
     };
     Ok(moment.timestamp_micros() as f64 / 1e6)
@@ -4176,8 +4192,7 @@ pub(crate) fn digamma(x: f64) -> f64 {
 }
 
 /// Directories made by `std.fs.temp_dir` and `temp_file`, removed when the process exits.
-static TEMP_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> =
-    std::sync::Mutex::new(Vec::new());
+static TEMP_PATHS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct CleanupTemp;
@@ -4221,7 +4236,12 @@ fn permissions_text(p: &std::fs::Permissions) -> String {
 
 #[cfg(not(unix))]
 fn permissions_text(p: &std::fs::Permissions) -> String {
-    if p.readonly() { "read-only" } else { "writable" }.to_string()
+    if p.readonly() {
+        "read-only"
+    } else {
+        "writable"
+    }
+    .to_string()
 }
 
 /// Drops `.` and resolves `..` without touching the disk.
@@ -4273,9 +4293,7 @@ fn glob_match(pattern: &[char], path: &[char]) -> bool {
         Some('*') => (0..=path.len())
             .take_while(|&i| i == 0 || path.get(i - 1) != Some(&'/'))
             .any(|i| glob_match(&pattern[1..], &path[i..])),
-        Some('?') => {
-            !path.is_empty() && path[0] != '/' && glob_match(&pattern[1..], &path[1..])
-        }
+        Some('?') => !path.is_empty() && path[0] != '/' && glob_match(&pattern[1..], &path[1..]),
         Some(c) => !path.is_empty() && path[0] == *c && glob_match(&pattern[1..], &path[1..]),
     }
 }
