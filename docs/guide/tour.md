@@ -211,6 +211,64 @@ The functions are `sum` (an `Int` for an integer column, a `Float` for a decimal
 names, as for `select`. An unknown column or function, a column typed `T?`, a sum or mean of text and a result
 column named twice are compile errors. The same query in SQL still works; `group_by` also runs in `telvax-lite`.
 
+### Joins and reshaping
+
+`t.left_join(u, on: [...])`, `t.inner_join(u, on: [...])` and `t.right_join(u, on: [...])` join two
+tables. `on` is a list of column names written in place, present in both tables and of the same
+primitive type. The result row is worked out from both schemas while the program is checked: the
+key appears once, then the other columns of the first table and of the second, in order. A column
+of the second table is `T?` after a left join, and a column of the first one is `T?` after a right
+join, because a row may have no match. A null key never matches, as in SQL.
+
+```telvax
+type Order:
+    id: Int
+    region: Text
+    units: Int
+
+type Region:
+    region: Text
+    manager: Text
+
+fn with_manager(t: Table[Order], u: Table[Region]) -> Table[{id: Int, region: Text, units: Int, manager: Text?}]:
+    t.left_join(u, on: ["region"])
+
+fn only_matched(t: Table[Order], u: Table[Region]) -> u64:
+    t.inner_join(u, on: ["region"]).len()
+```
+
+When a name other than the key is in both tables, pass a suffix (a text written in place) or
+rename the column first: `t.left_join(u, on: ["region"], "_right")` calls the right-hand `units`
+`units_right`. Without one, it is a compile error that names the column. The joins compose with
+`select`, `group_by`, `filter` and the other table methods, and need no SQL string.
+
+`t.pivot(index, column, values, categories)` turns a long table into a wide one: one row per
+index value and one `category_value` column for each category and value column, all of them `T?`
+because an index value need not have every category. `t.melt(ids, values, variable, value_name)`
+does the opposite, one row per input row and value column. Every name is written in place, so the
+result row needs no annotation beyond the one shown here:
+
+```telvax
+type Sale:
+    quarter: Text
+    region: Text
+    units: Int
+
+type Wide:
+    quarter: Text
+    north: Int?
+    south: Int?
+
+fn wide(t: Table[Sale]) -> Table[{quarter: Text, north_units: Int?, south_units: Int?}]:
+    t.pivot("quarter", "region", ["units"], ["north", "south"])
+
+fn long(t: Table[Wide]) -> Table[{quarter: Text, region: Text, units: Int?}]:
+    t.melt(["quarter"], ["north", "south"], "region", "units")
+```
+
+Two rows with the same index and category, an unknown category, mixed value types and a result
+name that is already taken are errors, as they are for `select`.
+
 A column typed `T?` may hold empty values: `temp: f64?` reads CSV cells that are empty, Parquet nulls and
 `None` from `from_rows` as `None`, and `t.temp` is then a `List[f64?]` (not a tensor). A column without `?`
 that finds an empty value is an error that names the column and says to write `?`.

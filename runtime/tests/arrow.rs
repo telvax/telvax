@@ -1571,3 +1571,198 @@ fn sql_without_a_row_type_takes_the_columns_from_the_query() {
     );
     assert_eq!(strings("counts"), ["3 Some(3)"]);
 }
+
+const JOIN_SRC: &str = r#"
+type Order:
+    id: Int
+    region: Text
+    units: Int
+
+type Region:
+    region: Text
+    manager: Text
+
+type RegionUnits:
+    region: Text
+    units: Int
+    manager: Text
+
+type MaybeOrder:
+    id: Int
+    region: Text?
+    units: Int
+
+fn left(t: Table[Order], u: Table[Region]) -> Table[{id: Int, region: Text, units: Int, manager: Text?}]:
+    t.left_join(u, on: ["region"])
+
+fn inner(t: Table[Order], u: Table[Region]) -> Table[{id: Int, region: Text, units: Int, manager: Text}]:
+    t.inner_join(u, on: ["region"])
+
+fn right(t: Table[Order], u: Table[Region]) -> Table[{region: Text, manager: Text, id: Int?, units: Int?}]:
+    t.right_join(u, on: ["region"])
+
+fn suffixed(t: Table[Order], u: Table[RegionUnits]) -> Table[{id: Int, region: Text, units: Int, units_right: Int?, manager: Text?}]:
+    t.left_join(u, on: ["region"], "_right")
+
+fn null_key(t: Table[MaybeOrder], u: Table[Region]) -> Table[{id: Int, region: Text?, units: Int, manager: Text?}]:
+    t.left_join(u, on: ["region"])
+
+fn composed(t: Table[Order], u: Table[Region]) -> u64:
+    t.left_join(u, on: ["region"]).select(["id", "manager"]).filter(r => r.manager.is_some()).len()
+"#;
+
+fn orders() -> serde_json::Value {
+    json!([
+        {"id": 1, "region": "north", "units": 4},
+        {"id": 2, "region": "south", "units": 5},
+        {"id": 3, "region": "north", "units": 6},
+        {"id": 4, "region": "east", "units": 7}
+    ])
+}
+
+fn regions() -> serde_json::Value {
+    json!([
+        {"region": "north", "manager": "ana"},
+        {"region": "south", "manager": "bob"},
+        {"region": "west", "manager": "cat"}
+    ])
+}
+
+#[test]
+fn typed_joins_match_pandas_and_duckdb_on_the_same_tables() {
+    let i = load(JOIN_SRC);
+    // pandas 3.1.2 `merge(..., on="region", how=...)` on these two tables; DuckDB 2.0.1
+    // agrees on the matched rows and on the nulls of the unmatched side.
+    assert_eq!(
+        i.call_json("left", &[orders(), regions()]).unwrap(),
+        json!([
+            {"id": 1, "region": "north", "units": 4, "manager": "ana"},
+            {"id": 2, "region": "south", "units": 5, "manager": "bob"},
+            {"id": 3, "region": "north", "units": 6, "manager": "ana"},
+            {"id": 4, "region": "east", "units": 7, "manager": null}
+        ])
+    );
+    assert_eq!(
+        i.call_json("inner", &[orders(), regions()]).unwrap(),
+        json!([
+            {"id": 1, "region": "north", "units": 4, "manager": "ana"},
+            {"id": 2, "region": "south", "units": 5, "manager": "bob"},
+            {"id": 3, "region": "north", "units": 6, "manager": "ana"}
+        ])
+    );
+    assert_eq!(
+        i.call_json("right", &[orders(), regions()]).unwrap(),
+        json!([
+            {"region": "north", "manager": "ana", "id": 1, "units": 4},
+            {"region": "north", "manager": "ana", "id": 3, "units": 6},
+            {"region": "south", "manager": "bob", "id": 2, "units": 5},
+            {"region": "west", "manager": "cat", "id": null, "units": null}
+        ])
+    );
+
+    let with_units = json!([
+        {"region": "north", "units": 100, "manager": "ana"},
+        {"region": "south", "units": 200, "manager": "bob"},
+        {"region": "west", "units": 300, "manager": "cat"}
+    ]);
+    assert_eq!(
+        i.call_json("suffixed", &[orders(), with_units]).unwrap(),
+        json!([
+            {"id": 1, "region": "north", "units": 4, "units_right": 100, "manager": "ana"},
+            {"id": 2, "region": "south", "units": 5, "units_right": 200, "manager": "bob"},
+            {"id": 3, "region": "north", "units": 6, "units_right": 100, "manager": "ana"},
+            {"id": 4, "region": "east", "units": 7, "units_right": null, "manager": null}
+        ])
+    );
+    assert_eq!(
+        i.call_json("composed", &[orders(), regions()]).unwrap(),
+        json!(3)
+    );
+
+    // A null key does not match, as in SQL: the row is kept by the left join with a null manager.
+    let maybe = json!([
+        {"id": 1, "region": null, "units": 4},
+        {"id": 2, "region": "south", "units": 5}
+    ]);
+    assert_eq!(
+        i.call_json("null_key", &[maybe, regions()]).unwrap(),
+        json!([
+            {"id": 1, "region": null, "units": 4, "manager": null},
+            {"id": 2, "region": "south", "units": 5, "manager": "bob"}
+        ])
+    );
+}
+
+const RESHAPE_SRC: &str = r#"
+type Sale:
+    quarter: Text
+    region: Text
+    units: Int
+
+type Wide:
+    quarter: Text
+    north: Int?
+    south: Int?
+
+type MaybeSale:
+    quarter: Text
+    region: Text?
+    units: Int
+
+fn wide(t: Table[Sale]) -> Table[{quarter: Text, north_units: Int?, south_units: Int?}]:
+    t.pivot("quarter", "region", ["units"], ["north", "south"])
+
+fn wide_maybe(t: Table[MaybeSale]) -> Table[{quarter: Text, north_units: Int?, south_units: Int?}]:
+    t.pivot("quarter", "region", ["units"], ["north", "south"])
+
+fn long(t: Table[Wide]) -> Table[{quarter: Text, region: Text, units: Int?}]:
+    t.melt(["quarter"], ["north", "south"], "region", "units")
+"#;
+
+#[test]
+fn pivot_and_melt_match_pandas_and_duckdb_on_the_same_tables() {
+    let i = load(RESHAPE_SRC);
+    let sales = json!([
+        {"quarter": "Q1", "region": "north", "units": 4},
+        {"quarter": "Q1", "region": "south", "units": 5},
+        {"quarter": "Q2", "region": "north", "units": 6}
+    ]);
+    // pandas `pivot` (and DuckDB conditional aggregation) gives NULL where a category is absent.
+    let wide = i.call_json("wide", &[sales]).unwrap();
+    assert_eq!(
+        wide,
+        json!([
+            {"quarter": "Q1", "north_units": 4, "south_units": 5},
+            {"quarter": "Q2", "north_units": 6, "south_units": null}
+        ])
+    );
+    // pandas `melt` writes the rows of one value column before the next.
+    assert_eq!(
+        i.call_json("long", &[wide]).unwrap(),
+        json!([
+            {"quarter": "Q1", "region": "north", "units": 4},
+            {"quarter": "Q2", "region": "north", "units": 6},
+            {"quarter": "Q1", "region": "south", "units": 5},
+            {"quarter": "Q2", "region": "south", "units": null}
+        ])
+    );
+}
+
+#[test]
+fn reshaping_reports_bad_input_at_run_time() {
+    let i = load(RESHAPE_SRC);
+    let unknown = json!([{"quarter": "Q1", "region": "east", "units": 4}]);
+    let e = i.call_json("wide", &[unknown]).unwrap_err();
+    assert!(e.contains("no category `east`"), "{e}");
+
+    let twice = json!([
+        {"quarter": "Q1", "region": "north", "units": 4},
+        {"quarter": "Q1", "region": "north", "units": 5}
+    ]);
+    let e = i.call_json("wide", &[twice]).unwrap_err();
+    assert!(e.contains("two rows"), "{e}");
+
+    let null_category = json!([{"quarter": "Q1", "region": null, "units": 4}]);
+    let e = i.call_json("wide_maybe", &[null_category]).unwrap_err();
+    assert!(e.contains("needs a value in the index"), "{e}");
+}

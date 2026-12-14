@@ -1406,7 +1406,7 @@ A table from a list of values of the row type.
 std.table.from_json(values: List[Value]) -> Table[Row]
 ```
 
-A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `"12.5"` becomes a `Float`, `12` a `Text`, `"true"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and pivot it with `sql`.
+A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `"12.5"` becomes a `Float`, `12` a `Text`, `"true"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and use `pivot` when the categories are known, or `sql` when they are not.
 
 #### `std.table.to_rows`
 
@@ -1535,6 +1535,49 @@ std.table.group_by(t: Table[Row], keys: List[Text], aggregations: List[Text]) ->
 ```
 
 One row per distinct value of the key columns, in order of first appearance, then one column `<column>_<function>` for each aggregation written `column:function`: `sum` (`Int` for an integer column, `Float` for a decimal one), `mean` (`Float`), `min` and `max` (the column type) and `count` (`Int`, any column). Everything is written as text in lists in place, so the result row is worked out from them and needs no annotation. An unknown column or function, a column typed `T?` and a result column named twice are errors.
+
+#### `std.table.left_join`
+
+```text
+std.table.left_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]
+std.table.left_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]
+```
+
+The rows of `t` in order, each with the matching rows of `u`; a row without a match appears once with empty values in every column that came from `u`. `on` is a list of column names written in place, present in both tables and of the same primitive type; a null key never matches, as in SQL. The result row is worked out from the two schemas: the key columns once, from `t`, then the other columns of `t` and of `u`. Columns of `u` are `T?` (even when the source column was required), because a row may have no match. If a name appears in both tables and is not a key, pass a suffix (`t.left_join(u, on: ["id"], "_u")`) or rename the column first; otherwise it is an error. The methods compose with `select`, `group_by` and the other table methods.
+
+#### `std.table.inner_join`
+
+```text
+std.table.inner_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]
+std.table.inner_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]
+```
+
+Like `left_join`, but a row without a match is dropped and no column becomes optional. Duplicate non-key names still need a suffix or a rename.
+
+#### `std.table.right_join`
+
+```text
+std.table.right_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]
+std.table.right_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]
+```
+
+Like `left_join` with the tables exchanged: the rows of `u` are kept in order, the key comes from `u`, and columns of `t` become `T?`. A suffix applies to columns of `t` that clash with a name in `u`.
+
+#### `std.table.pivot`
+
+```text
+std.table.pivot(t: Table[Row], index: Text, column: Text, values: List[Text], categories: List[Text]) -> Table[{...}]
+```
+
+Turns a long table into a wide one: one output row per distinct value of `index` (in order of first appearance), and one column `<category>_<value>` for each category in `categories` and each name in `values`. All four names are written as text in lists in place so the checker can write down the result row. Every generated column is optional, because an index value need not have a row for that category; a pair with two rows is an error (aggregate first with `group_by`), and so is an unknown category at run time or a value column that is not a primitive. The `column` of categories has to be `Text`.
+
+#### `std.table.melt`
+
+```text
+std.table.melt(t: Table[Row], id: List[Text], value: List[Text], variable: Text, value_name: Text) -> Table[{...}]
+```
+
+Turns a wide table into a long one: one output row per input row and per name in `value`, in the order the value columns are given. The `id` columns keep their types and values; `variable` is a new `Text` column holding the name of the value column, and `value_name` holds its value (`T?` when any value column can be empty). Every name is written in place, all value columns must hold the same primitive type, and a result name that clashes with an `id` column is an error.
 
 #### `std.table.split`
 
@@ -3587,6 +3630,11 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `sample(n: Int, seed: Int) -> Table` | See `std.table.sample`. |
 | `with_column(name: Text, f: (row) -> T) -> Table` | See `std.table.with_column`. |
 | `group_by(keys: List[Text], aggregations: List[Text]) -> Table` | See `std.table.group_by`. |
+| `left_join(u: Table, on: List[Text], suffix: Text) -> Table` | See `std.table.left_join`. |
+| `inner_join(u: Table, on: List[Text], suffix: Text) -> Table` | See `std.table.inner_join`. |
+| `right_join(u: Table, on: List[Text], suffix: Text) -> Table` | See `std.table.right_join`. |
+| `pivot(index: Text, column: Text, values: List[Text], categories: List[Text]) -> Table` | See `std.table.pivot`. |
+| `melt(id: List[Text], value: List[Text], variable: Text, value_name: Text) -> Table` | See `std.table.melt`. |
 
 ### `Tensor`
 

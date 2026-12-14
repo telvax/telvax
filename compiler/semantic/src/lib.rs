@@ -8,6 +8,7 @@ mod named;
 mod sql_infer;
 pub mod stdlib;
 pub mod stdlib_docs;
+pub mod table_ops;
 pub mod ty;
 
 pub use ty::{Dim, Prim, Ty};
