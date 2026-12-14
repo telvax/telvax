@@ -1359,58 +1359,6 @@ fn g() -> i32:
     );
 }
 
-/// Native buffers allocated inside a scalar-returning function are released at return, so a
-/// loop that builds and drops text leaves no live allocations behind.
-#[test]
-fn native_buffers_are_freed_at_return() {
-    let src = r#"
-fn churn(n: Int) -> u64:
-    var i: Int = 0
-    var acc: u64 = 0
-    while i < n:
-        let s = "ab" + "cd"
-        acc = acc + s.len()
-        i = i + 1
-    acc
-
-fn make() -> u64:
-    let s = "x" + "y"
-    s.len()
-
-fn nested(n: Int) -> u64:
-    var i: Int = 0
-    var acc: u64 = 0
-    while i < n:
-        acc = acc + make()
-        i = i + 1
-    acc
-"#;
-
-    let mlir = emit_mlir(&hir(src), true).unwrap();
-    assert!(mlir.contains("__tv_alloc"), "{mlir}");
-    assert!(mlir.contains("__tv_free"), "{mlir}");
-
-    let before = telvax_mlir::live_allocs();
-    assert_eq!(
-        jit(src, "churn", &[JitValue::Int(1000)]),
-        JitValue::Int(4000)
-    );
-    assert_eq!(
-        telvax_mlir::live_allocs(),
-        before,
-        "churn leaked native buffers"
-    );
-    assert_eq!(
-        jit(src, "nested", &[JitValue::Int(1000)]),
-        JitValue::Int(2_000)
-    );
-    assert_eq!(
-        telvax_mlir::live_allocs(),
-        before,
-        "nested calls leaked native buffers"
-    );
-}
-
 /// The native backend now lowers `Text` ordering: it must agree with the interpreter's bytewise
 /// comparison, including the prefix and equal-prefix cases.
 #[test]

@@ -5,10 +5,6 @@
 //! functions. `Text` literals, length, concatenation, equality and ordering are lowered too.
 //! Anything else is reported as a diagnostic instead of being miscompiled.
 //!
-//! Buffers allocated by a function (text, vectors and tensors) are freed at its return when no
-//! pointer can escape through the result or a mutable parameter; those functions keep the old
-//! behaviour and still leak. `live_allocs` reports the buffers still live on this thread.
-//!
 //! Integer arithmetic wraps on overflow, and division by zero is undefined behaviour, unlike the
 //! interpreter which checks both. Build with `--features llvm` (see `scripts/llvm-env.sh`).
 

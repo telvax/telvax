@@ -27,38 +27,6 @@ use telvax_hir::{Prim, Quantization, Ty};
 
 mod tensor;
 
-// Native buffers allocated on this thread that have not been freed yet. Generated code runs on
-// the thread that called into the JIT, so a test can check that a loop does not leak.
-thread_local! {
-    static LIVE_ALLOCS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
-}
-
-unsafe extern "C" {
-    fn malloc(size: usize) -> *mut std::ffi::c_void;
-    fn free(ptr: *mut std::ffi::c_void);
-}
-
-/// Every native allocation goes through this symbol so live buffers can be counted.
-#[unsafe(no_mangle)]
-pub extern "C" fn __tv_alloc(size: i64) -> *mut u8 {
-    LIVE_ALLOCS.with(|c| c.set(c.get() + 1));
-    unsafe { malloc(size as usize) as *mut u8 }
-}
-
-/// The matching deallocation; freeing null is a no-op.
-#[unsafe(no_mangle)]
-pub extern "C" fn __tv_free(ptr: *mut u8) {
-    if !ptr.is_null() {
-        LIVE_ALLOCS.with(|c| c.set(c.get() - 1));
-        unsafe { free(ptr as *mut std::ffi::c_void) }
-    }
-}
-
-/// Buffers allocated by generated code on this thread that are still live.
-pub fn live_allocs() -> i64 {
-    LIVE_ALLOCS.with(|c| c.get())
-}
-
 type Span = std::ops::Range<usize>;
 
 /// A context with every dialect, pass and LLVM translation registered.
@@ -85,7 +53,6 @@ fn is_float(ty: &Ty) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Libc {
     Malloc,
-    Free,
     Memcpy,
     Memcmp,
     Write,
@@ -95,10 +62,7 @@ enum Libc {
 impl Libc {
     fn name(self) -> &'static str {
         match self {
-            // Allocations go through symbols registered by the JIT: they keep a per-thread
-            // count of live buffers and forward to libc.
-            Libc::Malloc => "__tv_alloc",
-            Libc::Free => "__tv_free",
+            Libc::Malloc => "malloc",
             Libc::Memcpy => "memcpy",
             Libc::Memcmp => "memcmp",
             Libc::Write => "write",
@@ -292,17 +256,12 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
     for f in cx.state.libc.borrow().iter() {
         let (params, ret) = match f {
             Libc::Malloc => (vec![cx.i(64)], cx.ptr()),
-            Libc::Free => (vec![cx.ptr()], cx.i(0)),
             Libc::Memcpy => (vec![cx.ptr(), cx.ptr(), cx.i(64)], cx.ptr()),
             Libc::Memcmp => (vec![cx.ptr(), cx.ptr(), cx.i(64)], cx.i(32)),
             Libc::Write => (vec![cx.i(32), cx.ptr(), cx.i(64)], cx.i(64)),
             Libc::Abort => (vec![], cx.i(0)),
         };
-        let results = if matches!(*f, Libc::Abort | Libc::Free) {
-            vec![]
-        } else {
-            vec![ret]
-        };
+        let results = if *f == Libc::Abort { vec![] } else { vec![ret] };
         module.body().append_operation(func::func(
             ctx,
             StringAttribute::new(ctx, f.name()),
@@ -372,7 +331,7 @@ fn build_itoa<'c>(cx: &Cx<'c, '_>) -> melior::ir::Operation<'c> {
         entry,
         func::call(
             ctx,
-            FlatSymbolRefAttribute::new(ctx, Libc::Malloc.name()),
+            FlatSymbolRefAttribute::new(ctx, "malloc"),
             &[size],
             &[ptr],
             loc
@@ -420,35 +379,7 @@ fn build_itoa<'c>(cx: &Cx<'c, '_>) -> melior::ir::Operation<'c> {
     let start_idx = val!(fin, arith::select(neg, prev, pos, loc));
     let start = at!(fin, buf, start_idx);
     let len = val!(fin, arith::subi(size, start_idx, loc));
-    // `start` points inside the 24-byte scratch buffer. Copy the text to a buffer whose base is
-    // the allocation itself: the caller adopts it into its ledger and must be able to free it.
-    let out = val!(
-        fin,
-        func::call(
-            ctx,
-            FlatSymbolRefAttribute::new(ctx, Libc::Malloc.name()),
-            &[len],
-            &[ptr],
-            loc
-        )
-    );
-    cx.state.need(Libc::Memcpy);
-    fin.append_operation(func::call(
-        ctx,
-        FlatSymbolRefAttribute::new(ctx, Libc::Memcpy.name()),
-        &[out, start, len],
-        &[ptr],
-        loc,
-    ));
-    cx.state.need(Libc::Free);
-    fin.append_operation(func::call(
-        ctx,
-        FlatSymbolRefAttribute::new(ctx, Libc::Free.name()),
-        &[buf],
-        &[],
-        loc,
-    ));
-    fin.append_operation(func::r#return(&[out, len], loc));
+    fin.append_operation(func::r#return(&[start, len], loc));
 
     func::func(
         ctx,
@@ -504,49 +435,6 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
             env.insert(p.id, Binding::Vals(vals));
             at += n;
         }
-        // Ledger of the buffers allocated in this call. Buffers are freed at return only when
-        // no pointer can leave through the result or a mutable parameter: otherwise a freed
-        // buffer could still be read by the caller. See `Emitter::free_owned`.
-        let ledger: Value = {
-            let one: Value = entry
-                .insert_operation(
-                    0,
-                    arith::constant(ctx, IntegerAttribute::new(cx.i(64), 1).into(), loc),
-                )
-                .result(0)
-                .expect("constant")
-                .into();
-            let slot: Value = entry
-                .insert_operation(
-                    1,
-                    llvm::alloca(
-                        ctx,
-                        one,
-                        cx.ptr(),
-                        loc,
-                        AllocaOptions::new().elem_type(Some(TypeAttribute::new(cx.ptr()))),
-                    ),
-                )
-                .result(0)
-                .expect("alloca")
-                .into();
-            let null: Value = entry
-                .insert_operation(2, llvm::zero(cx.ptr(), loc))
-                .result(0)
-                .expect("null")
-                .into();
-            entry.insert_operation(
-                3,
-                llvm::store(ctx, null, slot, loc, LoadStoreOptions::new()),
-            );
-            slot
-        };
-        let has_ptr = |ty: &Ty| {
-            cx.flat(ty)
-                .map(|tys| tys.iter().any(|t| *t == cx.ptr()))
-                .unwrap_or(true)
-        };
-        let can_escape = has_ptr(&f.ret) || f.params.iter().any(|p| p.mutable && has_ptr(&p.ty));
         let mut em = Emitter {
             cx,
             region: &region,
@@ -554,8 +442,6 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
             func: f,
             loc,
             loops: Vec::new(),
-            ledger,
-            free_at_return: !can_escape,
         };
         for p in f.params.iter().filter(|p| p.mutable) {
             if let Some(Binding::Vals(vals)) = env.get(&p.id).cloned() {
@@ -567,7 +453,6 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
         let (end, flow) = em.block(&f.body, entry, &mut env)?;
         if let Flow::Value(v) = flow {
             let rets = if ret_tys.is_empty() { vec![] } else { v };
-            let end = em.free_owned(end);
             end.append_operation(func::r#return(&rets, loc));
         }
     }
@@ -627,10 +512,6 @@ struct Emitter<'c, 'b, 'p> {
     loc: Location<'c>,
     /// Enclosing loops, innermost last: where `continue` and `break` jump to.
     loops: Vec<(BlockRef<'c, 'b>, BlockRef<'c, 'b>)>,
-    /// Stack slot holding the head of this call's list of allocated buffers.
-    ledger: Value<'c, 'b>,
-    /// False when a pointer can leave through the result or a mutable parameter.
-    free_at_return: bool,
 }
 
 impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
@@ -706,7 +587,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         ))
     }
 
-    fn raw_call(
+    fn call_libc(
         &self,
         blk: BlockRef<'c, 'b>,
         f: Libc,
@@ -722,142 +603,6 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             self.loc,
         );
         self.push(blk, op)
-    }
-
-    fn call_libc(
-        &self,
-        blk: BlockRef<'c, 'b>,
-        f: Libc,
-        args: &[Value<'c, 'b>],
-        ret: Type<'c>,
-    ) -> Value<'c, 'b> {
-        let v = self.raw_call(blk, f, args, ret);
-        if f == Libc::Malloc {
-            self.own(blk, v);
-        }
-        v
-    }
-
-    /// Add a freshly allocated buffer to this call's ledger. The node is two words:
-    /// the buffer and the previous head.
-    fn own(&self, blk: BlockRef<'c, 'b>, ptr: Value<'c, 'b>) {
-        let (ctx, i64_ty, ptr_ty) = (self.cx.ctx, self.cx.i(64), self.cx.ptr());
-        let size = self.int_const(blk, i64_ty, 16);
-        let node = self.raw_call(blk, Libc::Malloc, &[size], ptr_ty);
-        let zero = self.int_const(blk, i64_ty, 0);
-        let one = self.int_const(blk, i64_ty, 1);
-        let buf_slot = self.elem_ptr(blk, node, zero, ptr_ty);
-        blk.append_operation(llvm::store(
-            ctx,
-            ptr,
-            buf_slot,
-            self.loc,
-            LoadStoreOptions::new(),
-        ));
-        let head = self.push(
-            blk,
-            llvm::load(ctx, self.ledger, ptr_ty, self.loc, LoadStoreOptions::new()),
-        );
-        let next_slot = self.elem_ptr(blk, node, one, ptr_ty);
-        blk.append_operation(llvm::store(
-            ctx,
-            head,
-            next_slot,
-            self.loc,
-            LoadStoreOptions::new(),
-        ));
-        blk.append_operation(llvm::store(
-            ctx,
-            node,
-            self.ledger,
-            self.loc,
-            LoadStoreOptions::new(),
-        ));
-    }
-
-    fn ptr_eq(&self, blk: BlockRef<'c, 'b>, a: Value<'c, 'b>, b: Value<'c, 'b>) -> Value<'c, 'b> {
-        let op = OperationBuilder::new("llvm.icmp", self.loc)
-            .add_attributes(&[(
-                Identifier::new(self.cx.ctx, "predicate"),
-                IntegerAttribute::new(self.cx.i(64), 0).into(), // ICmpPredicateEQ
-            )])
-            .add_operands(&[a, b])
-            .add_results(&[self.cx.i(1)])
-            .build()
-            .expect("valid llvm.icmp");
-        self.push(blk, op)
-    }
-
-    /// Releases every buffer allocated in this call. The caller owns the nodes as well, so a
-    /// loop that allocates and drops values leaves nothing behind once the function returns.
-    fn free_owned(&self, blk: BlockRef<'c, 'b>) -> BlockRef<'c, 'b> {
-        if !self.free_at_return {
-            return blk;
-        }
-        let (ctx, ptr_ty, i64_ty) = (self.cx.ctx, self.cx.ptr(), self.cx.i(64));
-        let loop_blk = self.new_block(&[]);
-        let body = self.new_block(&[]);
-        let done = self.new_block(&[]);
-        blk.append_operation(cf::br(&loop_blk, &[], self.loc));
-
-        let head = self.push(
-            loop_blk,
-            llvm::load(ctx, self.ledger, ptr_ty, self.loc, LoadStoreOptions::new()),
-        );
-        let null = self.push(loop_blk, llvm::zero(ptr_ty, self.loc));
-        let empty = self.ptr_eq(loop_blk, head, null);
-        loop_blk.append_operation(cf::cond_br(ctx, empty, &done, &body, &[], &[], self.loc));
-
-        let zero = self.int_const(body, i64_ty, 0);
-        let one = self.int_const(body, i64_ty, 1);
-        let buf = self.push(
-            body,
-            llvm::load(
-                ctx,
-                self.elem_ptr(body, head, zero, ptr_ty),
-                ptr_ty,
-                self.loc,
-                LoadStoreOptions::new(),
-            ),
-        );
-        let next = self.push(
-            body,
-            llvm::load(
-                ctx,
-                self.elem_ptr(body, head, one, ptr_ty),
-                ptr_ty,
-                self.loc,
-                LoadStoreOptions::new(),
-            ),
-        );
-        let free_buf = self.new_block(&[]);
-        let free_node = self.new_block(&[]);
-        body.append_operation(cf::br(&free_buf, &[], self.loc));
-        self.cx.state.need(Libc::Free);
-        free_buf.append_operation(func::call(
-            ctx,
-            FlatSymbolRefAttribute::new(ctx, Libc::Free.name()),
-            &[buf],
-            &[],
-            self.loc,
-        ));
-        free_buf.append_operation(cf::br(&free_node, &[], self.loc));
-        free_node.append_operation(func::call(
-            ctx,
-            FlatSymbolRefAttribute::new(ctx, Libc::Free.name()),
-            &[head],
-            &[],
-            self.loc,
-        ));
-        free_node.append_operation(llvm::store(
-            ctx,
-            next,
-            self.ledger,
-            self.loc,
-            LoadStoreOptions::new(),
-        ));
-        free_node.append_operation(cf::br(&loop_blk, &[], self.loc));
-        done
     }
 
     /// `(ptr, len)` of the interned constant string `text`.
@@ -1508,7 +1253,6 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     }
                     None => (blk, vec![]),
                 };
-                let cur = self.free_owned(cur);
                 cur.append_operation(func::r#return(&vals, self.loc));
                 Ok((cur, Flow::Diverged))
             }
@@ -1668,10 +1412,10 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     self.loc,
                 );
                 let r = blk.append_operation(call);
-                let ptr: Value = r.result(0).expect("ptr").into();
-                // The helper returns a fresh buffer; adopt it so this call also releases it.
-                self.own(blk, ptr);
-                Ok((ptr, r.result(1).expect("len").into()))
+                Ok((
+                    r.result(0).expect("ptr").into(),
+                    r.result(1).expect("len").into(),
+                ))
             }
             other => Err(self.unsupported(&format!("`{other}` values in f-strings"), span)),
         }
@@ -2098,11 +1842,6 @@ pub fn jit_call_with(
     })?;
     lower_to_llvm_dialect(&ctx, &mut module)?;
     let engine = ExecutionEngine::new(&module, 2, &[], false, false);
-    // Route native allocations through the counting wrappers so freeing can be observed.
-    unsafe {
-        engine.register_symbol("__tv_alloc", __tv_alloc as *mut ());
-        engine.register_symbol("__tv_free", __tv_free as *mut ());
-    }
 
     // Each argument lives in its own correctly sized cell; the engine takes pointers to them.
     enum Cell {
