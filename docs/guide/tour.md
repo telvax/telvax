@@ -211,6 +211,36 @@ The functions are `sum` (an `Int` for an integer column, a `Float` for a decimal
 names, as for `select`. An unknown column or function, a column typed `T?`, a sum or mean of text and a result
 column named twice are compile errors. The same query in SQL still works; `group_by` also runs in `telvax-lite`.
 
+
+Time-series work stays typed: `rolling`, `rolling_by` and `resample` pass a list of the rows in a window to a reducer
+and put its result in a named column. The column's type is worked out from the reducer, and a row without a full
+window is null, so the result column is `V?`:
+
+```telvax
+type Reading:
+    at: Timestamp
+    temp: f64?
+
+fn rolling_total(t: Table[Reading]) -> Table[{ at: Timestamp, temp: f64?, total: f64? }]:
+    t.rolling("total", 7, ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
+
+fn daily(t: Table[Reading]) -> Table[{ at: Timestamp, total: f64 }]:
+    t.resample_in_zone("at", "1d", "total", "America/New_York", ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
+```
+
+`rolling_by("total", "at", std.time.duration(86400.0), f)` instead takes the rows in `(t - duration, t]`. `resample`
+reads a `Date` or `Timestamp` column, which must be sorted (otherwise the call is an error naming the column and the
+`sort_by` to use). Its interval is a number and a unit: `s`, `m`, `h`, `d`, `w`, `mo` (`M` also means months).
+`resample_in_zone` takes an IANA zone: its buckets follow the wall clock there, so a day over a DST change is 23 or
+25 hours; an ambiguous wall time takes its first occurrence and a nonexistent one is an error, as in `std.time`.
+The result has the bucket start and the reduced value.
+
+`shift("temp", 1)` moves the column one row down and `diff("temp", 1)` subtracts the value one row back; both leave
+nulls at the start, so the column must be `f64?` to hold them. A null on either side of a `diff` gives null.
+`cum_sum` keeps a null null and does not add it to the running total; `rank` gives the 1-based position of the value
+among the non-null ones, ties taking the smallest rank (pandas' `method="min"`). The DST resample and the row
+operations were checked against pandas 3.1.2 on the same input.
+
 A column typed `T?` may hold empty values: `temp: f64?` reads CSV cells that are empty, Parquet nulls and
 `None` from `from_rows` as `None`, and `t.temp` is then a `List[f64?]` (not a tensor). A column without `?`
 that finds an empty value is an error that names the column and says to write `?`.

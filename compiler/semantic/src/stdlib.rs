@@ -3412,6 +3412,122 @@ fn filter_rows(args: &[Ty]) -> Result<Ty, String> {
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
 
+// ---- Time-series operations on tables ----------------------------------------------------
+
+/// The reducer of a window method takes the rows of the window as a `List[Row]`.
+fn want_window_fn(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Fn(p, _) if p.len() == 1 => Ok(()),
+        t if is_dynamic(t) => Ok(()),
+        other => Err(format!(
+            "argument {} must be `(window: List[Row]) -> value`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn window_hint_at(i: usize, prev: &[Ty], at: usize) -> Option<Ty> {
+    if i != at {
+        return None;
+    }
+    match prev.first() {
+        Some(Ty::Table(s)) => Some(Ty::Fn(
+            vec![Ty::Vec(Box::new(Ty::Struct(s.clone())))],
+            Box::new(Ty::Unknown),
+        )),
+        _ => None,
+    }
+}
+
+fn rolling_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 3)
+}
+
+fn rolling_by_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 4)
+}
+
+fn resample_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 4)
+}
+
+fn resample_in_zone_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 5)
+}
+
+/// `t.rolling("name", n, f)`: the rows of a table keep their schema, and the named column is
+/// replaced by the value `f` gives for each window (see `rolling_type`).
+fn table_rolling(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want_int(args, 2)?;
+    want_window_fn(args, 3)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.rolling_by("name", "time", duration, f)`: a window of the rows of the last `duration`.
+fn table_rolling_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want_duration_ty(args, 3)?;
+    want_window_fn(args, 4)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.resample("time", "1d", "name", f)` buckets by UTC time and reduces each bucket.
+fn table_resample(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want(args, 3, &s())?;
+    want_window_fn(args, 4)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// With a zone, buckets follow the wall clock there, so a day across a DST change is 23 or 25
+/// hours, the same rules as `std.time`.
+fn table_resample_in_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 6)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want(args, 3, &s())?;
+    want(args, 4, &s())?;
+    want_window_fn(args, 5)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `shift`, `diff`, `cum_sum` and `rank` keep the schema; only the named column changes.
+fn table_one_column(args: &[Ty], n: usize) -> Result<Ty, String> {
+    arity(args, n)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    if n == 3 {
+        want_int(args, 2)?;
+    }
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+fn table_shift(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 3)
+}
+
+fn table_diff(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 3)
+}
+
+fn table_cum_sum(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 2)
+}
+
+fn table_rank(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 2)
+}
+
 // ---- Option and Result -------------------------------------------------------------------
 
 fn opt_inner(args: &[Ty]) -> Result<Ty, String> {
@@ -4127,6 +4243,23 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         },
     ),
     ("std::table::group_by", sig(table_group_by)),
+    ("std::table::rolling", hinted(table_rolling, rolling_hint)),
+    (
+        "std::table::rolling_by",
+        hinted(table_rolling_by, rolling_by_hint),
+    ),
+    (
+        "std::table::resample",
+        hinted(table_resample, resample_hint),
+    ),
+    (
+        "std::table::resample_in_zone",
+        hinted(table_resample_in_zone, resample_in_zone_hint),
+    ),
+    ("std::table::shift", sig(table_shift)),
+    ("std::table::diff", sig(table_diff)),
+    ("std::table::cum_sum", sig(table_cum_sum)),
+    ("std::table::rank", sig(table_rank)),
     ("std::table::split", sig(table_split)),
     (
         "std::table::filter",
@@ -4588,6 +4721,26 @@ const TABLE_METHODS: &[BuiltinMethod] = &[
         "group_by",
         "(keys: List[Text], aggregations: List[Text]) -> Table",
     ),
+    (
+        "rolling",
+        "(name: Text, n: Int, f: (window: List[row]) -> V) -> Table",
+    ),
+    (
+        "rolling_by",
+        "(name: Text, time: Text, duration: Duration, f: (window: List[row]) -> V) -> Table",
+    ),
+    (
+        "resample",
+        "(time: Text, interval: Text, name: Text, f: (window: List[row]) -> V) -> Table",
+    ),
+    (
+        "resample_in_zone",
+        "(time: Text, interval: Text, name: Text, zone: Text, f: (window: List[row]) -> V) -> Table",
+    ),
+    ("shift", "(name: Text, n: Int) -> Table"),
+    ("diff", "(name: Text, n: Int) -> Table"),
+    ("cum_sum", "(name: Text) -> Table"),
+    ("rank", "(name: Text) -> Table"),
 ];
 
 const TENSOR_METHODS: &[BuiltinMethod] = &[

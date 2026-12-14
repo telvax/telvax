@@ -379,6 +379,14 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "dropna"
                     | "sample"
                     | "with_column"
+                    | "rolling"
+                    | "rolling_by"
+                    | "resample"
+                    | "resample_in_zone"
+                    | "shift"
+                    | "diff"
+                    | "cum_sum"
+                    | "rank"
             ) =>
         {
             Some("table")
@@ -2074,6 +2082,91 @@ impl Checker {
         }
         fields.push((column.clone(), ret));
         self.anon_table(fields, span)
+    }
+
+    /// A column name written as text in place, or `None` with a diagnostic.
+    fn literal_column(&mut self, e: &hir::Expr, what: &str) -> Option<String> {
+        let hir::ExprKind::Lit(hir::Lit::Str(name)) = &e.kind else {
+            self.err(
+                e.span.clone(),
+                format!("write the column name as text in place in `{what}`"),
+            );
+            return None;
+        };
+        Some(name.clone())
+    }
+
+    /// The type a window reducer gives back, resolved before it is put in a result row.
+    fn reducer_type(&mut self, e: &hir::Expr) -> Ty {
+        let Ty::Fn(_, ret) = self.resolve(&e.ty) else {
+            return Ty::Unknown;
+        };
+        self.resolve(ret.as_ref())
+    }
+
+    /// `t.rolling("name", n, f)`: the same table, with `name` holding the value `f` gives for
+    /// each window. The first `n - 1` rows have no full window, so the column is `V?` unless `f`
+    /// already gives an `Option`.
+    fn rolling_type(&mut self, args: &[hir::Expr], span: &Span) -> Ty {
+        let (table, name, f) = match args.len() {
+            4 => (&args[0], &args[1], &args[3]),
+            5 => (&args[0], &args[1], &args[4]),
+            _ => return Ty::Unknown,
+        };
+        let Ty::Table(schema) = &table.ty else {
+            return Ty::Unknown;
+        };
+        let Some(mut fields) = self.struct_fields.get(schema).cloned() else {
+            return Ty::Unknown;
+        };
+        let Some(column) = self.literal_column(name, "rolling") else {
+            return Ty::Unknown;
+        };
+        let ret = self.reducer_type(f);
+        let ty = match ret {
+            Ty::Option(_) | Ty::Unknown => ret,
+            other => Ty::Option(Box::new(other)),
+        };
+        if let Some((_, t)) = fields.iter_mut().find(|(n, _)| n == &column) {
+            *t = ty;
+        } else {
+            fields.push((column, ty));
+        }
+        self.anon_table(fields, span)
+    }
+
+    /// `t.resample("time", "1d", "name", f[, zone])`: one row per bucket, with the bucket start
+    /// in a column of the same type as `time` and the reduced value in a column named by `name`.
+    fn resample_type(&mut self, args: &[hir::Expr], span: &Span) -> Ty {
+        let (table, time, name, f) = match args.len() {
+            5 => (&args[0], &args[1], &args[3], &args[4]),
+            6 => (&args[0], &args[1], &args[3], &args[5]),
+            _ => return Ty::Unknown,
+        };
+        let Ty::Table(schema) = &table.ty else {
+            return Ty::Unknown;
+        };
+        let Some(fields) = self.struct_fields.get(schema).cloned() else {
+            return Ty::Unknown;
+        };
+        let Some(time_column) = self.literal_column(time, "resample") else {
+            return Ty::Unknown;
+        };
+        let Some(value_column) = self.literal_column(name, "resample") else {
+            return Ty::Unknown;
+        };
+        let Some((_, time_ty)) = fields.iter().find(|(n, _)| n == &time_column) else {
+            self.err(
+                time.span.clone(),
+                format!("`Table[{schema}]` has no column `{time_column}`"),
+            );
+            return Ty::Unknown;
+        };
+        let value_ty = self.reducer_type(f);
+        self.anon_table(
+            vec![(time_column, time_ty.clone()), (value_column, value_ty)],
+            span,
+        )
     }
 
     /// Every column of a table must be a primitive (number, bool or string).
@@ -5881,7 +5974,8 @@ impl Checker {
                 // A method call: `call` turns it into `std::table::sql(table, ..)`.
                 "sql" | "filter" | "head" | "tail" | "sort_by" | "sort_by_desc" | "concat"
                 | "split" | "select" | "group_by" | "to_rows" | "dropna" | "sample"
-                | "with_column" => Ty::Unknown,
+                | "with_column" | "rolling" | "rolling_by" | "resample" | "resample_in_zone"
+                | "shift" | "diff" | "cum_sum" | "rank" => Ty::Unknown,
                 "is_empty" => Ty::Fn(vec![], Box::new(Ty::bool())),
                 "len" => Ty::Fn(vec![], Box::new(Ty::Prim(Prim::U64))),
                 _ => {
@@ -6451,6 +6545,24 @@ impl Checker {
             && matches!(ty, Ty::Table(_))
         {
             ty = self.with_column_type(&checked, span);
+        }
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && matches!(
+                path.join("::").as_str(),
+                "std::table::rolling" | "std::table::rolling_by"
+            )
+            && matches!(ty, Ty::Table(_))
+        {
+            ty = self.rolling_type(&checked, span);
+        }
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && matches!(
+                path.join("::").as_str(),
+                "std::table::resample" | "std::table::resample_in_zone"
+            )
+            && matches!(ty, Ty::Table(_))
+        {
+            ty = self.resample_type(&checked, span);
         }
         // `str(x)` is `f"{x}"`, so a value is written the same way in both.
         if let hir::ExprKind::Extern(path) = &callee.kind

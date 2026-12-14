@@ -1552,6 +1552,70 @@ std.table.filter(t: Table[Row], keep: (Row) -> Bool) -> Table[Row]
 
 The rows for which `keep` is true.
 
+#### `std.table.rolling`
+
+```text
+std.table.rolling(t: Table[Row], name: Text, n: Int, f: (window: List[Row]) -> V) -> Table
+```
+
+A row window of the last `n` rows, ending at the current row. `f` reduces the window; the named column holds its result. The first `n - 1` rows have no full window and are null, so the result column is `V?` (or `V?` when `f` already gives `V?`). The table is already in the order to window by; no time column is read.
+
+#### `std.table.rolling_by`
+
+```text
+std.table.rolling_by(t: Table[Row], name: Text, time: Text, duration: Duration, f: (window: List[Row]) -> V) -> Table
+```
+
+A time window of the rows in `(t - duration, t]`, where `t` is the value of the `time` column at the current row. `time` must be a `Date` or `Timestamp` and the table must be sorted by it, or the call is an error naming the column and the `sort_by` to use. `duration` is a `std.time.duration` of seconds; a window always includes the current row. The result column is `V?`.
+
+#### `std.table.resample`
+
+```text
+std.table.resample(t: Table[Row], time: Text, interval: Text, name: Text, f: (window: List[Row]) -> V) -> Table
+```
+
+Groups consecutive rows into UTC buckets of `interval` and reduces each bucket with `f`. The interval is a number and a unit: `s`, `m`, `h`, `d`, `w`, `mo` (`M` also means months). The result has two columns: the bucket start, of the same `Date` or `Timestamp` type as `time`, and `name`, of the type `f` gives. Rows with no time are an error, and so is a table not sorted by `time`.
+
+#### `std.table.resample_in_zone`
+
+```text
+std.table.resample_in_zone(t: Table[Row], time: Text, interval: Text, name: Text, zone: Text, f: (window: List[Row]) -> V) -> Table
+```
+
+As `std.table.resample`, but the buckets follow the wall clock in the IANA `zone`, so a day at a DST change is 23 or 25 hours, the rule `std.time` uses. An ambiguous wall time takes its first occurrence and a nonexistent one is an error.
+
+#### `std.table.shift`
+
+```text
+std.table.shift(t: Table[Row], name: Text, n: Int) -> Table
+```
+
+Moves the named column `n` rows down for a positive `n` (up for a negative one); the cells left empty are null. A column that cannot hold nulls is an error: declare it `V?` first, as pandas' `NaN` is a null here.
+
+#### `std.table.diff`
+
+```text
+std.table.diff(t: Table[Row], name: Text, n: Int) -> Table
+```
+
+Replaces the named numeric column with `value - value.shift(n)`. A null on either side gives null; the first `n` rows are null. The column must be able to hold nulls (`Float?` or `Int?`).
+
+#### `std.table.cum_sum`
+
+```text
+std.table.cum_sum(t: Table[Row], name: Text) -> Table
+```
+
+The running total of the named numeric column, in row order. A null input stays null and does not add to the total; an Int column gives an Int and a Float one a Float.
+
+#### `std.table.rank`
+
+```text
+std.table.rank(t: Table[Row], name: Text) -> Table
+```
+
+Replaces the named column with the rank of its value among the non-null values, from 1, ties taking the smallest rank (pandas' `method="min"`). Nulls stay null.
+
 #### `std.table.take`
 
 ```text
@@ -3587,6 +3651,14 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `sample(n: Int, seed: Int) -> Table` | See `std.table.sample`. |
 | `with_column(name: Text, f: (row) -> T) -> Table` | See `std.table.with_column`. |
 | `group_by(keys: List[Text], aggregations: List[Text]) -> Table` | See `std.table.group_by`. |
+| `rolling(name: Text, n: Int, f: (window: List[row]) -> V) -> Table` | See `std.table.rolling`. |
+| `rolling_by(name: Text, time: Text, duration: Duration, f: (window: List[row]) -> V) -> Table` | See `std.table.rolling_by`. |
+| `resample(time: Text, interval: Text, name: Text, f: (window: List[row]) -> V) -> Table` | See `std.table.resample`. |
+| `resample_in_zone(time: Text, interval: Text, name: Text, zone: Text, f: (window: List[row]) -> V) -> Table` | See `std.table.resample_in_zone`. |
+| `shift(name: Text, n: Int) -> Table` | See `std.table.shift`. |
+| `diff(name: Text, n: Int) -> Table` | See `std.table.diff`. |
+| `cum_sum(name: Text) -> Table` | See `std.table.cum_sum`. |
+| `rank(name: Text) -> Table` | See `std.table.rank`. |
 
 ### `Tensor`
 
