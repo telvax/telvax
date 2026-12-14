@@ -1543,6 +1543,54 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 }
                 Ok((join, Flow::Value(vec![v])))
             }
+            BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
+                // `str` orders bytewise, so a `memcmp` of the common prefix followed by a
+                // length comparison is exactly what the interpreter does.
+                let shorter = self.push(
+                    cur,
+                    arith::cmpi(ctx, CmpiPredicate::Ult, l[1], r[1], self.loc),
+                );
+                let common = self.push(cur, arith::select(shorter, l[1], r[1], self.loc));
+                let diff = self.call_libc(cur, Libc::Memcmp, &[l[0], r[0], common], self.cx.i(32));
+                let zero32 = self.int_const(cur, self.cx.i(32), 0);
+                let same_prefix = self.push(
+                    cur,
+                    arith::cmpi(ctx, CmpiPredicate::Eq, diff, zero32, self.loc),
+                );
+                let prefix_blk = self.new_block(&[self.cx.i(32)]);
+                let len_blk = self.new_block(&[]);
+                let join = self.new_block(&[self.cx.i(1)]);
+                cur.append_operation(cf::cond_br(
+                    ctx,
+                    same_prefix,
+                    &len_blk,
+                    &prefix_blk,
+                    &[],
+                    &[diff],
+                    self.loc,
+                ));
+                let d: Value = prefix_blk.argument(0).expect("memcmp result").into();
+                let pred = match op {
+                    BinOp::Lt | BinOp::LtEq => CmpiPredicate::Slt,
+                    _ => CmpiPredicate::Sgt,
+                };
+                let from_prefix =
+                    self.push(prefix_blk, arith::cmpi(ctx, pred, d, zero32, self.loc));
+                prefix_blk.append_operation(cf::br(&join, &[from_prefix], self.loc));
+                let len_pred = match op {
+                    BinOp::Lt => CmpiPredicate::Ult,
+                    BinOp::LtEq => CmpiPredicate::Ule,
+                    BinOp::Gt => CmpiPredicate::Ugt,
+                    BinOp::GtEq => CmpiPredicate::Uge,
+                    _ => unreachable!(),
+                };
+                let from_len = self.push(len_blk, arith::cmpi(ctx, len_pred, l[1], r[1], self.loc));
+                len_blk.append_operation(cf::br(&join, &[from_len], self.loc));
+                Ok((
+                    join,
+                    Flow::Value(vec![join.argument(0).expect("join").into()]),
+                ))
+            }
             _ => {
                 let _ = i64_ty;
                 Err(self.unsupported(&format!("the operator {op:?} on strings"), &e.span))

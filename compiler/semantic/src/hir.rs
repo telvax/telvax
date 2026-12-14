@@ -12,6 +12,8 @@ pub struct LocalId(pub u32);
 pub struct Program {
     /// Fully qualified names brought in by `import`.
     pub imports: Vec<Vec<String>>,
+    /// The name span of each entry of `imports`, for `telvax lint`'s unused-import rule.
+    pub import_spans: Vec<Span>,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
     pub globals: Vec<Global>,

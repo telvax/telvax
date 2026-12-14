@@ -3,16 +3,81 @@
 //! It works on the token stream, so it never changes what a program means. Indentation is part of
 //! the syntax, so the formatter keeps every line break and every block exactly where you put it
 //! and normalises the rest: four spaces per level, spacing inside a line, continuation lines,
-//! comments, and runs of blank lines. After formatting, the result is tokenised again and compared
-//! with the input; if the tokens differ (layout tokens included), formatting fails instead of
-//! returning something wrong.
+//! comments, and runs of blank lines. Lines longer than [`Options::max_width`] are wrapped at the
+//! commas inside `()`, `[]` and `{}`, where a line break is not syntax; the result is stable, so a
+//! second pass leaves it alone. After formatting, the result is tokenised again and compared with
+//! the input; if the tokens differ (layout tokens included), formatting fails instead of returning
+//! something wrong. Quote conversion is checked by the *value* of the literal, not its spelling.
+
+use std::borrow::Cow;
 
 use telvax_lexer::{Token, tokenize};
 
 const INDENT: &str = "    ";
 
-/// Formats `src`. Fails on lexical errors or if the result would not tokenise to the same tokens.
+/// The width the programs already in the repositories fit in. Keeping it as the default means
+/// adding line wrapping does not reformat a single file that is formatted today.
+pub const DEFAULT_MAX_WIDTH: usize = 200;
+
+/// Which quote a text literal is written with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuoteStyle {
+    /// Keep the quote the author wrote. The default.
+    Preserve,
+    /// Write text literals with `"`.
+    Double,
+    /// Write text literals with `'`.
+    Single,
+}
+
+impl QuoteStyle {
+    pub fn parse(word: &str) -> Result<Self, String> {
+        match word {
+            "preserve" => Ok(Self::Preserve),
+            "double" => Ok(Self::Double),
+            "single" => Ok(Self::Single),
+            _ => Err(format!(
+                "`{word}` is not a quote style; write preserve, double or single"
+            )),
+        }
+    }
+}
+
+/// The settings a package puts in `telvax.toml`'s `[fmt]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Wrap a line after a comma inside brackets when it would be longer than this.
+    pub max_width: usize,
+    pub quote: QuoteStyle,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            max_width: DEFAULT_MAX_WIDTH,
+            quote: QuoteStyle::Preserve,
+        }
+    }
+}
+
+impl Options {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_width < 20 {
+            return Err("max-width must be at least 20".into());
+        }
+        Ok(())
+    }
+}
+
+/// Formats `src` with the default settings. Fails on lexical errors or if the result would not
+/// tokenise to the same tokens.
 pub fn format(src: &str) -> Result<String, String> {
+    format_with(src, &Options::default())
+}
+
+/// Formats `src` with `options`.
+pub fn format_with(src: &str, options: &Options) -> Result<String, String> {
+    options.validate()?;
     let (tokens, errors) = tokenize(src);
     if let Some(span) = errors.first() {
         return Err(format!(
@@ -20,12 +85,19 @@ pub fn format(src: &str) -> Result<String, String> {
             span.start
         ));
     }
-    let out = layout(src, &tokens);
+    let out = wrap(&layout(src, &tokens, options.quote), options.max_width);
     let (again, errs) = tokenize(&out);
     let same = errs.is_empty()
         && again.len() == tokens.len()
         && again.iter().zip(&tokens).all(|((a, sa), (b, sb))| {
-            a == b && (is_layout(a) || out[sa.clone()] == src[sb.clone()])
+            if is_layout(a) {
+                return a == b;
+            }
+            if a == b {
+                return out[sa.clone()] == src[sb.clone()];
+            }
+            // The only spelling change allowed is a text literal written with another quote.
+            token_text_eq(a, &out[sa.clone()], &src[sb.clone()])
         });
     if !same {
         return Err("internal error: formatting would change the program".into());
@@ -33,9 +105,121 @@ pub fn format(src: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Whether `src` is already formatted.
+/// Whether `src` is already formatted with the default settings.
 pub fn is_formatted(src: &str) -> Result<bool, String> {
-    format(src).map(|f| f == src)
+    is_formatted_with(src, &Options::default())
+}
+
+/// Whether `src` is already formatted with `options`.
+pub fn is_formatted_with(src: &str, options: &Options) -> Result<bool, String> {
+    format_with(src, options).map(|f| f == src)
+}
+
+/// Two spellings denote the same token when they are identical, or when both are text literals
+/// with the same value (`"a"` and `'a'`). Nothing else is allowed to change.
+fn token_text_eq(t: &Token, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match t {
+        Token::Str(_) | Token::RStr(_) => {
+            decode_literal(a).is_some_and(|v| Some(v) == decode_literal(b))
+        }
+        _ => false,
+    }
+}
+
+/// The value of an ordinary or raw text literal, as the parser sees it. `None` for anything else.
+fn decode_literal(text: &str) -> Option<String> {
+    if let Some(body) = text.strip_prefix("r\"").or_else(|| text.strip_prefix("r'")) {
+        return Some(body[..body.len().checked_sub(1)?].to_string());
+    }
+    let first = *text.as_bytes().first()?;
+    if first != b'"' && first != b'\'' {
+        return None;
+    }
+    let body = text[1..].strip_suffix(char::from(first))?;
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            '0' => out.push('\0'),
+            c @ ('\\' | '"' | '\'' | '{' | '}') => out.push(c),
+            'u' => {
+                if chars.next()? != '{' {
+                    return None;
+                }
+                let mut hex = String::new();
+                loop {
+                    match chars.next()? {
+                        '}' => break,
+                        d if d.is_ascii_hexdigit() && hex.len() < 6 => hex.push(d),
+                        _ => return None,
+                    }
+                }
+                let code = u32::from_str_radix(&hex, 16).ok()?;
+                out.push(char::from_u32(code)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Writes a plain text literal with the requested quote. Multi-line, f-string and raw literals
+/// that already contain the other quote are left alone: rewriting them could change the text.
+fn convert_quote<'a>(text: &'a str, token: &Token<'a>, style: QuoteStyle) -> Cow<'a, str> {
+    let target = match style {
+        QuoteStyle::Preserve => return Cow::Borrowed(text),
+        QuoteStyle::Double => '"',
+        QuoteStyle::Single => '\'',
+    };
+    let (source, body) = match token {
+        Token::Str(s) => (char::from(s.as_bytes()[0]), &s[1..s.len() - 1]),
+        Token::RStr(s) => (char::from(s.as_bytes()[1]), &s[2..s.len() - 1]),
+        // Interpolations and literals that span lines are not rewritten.
+        _ => return Cow::Borrowed(text),
+    };
+    let raw = matches!(token, Token::RStr(_));
+    if raw && body.contains(target) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    if raw {
+        out.push('r');
+    }
+    out.push(target);
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if raw {
+            out.push(c);
+            continue;
+        }
+        if c == '\\' {
+            match chars.next() {
+                Some(next) if next == source && source != target => out.push(next),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            }
+        } else if c == target {
+            out.push('\\');
+            out.push(c);
+        } else {
+            out.push(c);
+        }
+    }
+    out.push(target);
+    Cow::Owned(out)
 }
 
 /// The lines that formatting changes: a `@@ line N @@` header for each change (N counts lines of
@@ -183,7 +367,7 @@ fn column(src: &str, at: usize) -> usize {
 }
 
 #[allow(unused_assignments)]
-fn layout(src: &str, tokens: &[(Token<'_>, std::ops::Range<usize>)]) -> String {
+fn layout(src: &str, tokens: &[(Token<'_>, std::ops::Range<usize>)], quote: QuoteStyle) -> String {
     // Split every gap between tokens into comments and line breaks.
     let mut pieces: Vec<Piece> = Vec::new();
     let mut pending_layout: Vec<Token> = Vec::new();
@@ -331,7 +515,7 @@ fn layout(src: &str, tokens: &[(Token<'_>, std::ops::Range<usize>)]) -> String {
         {
             out.push(' ');
         }
-        out.push_str(p.text);
+        out.push_str(&convert_quote(p.text, &p.token, quote));
 
         if let Kind::Open(c) = p.kind {
             open_lines.push(line_no);
@@ -451,6 +635,137 @@ fn space_between(
         }
         _ => true,
     }
+}
+
+/// Inserts a line break after a comma when the rest of the line would pass `max_width`. Only
+/// commas inside `()`, `[]` and `{}` are used: the lexer ignores layout there, so the token stream
+/// is unchanged. The indentation of a new line is the one the formatter would choose for a token
+/// written there, so a second pass finds nothing to change.
+fn wrap(src: &str, max_width: usize) -> String {
+    let bytes = src.as_bytes();
+    let (tokens, errors) = tokenize(src);
+    if !errors.is_empty() {
+        return src.to_string();
+    }
+
+    // Never look inside a string or a comment: commas there are text, not separators.
+    let mut protected = vec![false; bytes.len()];
+    for (t, span) in &tokens {
+        if matches!(
+            t,
+            Token::Str(_) | Token::TStr(_) | Token::RStr(_) | Token::FStr(_) | Token::FTStr(_)
+        ) {
+            for b in span.clone() {
+                if let Some(p) = protected.get_mut(b) {
+                    *p = true;
+                }
+            }
+        }
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' && !protected[i] {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                protected[i] = true;
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    // One entry per physical line: where it starts and the spaces it begins with.
+    let mut starts = vec![0usize];
+    for (n, b) in bytes.iter().enumerate() {
+        if *b == b'\n' {
+            starts.push(n + 1);
+        }
+    }
+    let indents: Vec<&str> = starts
+        .iter()
+        .map(|&s| {
+            let mut end = s;
+            while end < bytes.len() && (bytes[end] == b' ' || bytes[end] == b'\t') {
+                end += 1;
+            }
+            &src[s..end]
+        })
+        .collect();
+
+    // Candidate breaks: byte offset just after a comma, and the indent to use there.
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+    let mut stack: Vec<(char, usize)> = Vec::new(); // bracket and the line it opened on
+    let mut line = 0usize;
+    for (n, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            line += 1;
+        }
+        if protected[n] || !b.is_ascii() {
+            continue;
+        }
+        match b {
+            b'(' | b'[' | b'{' => stack.push((b as char, line)),
+            b')' | b']' | b'}' => {
+                stack.pop();
+            }
+            b',' if !stack.is_empty() => {
+                let mut next = n + 1;
+                while next < bytes.len() && (bytes[next] == b' ' || bytes[next] == b'\t') {
+                    next += 1;
+                }
+                // A break before a closer, a comment, another comma or a line break would leave a
+                // dangling comma or move a trailing comment, neither of which is idempotent.
+                let closing = matches!(
+                    bytes.get(next),
+                    Some(b')' | b']' | b'}' | b'#' | b',' | b'\n')
+                );
+                if next < bytes.len() && !closing {
+                    let mut seen = std::collections::HashSet::new();
+                    seen.extend(stack.iter().map(|(_, l)| *l));
+                    let indent = format!("{}{}", indents[stack[0].1], INDENT.repeat(seen.len()));
+                    candidates.push((n + 1, indent));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = String::with_capacity(src.len() + candidates.len() * INDENT.len());
+    let mut col = 0usize;
+    let mut next_candidate = 0usize;
+    let mut pending_skip = 0usize;
+    for (n, c) in src.char_indices() {
+        if n < pending_skip {
+            continue;
+        }
+        out.push(c);
+        if c == '\n' {
+            col = 0;
+        } else {
+            col += 1;
+        }
+        if c != ',' || next_candidate >= candidates.len() || candidates[next_candidate].0 != n + 1 {
+            continue;
+        }
+        let indent = candidates[next_candidate].1.clone();
+        next_candidate += 1;
+        let end = src[n + 1..].find('\n').map_or(src.len(), |e| n + 1 + e);
+        let stop = candidates
+            .get(next_candidate)
+            .map_or(end, |(p, _)| (*p).min(end));
+        let remaining = src[n + 1..stop].chars().count();
+        if col + remaining > max_width {
+            let mut j = n + 1;
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            out.push('\n');
+            out.push_str(&indent);
+            col = indent.chars().count();
+            pending_skip = j;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -673,5 +988,145 @@ mod tests {
             "async fn load(id: Int) -> Result[Text, Text]:\n    let a = await fetch(id)?\n    let b = -await g()\n    Ok(a)\n"
         );
         assert_eq!(fmt(&out), out);
+    }
+
+    fn narrow(src: &str) -> String {
+        format_with(
+            src,
+            &Options {
+                max_width: 40,
+                quote: QuoteStyle::Preserve,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn wraps_long_lists_calls_and_signatures() {
+        let src = "let xs = [111111, 222222, 333333, 444444]\n";
+        let out = narrow(src);
+        assert_eq!(out, "let xs = [111111, 222222, 333333,\n    444444]\n");
+        assert_eq!(narrow(&out), out, "wrapping must be idempotent");
+
+        let src = "fn f(alpha: Int, beta: Int, gamma: Int) -> Int:\n    alpha\n";
+        let out = narrow(src);
+        assert_eq!(
+            out,
+            "fn f(alpha: Int, beta: Int,\n    gamma: Int) -> Int:\n    alpha\n"
+        );
+        assert_eq!(narrow(&out), out);
+
+        let src = "let y = compute(alpha, beta, gamma, delta)\n";
+        let out = narrow(src);
+        assert!(out.contains('\n'), "{out}");
+        assert_eq!(narrow(&out), out);
+    }
+
+    #[test]
+    fn a_line_with_no_comma_inside_brackets_is_left_alone() {
+        let src = "let s = \"a very long line with no separator that cannot be broken\"\n";
+        assert_eq!(narrow(src), src);
+    }
+
+    #[test]
+    fn wrapping_keeps_comments_and_closers_in_place() {
+        let src = "let x = foo(aaaa, bbbb, # keep me\n    cccc)\n";
+        let out = narrow(src);
+        assert!(out.contains("# keep me"), "{out}");
+        assert_eq!(narrow(&out), out);
+        // A trailing comma right before `)` is not a break opportunity.
+        let src = "let x = foo(aaaaaaaaaa, bbbbbbbbbb,)\n";
+        let out = narrow(src);
+        assert_eq!(narrow(&out), out);
+    }
+
+    #[test]
+    fn quote_style_rewrites_plain_text_and_stays_idempotent() {
+        let src = "let a = \"one\"\nlet b = 'two'\nlet c = r\"raw\\path\"\nlet d = f\"{a}\"\n";
+        let single = format_with(
+            src,
+            &Options {
+                quote: QuoteStyle::Single,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            single,
+            "let a = 'one'\nlet b = 'two'\nlet c = r'raw\\path'\nlet d = f\"{a}\"\n"
+        );
+        let again = format_with(
+            &single,
+            &Options {
+                quote: QuoteStyle::Single,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(again, single);
+        let double = format_with(
+            &single,
+            &Options {
+                quote: QuoteStyle::Double,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            double,
+            r#"let a = "one"
+let b = "two"
+let c = r"raw\path"
+let d = f"{a}"
+"#
+        );
+    }
+
+    #[test]
+    fn quote_style_handles_escapes_of_the_other_quote() {
+        let src = "let a = \"it's fine\"\nlet b = 'say \"hi\"'\nlet c = \"a\\\"b\"\n";
+        let single = format_with(
+            src,
+            &Options {
+                quote: QuoteStyle::Single,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            single,
+            "let a = 'it\\'s fine'\nlet b = 'say \"hi\"'\nlet c = 'a\"b'\n"
+        );
+        let double = format_with(
+            &single,
+            &Options {
+                quote: QuoteStyle::Double,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        // Turning quotes the other way normalises every plain literal to `"`.
+        assert_eq!(
+            double,
+            r#"let a = "it's fine"
+let b = "say \"hi\""
+let c = "a\"b"
+"#
+        );
+    }
+
+    #[test]
+    fn invalid_settings_are_reported() {
+        assert!(
+            format_with(
+                "let x = 1\n",
+                &Options {
+                    max_width: 10,
+                    ..Options::default()
+                },
+            )
+            .is_err()
+        );
+        assert!(QuoteStyle::parse("backtick").is_err());
     }
 }
