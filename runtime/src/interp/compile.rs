@@ -259,27 +259,40 @@ pub(super) fn expr(it: &Interp, e: &hir::Expr) -> Code {
         ExprKind::Match { scrutinee, arms } => matching(it, scrutinee, arms),
         ExprKind::Assign { place, value } => assign(it, place, value),
         ExprKind::While { cond, body } => {
-            let cond = expr(it, cond);
-            let body = block(it, body);
-            Box::new(move |it, ctx| {
-                loop {
-                    match cond(it, ctx)? {
-                        Value::Bool(true) => match body(it, ctx) {
-                            Ok(_) | Err(Ctrl::Continue) => {}
-                            Err(Ctrl::Break) => break,
-                            Err(other) => return Err(other),
-                        },
-                        Value::Bool(false) => break,
-                        other => {
-                            return fail(format!(
-                                "`while` condition is {}, not bool",
-                                other.type_name()
-                            ));
+            let plain: Code = {
+                let cond = expr(it, cond);
+                let body = block(it, body);
+                Box::new(move |it, ctx| {
+                    loop {
+                        match cond(it, ctx)? {
+                            Value::Bool(true) => match body(it, ctx) {
+                                Ok(_) | Err(Ctrl::Continue) => {}
+                                Err(Ctrl::Break) => break,
+                                Err(other) => return Err(other),
+                            },
+                            Value::Bool(false) => break,
+                            other => {
+                                return fail(format!(
+                                    "`while` condition is {}, not bool",
+                                    other.type_name()
+                                ));
+                            }
                         }
                     }
-                }
-                Ok(Value::Unit)
-            })
+                    Ok(Value::Unit)
+                })
+            };
+            // A membership loop is compiled once into a plan and then run without per-statement
+            // dispatch. `run_set_loop` declines when the fast path is off or mocked, in which case
+            // the ordinary compiled loop runs the same statements.
+            if let Some(plan) = super::set_loop(e) {
+                Box::new(move |it, ctx| match it.run_set_loop(&plan, ctx) {
+                    Some(result) => result.map(|()| Value::Unit),
+                    None => plain(it, ctx),
+                })
+            } else {
+                plain
+            }
         }
         ExprKind::For { var, iter, body } => looping(it, var.id, iter, body),
         ExprKind::Index { base, index } => indexing(it, base, index),

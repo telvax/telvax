@@ -3533,6 +3533,48 @@ fn table_group_by(args: &[Ty]) -> Result<Ty, String> {
     want(args, 2, &vec_of(s()))?;
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
+
+/// `t.left_join(u, on: [...])`: the checker works out the result row from the names of the keys
+/// and the two schemas; the optional fourth argument is a suffix for duplicate names.
+fn table_join_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(format!(
+            "expected 3 or 4 arguments (two tables, the keys and an optional suffix), found {}",
+            args.len()
+        ));
+    }
+    let schema = want_table(args, 0)?;
+    want_table(args, 1)?;
+    want(args, 2, &vec_of(s()))?;
+    if args.len() == 4 {
+        want(args, 3, &s())?;
+    }
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.pivot(index, column, values, categories)`: all four names are written in place, so the
+/// checker can write down the `<category>_<value>` columns of the result.
+fn table_pivot_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want(args, 3, &vec_of(s()))?;
+    want(args, 4, &vec_of(s()))?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.melt(ids, values, variable, value)`: the row of the result comes from the named columns.
+fn table_melt_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &vec_of(s()))?;
+    want(args, 2, &vec_of(s()))?;
+    want(args, 3, &s())?;
+    want(args, 4, &s())?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
 /// `a.concat(read_csv(..))`: the second table has the rows of the first, so a reader needs no
 /// annotation there.
 fn concat_hint(i: usize, previous: &[Ty]) -> Option<Ty> {
@@ -4441,6 +4483,11 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         },
     ),
     ("std::table::group_by", sig(table_group_by)),
+    ("std::table::left_join", sig(table_join_check)),
+    ("std::table::inner_join", sig(table_join_check)),
+    ("std::table::right_join", sig(table_join_check)),
+    ("std::table::pivot", sig(table_pivot_check)),
+    ("std::table::melt", sig(table_melt_check)),
     ("std::table::rolling", hinted(table_rolling, rolling_hint)),
     (
         "std::table::rolling_by",
@@ -4945,6 +4992,26 @@ const TABLE_METHODS: &[BuiltinMethod] = &[
     (
         "group_by",
         "(keys: List[Text], aggregations: List[Text]) -> Table",
+    ),
+    (
+        "left_join",
+        "(u: Table, on: List[Text], suffix: Text) -> Table",
+    ),
+    (
+        "inner_join",
+        "(u: Table, on: List[Text], suffix: Text) -> Table",
+    ),
+    (
+        "right_join",
+        "(u: Table, on: List[Text], suffix: Text) -> Table",
+    ),
+    (
+        "pivot",
+        "(index: Text, column: Text, values: List[Text], categories: List[Text]) -> Table",
+    ),
+    (
+        "melt",
+        "(id: List[Text], value: List[Text], variable: Text, value_name: Text) -> Table",
     ),
     (
         "rolling",

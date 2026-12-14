@@ -16,8 +16,8 @@ use arrow::array::{
 };
 use arrow::buffer::NullBuffer;
 use arrow::compute::{
-    SortColumn, SortOptions, cast, concat_batches, filter_record_batch, lexsort_to_indices, take,
-    take_record_batch,
+    SortColumn, SortOptions, cast, concat, concat_batches, filter_record_batch, lexsort_to_indices,
+    take, take_record_batch,
 };
 use arrow::datatypes::{
     DataType, Date32Type, Date64Type, Field, Schema, TimeUnit, TimestampMicrosecondType,
@@ -28,6 +28,7 @@ use arrow::row::{RowConverter, SortField};
 use arrow::temporal_conversions::{as_date, as_datetime};
 use chrono::{Datelike, TimeZone};
 use serde_json::Value as Json;
+use telvax_hir::table_ops::{JoinKind, Side};
 use telvax_hir::{Prim, Ty};
 
 use crate::interp::{Interp, RuntimeError};
@@ -948,6 +949,242 @@ fn column_of(batch: &RecordBatch, name: &str) -> Result<ArrayRef, RuntimeError> 
         ))
     })?;
     Ok(batch.column(i).clone())
+}
+
+/// A schema for a batch being assembled: every column starts nullable, and `conform` checks the
+/// result type afterwards (so unmatched rows of an outer join become nulls in a `T?` column).
+fn staging_schema(fields: &[(String, Ty)]) -> Result<Arc<Schema>, RuntimeError> {
+    let cols = fields
+        .iter()
+        .map(|(n, t)| Ok(Field::new(n, arrow_type(t)?, true)))
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    Ok(Arc::new(Schema::new(cols)))
+}
+
+/// A named column, with the name of the operation in the diagnostic.
+fn named_column(batch: &RecordBatch, name: &str, op: &str) -> Result<ArrayRef, RuntimeError> {
+    let i = batch.schema().index_of(name).map_err(|_| {
+        let names: Vec<_> = batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        RuntimeError::new(format!(
+            "`{op}` has no column `{name}`; the columns are {}",
+            names.join(", ")
+        ))
+    })?;
+    Ok(batch.column(i).clone())
+}
+
+/// A text in a `Utf8` or `LargeUtf8` column, or `None` for a null.
+fn text_at(array: &ArrayRef, i: usize) -> Result<Option<&str>, RuntimeError> {
+    if array.is_null(i) {
+        return Ok(None);
+    }
+    if let Some(a) = array.as_any().downcast_ref::<StringArray>() {
+        return Ok(Some(a.value(i)));
+    }
+    if let Some(a) = array.as_any().downcast_ref::<LargeStringArray>() {
+        return Ok(Some(a.value(i)));
+    }
+    err("expected a Text column")
+}
+
+/// The row indices of a join: `(left row, right row)` for each row of the result. A `None` is a
+/// row of the other table that had no match, so `take` fills its columns with nulls. Keys are
+/// compared as encoded rows, and a null key never matches (as in SQL).
+fn join_indices(
+    a: &RecordBatch,
+    b: &RecordBatch,
+    keys: &[String],
+    kind: JoinKind,
+) -> Result<(UInt32Array, UInt32Array), RuntimeError> {
+    let ak = keys
+        .iter()
+        .map(|k| named_column(a, k, kind.name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let bk = keys
+        .iter()
+        .map(|k| named_column(b, k, kind.name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (x, y) in ak.iter().zip(&bk) {
+        if x.data_type() != y.data_type() {
+            return err(format!(
+                "the key columns have different types: {} and {}",
+                x.data_type(),
+                y.data_type()
+            ));
+        }
+    }
+    let converter = RowConverter::new(
+        ak.iter()
+            .map(|c| SortField::new(c.data_type().clone()))
+            .collect(),
+    )
+    .map_err(io("joining"))?;
+    let arows = converter.convert_columns(&ak).map_err(io("joining"))?;
+    let brows = converter.convert_columns(&bk).map_err(io("joining"))?;
+    let (mut ai, mut bi) = (Vec::new(), Vec::new());
+    match kind {
+        JoinKind::Inner | JoinKind::Left => {
+            let mut index: HashMap<Vec<u8>, Vec<u32>> = HashMap::new();
+            for (j, row) in brows.iter().enumerate() {
+                if !bk.iter().any(|c| c.is_null(j)) {
+                    index
+                        .entry(row.as_ref().to_vec())
+                        .or_default()
+                        .push(j as u32);
+                }
+            }
+            for (i, row) in arows.iter().enumerate() {
+                let found = (!ak.iter().any(|c| c.is_null(i))).then(|| index.get(row.as_ref()));
+                match found.flatten() {
+                    Some(js) => {
+                        for j in js {
+                            ai.push(Some(i as u32));
+                            bi.push(Some(*j));
+                        }
+                    }
+                    None if kind == JoinKind::Left => {
+                        ai.push(Some(i as u32));
+                        bi.push(None);
+                    }
+                    None => {}
+                }
+            }
+        }
+        JoinKind::Right => {
+            let mut index: HashMap<Vec<u8>, Vec<u32>> = HashMap::new();
+            for (i, row) in arows.iter().enumerate() {
+                if !ak.iter().any(|c| c.is_null(i)) {
+                    index
+                        .entry(row.as_ref().to_vec())
+                        .or_default()
+                        .push(i as u32);
+                }
+            }
+            for (j, row) in brows.iter().enumerate() {
+                let found = (!bk.iter().any(|c| c.is_null(j))).then(|| index.get(row.as_ref()));
+                match found.flatten() {
+                    Some(is) => {
+                        for i in is {
+                            ai.push(Some(*i));
+                            bi.push(Some(j as u32));
+                        }
+                    }
+                    None => {
+                        ai.push(None);
+                        bi.push(Some(j as u32));
+                    }
+                }
+            }
+        }
+    }
+    Ok((UInt32Array::from(ai), UInt32Array::from(bi)))
+}
+
+/// The columns of `t.pivot(index, category, values, categories)`, in the order of the result
+/// fields: the index, then one column per (category, value) pair. A pair with no row is null.
+fn pivot_columns(
+    batch: &RecordBatch,
+    index: &str,
+    category: &str,
+    values: &[String],
+    categories: &[String],
+) -> Result<Vec<ArrayRef>, RuntimeError> {
+    let idx = named_column(batch, index, "pivot")?;
+    let cat = named_column(batch, category, "pivot")?;
+    let converter =
+        RowConverter::new(vec![SortField::new(idx.data_type().clone())]).map_err(io("pivoting"))?;
+    let rows = converter
+        .convert_columns(std::slice::from_ref(&idx))
+        .map_err(io("pivoting"))?;
+    let mut groups: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut firsts: Vec<u32> = Vec::new();
+    // The result has one row per index value and one cell per output column (category, value).
+    // `positions` records which input row supplies each cell; an unrecorded cell is null.
+    let ncols = categories.len() * values.len();
+    let mut positions: Vec<(usize, usize, u32)> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if idx.is_null(i) || cat.is_null(i) {
+            return err("`pivot` needs a value in the index and the category column of every row");
+        }
+        let next = groups.len();
+        let g = *groups.entry(row.as_ref().to_vec()).or_insert_with(|| {
+            firsts.push(i as u32);
+            next
+        });
+        let Some(c) = text_at(&cat, i)? else {
+            return err("`pivot` needs a Text value in the category column of every row");
+        };
+        let Some(at) = categories.iter().position(|x| x == c) else {
+            return err(format!(
+                "`pivot` has no category `{c}`; the categories are {}",
+                categories.join(", ")
+            ));
+        };
+        for (v, _) in values.iter().enumerate() {
+            positions.push((at * values.len() + v, g, i as u32));
+        }
+    }
+    let mut cells: Vec<Vec<Option<u32>>> = (0..ncols).map(|_| vec![None; groups.len()]).collect();
+    for (col, g, i) in positions {
+        if cells[col][g].is_some() {
+            return err(
+                "`pivot` has two rows for the same index value and category; aggregate first with `group_by`",
+            );
+        }
+        cells[col][g] = Some(i);
+    }
+    let mut cols = vec![take(&idx, &UInt32Array::from(firsts), None).map_err(io("pivoting"))?];
+    for (col, cell) in cells.into_iter().enumerate() {
+        let value = &values[col % values.len()];
+        cols.push(
+            take(
+                &named_column(batch, value, "pivot")?,
+                &UInt32Array::from(cell),
+                None,
+            )
+            .map_err(io("pivoting"))?,
+        );
+    }
+    Ok(cols)
+}
+
+/// The columns of `t.melt(ids, values, variable, value_name)`: the id columns, the name of the
+/// source value column, and the values, one output row per input row and value column.
+fn melt_columns(
+    batch: &RecordBatch,
+    ids: &[String],
+    values: &[String],
+) -> Result<Vec<ArrayRef>, RuntimeError> {
+    let rows = batch.num_rows();
+    let all = UInt32Array::from(
+        (0..values.len())
+            .flat_map(|_| (0..rows as u32).collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+    );
+    let one = UInt32Array::from((0..rows as u32).collect::<Vec<_>>());
+    let mut cols = Vec::new();
+    for id in ids {
+        cols.push(take(&named_column(batch, id, "melt")?, &all, None).map_err(io("melting"))?);
+    }
+    let mut labels = Vec::with_capacity(rows * values.len());
+    for value in values {
+        for _ in 0..rows {
+            labels.push(value.as_str());
+        }
+    }
+    cols.push(Arc::new(StringArray::from(labels)));
+    let mut parts = Vec::new();
+    for value in values {
+        parts.push(take(&named_column(batch, value, "melt")?, &one, None).map_err(io("melting"))?);
+    }
+    let refs: Vec<&dyn Array> = parts.iter().map(|a| a.as_ref()).collect();
+    cols.push(concat(&refs).map_err(io("melting"))?);
+    Ok(cols)
 }
 
 /// `group_by`: one row per distinct key, in order of first appearance, then the aggregations
@@ -1935,6 +2172,94 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let schema = schema_name(result, path)?;
             let out = group_by(&t.batch, &want_names(&args[1])?, &want_names(&args[2])?)?;
             table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
+        }
+        "left_join" | "inner_join" | "right_join" => {
+            if !(3..=4).contains(&args.len()) {
+                return err(format!(
+                    "expected 3 or 4 arguments (two tables, the keys and an optional suffix), found {}",
+                    args.len()
+                ));
+            }
+            let a = want_table(&args[0])?;
+            let b = want_table(&args[1])?;
+            let keys = want_names(&args[2])?;
+            let suffix = args.get(3).map(want_str).transpose()?;
+            let kind = match name {
+                "left_join" => JoinKind::Left,
+                "right_join" => JoinKind::Right,
+                _ => JoinKind::Inner,
+            };
+            let plan = telvax_hir::table_ops::join(
+                kind,
+                fields_of(interp, &a.schema)?,
+                fields_of(interp, &b.schema)?,
+                &keys,
+                suffix.as_deref(),
+            )
+            .map_err(RuntimeError::new)?;
+            let (ai, bi) = join_indices(&a.batch, &b.batch, &keys, kind)?;
+            let mut cols = Vec::with_capacity(plan.sources.len());
+            for (side, column) in &plan.sources {
+                let (batch, indices) = match side {
+                    Side::Left => (&a.batch, &ai),
+                    Side::Right => (&b.batch, &bi),
+                };
+                cols.push(
+                    take(&named_column(batch, column, name)?, indices, None)
+                        .map_err(io("joining"))?,
+                );
+            }
+            let staged =
+                RecordBatch::try_new(staging_schema(&plan.fields)?, cols).map_err(io("joining"))?;
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
+        }
+        "pivot" => {
+            if args.len() != 5 {
+                return err(format!("expected 5 arguments, found {}", args.len()));
+            }
+            let t = want_table(&args[0])?;
+            let index = want_str(&args[1])?;
+            let category = want_str(&args[2])?;
+            let values = want_names(&args[3])?;
+            let categories = want_names(&args[4])?;
+            let input_fields = fields_of(interp, &t.schema)?;
+            let result_fields =
+                telvax_hir::table_ops::pivot(input_fields, &index, &category, &values, &categories)
+                    .map_err(RuntimeError::new)?;
+            let cols = pivot_columns(&t.batch, &index, &category, &values, &categories)?;
+            let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
+                .map_err(io("pivoting"))?;
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
+        }
+        "melt" => {
+            if args.len() != 5 {
+                return err(format!("expected 5 arguments, found {}", args.len()));
+            }
+            let t = want_table(&args[0])?;
+            let ids = want_names(&args[1])?;
+            let values = want_names(&args[2])?;
+            let variable = want_str(&args[3])?;
+            let value_name = want_str(&args[4])?;
+            let input_fields = fields_of(interp, &t.schema)?;
+            let result_fields =
+                telvax_hir::table_ops::melt(input_fields, &ids, &values, &variable, &value_name)
+                    .map_err(RuntimeError::new)?;
+            let cols = melt_columns(&t.batch, &ids, &values)?;
+            let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
+                .map_err(io("melting"))?;
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
         }
         "rolling" => {
             let t = want_table(&args[0])?;

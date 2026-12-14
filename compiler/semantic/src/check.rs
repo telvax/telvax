@@ -379,6 +379,11 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "dropna"
                     | "sample"
                     | "with_column"
+                    | "left_join"
+                    | "inner_join"
+                    | "right_join"
+                    | "pivot"
+                    | "melt"
                     | "rolling"
                     | "rolling_by"
                     | "resample"
@@ -1920,6 +1925,136 @@ impl Checker {
             out.push((name.clone(), a.span.clone()));
         }
         Some(out)
+    }
+
+    /// A single text written in place (`with_column("name", ..)`, `pivot("quarter", ..)`).
+    fn literal_text(&mut self, e: &hir::Expr, what: &str, example: &str) -> Option<String> {
+        if let hir::ExprKind::Lit(hir::Lit::Str(text)) = &e.kind {
+            Some(text.clone())
+        } else {
+            self.err(
+                e.span.clone(),
+                format!("write {what} as text in place, e.g. `{example}`"),
+            );
+            None
+        }
+    }
+
+    /// The row type of a join, pivot or melt, worked out from the names written in the call and
+    /// the schemas of the tables. The runtime builds the columns from those same rules.
+    fn reshape_type(&mut self, path: &str, args: &[hir::Expr], span: &Span) -> Ty {
+        let Some(first) = args.first() else {
+            return Ty::Unknown;
+        };
+        let Ty::Table(schema) = &first.ty else {
+            return Ty::Unknown;
+        };
+        let Some(fields) = self.struct_fields.get(schema).cloned() else {
+            return Ty::Unknown;
+        };
+        let op = path.rsplit("::").next().unwrap_or(path);
+        let columns = match op {
+            "left_join" | "inner_join" | "right_join" => {
+                let (Some(Ty::Table(other_schema)), Some(keys_expr)) =
+                    (args.get(1).map(|a| &a.ty), args.get(2))
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(other) = self.struct_fields.get(other_schema).cloned() else {
+                    return Ty::Unknown;
+                };
+                let example = format!("t.{op}(u, on: [\"id\"])");
+                let Some(keys) = self.literal_names(keys_expr, "the join keys", &example) else {
+                    return Ty::Unknown;
+                };
+                let names: Vec<String> = keys.into_iter().map(|(name, _)| name).collect();
+                let suffix = match args.get(3) {
+                    Some(e) => match self.literal_text(
+                        e,
+                        "the suffix",
+                        "t.left_join(u, on: [\"id\"], \"_u\")",
+                    ) {
+                        Some(s) => Some(s),
+                        None => return Ty::Unknown,
+                    },
+                    None => None,
+                };
+                let kind = match op {
+                    "left_join" => crate::table_ops::JoinKind::Left,
+                    "right_join" => crate::table_ops::JoinKind::Right,
+                    _ => crate::table_ops::JoinKind::Inner,
+                };
+                crate::table_ops::join(kind, &fields, &other, &names, suffix.as_deref())
+                    .map(|plan| plan.fields)
+            }
+            "pivot" => {
+                let (Some(index_expr), Some(category_expr), Some(values_expr), Some(cats_expr)) =
+                    (args.get(1), args.get(2), args.get(3), args.get(4))
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(index) =
+                    self.literal_text(index_expr, "the index column", "t.pivot(\"quarter\", ..)")
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(category) = self.literal_text(
+                    category_expr,
+                    "the category column",
+                    "t.pivot(\"quarter\", \"region\", ..)",
+                ) else {
+                    return Ty::Unknown;
+                };
+                let example = "t.pivot(\"quarter\", \"region\", [\"units\"], [\"north\"])";
+                let Some(values) = self.literal_names(values_expr, "the value columns", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(categories) = self.literal_names(cats_expr, "the categories", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let values: Vec<String> = values.into_iter().map(|(name, _)| name).collect();
+                let categories: Vec<String> =
+                    categories.into_iter().map(|(name, _)| name).collect();
+                crate::table_ops::pivot(&fields, &index, &category, &values, &categories)
+            }
+            "melt" => {
+                let (Some(id_expr), Some(value_expr), Some(variable_expr), Some(name_expr)) =
+                    (args.get(1), args.get(2), args.get(3), args.get(4))
+                else {
+                    return Ty::Unknown;
+                };
+                let example = "t.melt([\"id\"], [\"north\", \"south\"], \"region\", \"units\")";
+                let Some(ids) = self.literal_names(id_expr, "the id columns", example) else {
+                    return Ty::Unknown;
+                };
+                let Some(values) = self.literal_names(value_expr, "the value columns", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(variable) =
+                    self.literal_text(variable_expr, "the variable column", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(value_name) = self.literal_text(name_expr, "the value column", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let ids: Vec<String> = ids.into_iter().map(|(name, _)| name).collect();
+                let values: Vec<String> = values.into_iter().map(|(name, _)| name).collect();
+                crate::table_ops::melt(&fields, &ids, &values, &variable, &value_name)
+            }
+            _ => return Ty::Unknown,
+        };
+        match columns {
+            Ok(columns) => self.anon_table(columns, span),
+            Err(msg) => {
+                self.err(span.clone(), msg);
+                Ty::Unknown
+            }
+        }
     }
 
     /// `t.group_by(["region"], ["units:sum", "price:mean"])`: one row per distinct value of the
@@ -6049,8 +6184,9 @@ impl Checker {
                 // A method call: `call` turns it into `std::table::sql(table, ..)`.
                 "sql" | "filter" | "head" | "tail" | "sort_by" | "sort_by_desc" | "concat"
                 | "split" | "select" | "group_by" | "to_rows" | "dropna" | "sample"
-                | "with_column" | "rolling" | "rolling_by" | "resample" | "resample_in_zone"
-                | "shift" | "diff" | "cum_sum" | "rank" => Ty::Unknown,
+                | "with_column" | "left_join" | "inner_join" | "right_join" | "pivot" | "melt"
+                | "rolling" | "rolling_by" | "resample" | "resample_in_zone" | "shift" | "diff"
+                | "cum_sum" | "rank" => Ty::Unknown,
                 "is_empty" => Ty::Fn(vec![], Box::new(Ty::bool())),
                 "len" => Ty::Fn(vec![], Box::new(Ty::Prim(Prim::U64))),
                 _ => {
@@ -6620,6 +6756,19 @@ impl Checker {
             && matches!(ty, Ty::Table(_))
         {
             ty = self.with_column_type(&checked, span);
+        }
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && matches!(
+                path.join("::").as_str(),
+                "std::table::left_join"
+                    | "std::table::inner_join"
+                    | "std::table::right_join"
+                    | "std::table::pivot"
+                    | "std::table::melt"
+            )
+            && matches!(ty, Ty::Table(_))
+        {
+            ty = self.reshape_type(&path.join("::"), &checked, span);
         }
         if let hir::ExprKind::Extern(path) = &callee.kind
             && matches!(
