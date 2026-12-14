@@ -35,7 +35,7 @@ parquet = { version = "59", default-features = false, features = ["arrow"], opti
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 arrow-flight = { version = "59", default-features = false, features = ["tls-ring", "tls-webpki-roots"], optional = true }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "api-31", "tls-rustls"], optional = true }
-tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"], optional = true }
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
 tonic = { version = "0.14", features = ["tls-ring", "tls-webpki-roots"], optional = true }
 futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
 telvax_hir = { path = "../compiler/semantic" }
