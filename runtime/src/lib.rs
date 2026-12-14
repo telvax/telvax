@@ -28,6 +28,7 @@ mod table;
 mod tensor;
 pub mod trace;
 mod value;
+mod vecstore;
 
 pub use caps::{Capability, Caps};
 pub use interp::{
