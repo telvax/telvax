@@ -3,14 +3,16 @@
 //! * `telvax.load(path)` / `telvax.compile(source)` type-check a program and return a `Program`
 //!   whose functions and `@endpoint`s can be called from Python.
 //! * `Tensor` and `Table` wrap the runtime's Arrow-backed values. They speak the Arrow PyCapsule
-//!   interface (`__arrow_c_array__`) and NumPy's `__array_interface__`, so PyArrow, Polars,
-//!   NumPy and PyTorch (through NumPy) exchange data with Telvax without copying.
+//!   interface (`__arrow_c_array__`), DLPack (`__dlpack__` / `from_dlpack`) and NumPy's
+//!   `__array_interface__`, so PyArrow, Polars, NumPy, PyTorch and JAX exchange data with Telvax
+//!   without copying.
 //! * `DeviceTensor` carries a GPU buffer described by `__cuda_array_interface__` (PyTorch, CuPy,
 //!   Numba, ...) through Telvax by pointer, again without copying.
 //! * Scalars cross the boundary by value; calling a Telvax function costs a few microseconds.
 
 mod convert;
 mod cuda;
+mod dlpack;
 mod session;
 mod tables;
 mod tensor;
@@ -183,6 +185,13 @@ fn load(path: &str, live: bool) -> PyResult<Program> {
     build(&source, path, live)
 }
 
+/// Imports a DLPack capsule (or an object with `__dlpack__()`) as a zero-copy `Tensor`.
+#[pyfunction]
+#[pyo3(signature = (obj, *, copy = None))]
+fn from_dlpack(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: Option<bool>) -> PyResult<tensor::Tensor> {
+    dlpack::import(py, obj, dlpack::copy_flag(copy))
+}
+
 #[pyfunction]
 fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -197,6 +206,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<cuda::DeviceTensor>()?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add_function(wrap_pyfunction!(load, m)?)?;
+    m.add_function(wrap_pyfunction!(from_dlpack, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(tensor::tensor, m)?)?;
     m.add_function(wrap_pyfunction!(tables::table, m)?)?;

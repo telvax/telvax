@@ -13,9 +13,9 @@ use arrow::datatypes::DataType;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
 use telvax_runtime::TensorVal;
 use pyo3::prelude::*;
-use pyo3::types::{PyCapsule, PyDict, PyList, PyTuple};
+use pyo3::types::{PyAny, PyCapsule, PyDict, PyList, PyTuple};
 
-use crate::TelvaxError;
+use crate::{TelvaxError, dlpack};
 
 /// A dense n-dimensional array (row-major) backed by an Arrow buffer.
 #[pyclass(module = "telvax", frozen)]
@@ -56,7 +56,7 @@ fn dtype_name(dt: &DataType) -> String {
 }
 
 /// Address of the first element, honouring the array's offset into its buffer.
-fn data_pointer(array: &ArrayRef) -> PyResult<usize> {
+pub(crate) fn data_pointer(array: &ArrayRef) -> PyResult<usize> {
     let data = array.to_data();
     let width = data.data_type().primitive_width().ok_or_else(|| TelvaxError::new_err("not a numeric tensor"))?;
     let buffer = data.buffers().first().ok_or_else(|| TelvaxError::new_err("tensor has no data buffer"))?;
@@ -263,6 +263,32 @@ impl Tensor {
         Ok(dict)
     }
 
+    /// DLPack capsule over this tensor's buffer (`numpy.from_dlpack`,
+    /// `torch.from_dlpack`, `jax.dlpack.from_dlpack` all adopt it without copying).
+    ///
+    /// The capsule owns the buffer until it is consumed: a consumer renames it
+    /// to `used_dltensor` and calls the deleter, otherwise our destructor does.
+    /// Writes through either side are visible to both. CPU tensors only: a
+    /// non-`None` `stream` raises `BufferError`.
+    #[pyo3(signature = (stream = None))]
+    fn __dlpack__<'py>(&self, py: Python<'py>, stream: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyCapsule>> {
+        dlpack::check_stream(stream.as_ref())?;
+        dlpack::export(py, self)
+    }
+
+    /// `(1, 0)`: `kDLCPU`, device 0. Consumers use this before `__dlpack__`.
+    fn __dlpack_device__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        dlpack::device(py)
+    }
+
+    /// Imports a `dltensor` capsule, or any object with `__dlpack__()`, without
+    /// copying. `copy=True` makes a private copy and releases the producer.
+    #[staticmethod]
+    #[pyo3(name = "from_dlpack", signature = (obj, *, copy = None))]
+    fn py_from_dlpack(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: Option<bool>) -> PyResult<Tensor> {
+        dlpack::import(py, obj, dlpack::copy_flag(copy))
+    }
+
     /// Imports any object with `__arrow_c_array__` (PyArrow, Polars, ...) without copying.
     #[staticmethod]
     #[pyo3(signature = (obj, shape = None))]
@@ -284,9 +310,9 @@ impl Tensor {
     }
 }
 
-/// Builds a tensor from the most capable protocol the object offers: Arrow PyCapsules, then the
-/// NumPy array interface and `to_numpy()` (all zero-copy when the data allows), then nested lists
-/// of numbers (copied as float32).
+/// Builds a tensor from the most capable protocol the object offers: Arrow PyCapsules, then DLPack
+/// (NumPy, PyTorch, JAX), then the NumPy array interface and `to_numpy()` (all zero-copy when the
+/// data allows), then nested lists of numbers (copied as float32).
 #[pyfunction]
 #[pyo3(signature = (obj, shape = None))]
 pub fn tensor(py: Python<'_>, obj: &Bound<'_, PyAny>, shape: Option<Vec<usize>>) -> PyResult<Py<PyAny>> {
@@ -295,6 +321,20 @@ pub fn tensor(py: Python<'_>, obj: &Bound<'_, PyAny>, shape: Option<Vec<usize>>)
     }
     if obj.hasattr("__arrow_c_array__")? {
         return Ok(Py::new(py, Tensor::from_arrow(obj, shape)?)?.into_any());
+    }
+    if obj.hasattr("__dlpack__")? {
+        let t = dlpack::import(py, obj, false)?;
+        let t = match shape {
+            None => t,
+            Some(s) => {
+                let count = t.inner.shape.iter().product::<usize>();
+                if s.iter().product::<usize>() != count {
+                    return Err(TelvaxError::new_err(format!("shape {s:?} does not match the {count} elements")));
+                }
+                Tensor { inner: Arc::new(TensorVal::from_array(s, t.inner.array.clone()).map_err(crate::runtime_err)?) }
+            }
+        };
+        return Ok(Py::new(py, t)?.into_any());
     }
     if obj.hasattr("__array_interface__")? {
         return Ok(Py::new(py, from_array_interface(obj, shape)?)?.into_any());

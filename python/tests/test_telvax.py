@@ -1,3 +1,5 @@
+import ctypes
+import gc
 import pathlib
 import time
 
@@ -8,6 +10,21 @@ import pytest
 import telvax
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+_CAPI = ctypes.pythonapi
+_CAPI.PyCapsule_GetName.restype = ctypes.c_char_p
+_CAPI.PyCapsule_GetName.argtypes = [ctypes.py_object]
+_CAPI.PyCapsule_GetPointer.restype = ctypes.c_void_p
+_CAPI.PyCapsule_GetPointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+
+
+def capsule_data_ptr(capsule):
+    """`DLTensor::data` (its first field), to check that no copy happened."""
+    assert _CAPI.PyCapsule_GetName(capsule) == b"dltensor"
+    ptr = _CAPI.PyCapsule_GetPointer(capsule, b"dltensor")
+    assert ptr, "the capsule has no tensor"
+    return ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value
+
 
 PROGRAM = """
 type Point:
@@ -202,6 +219,94 @@ def test_torch_tensors_share_memory_through_numpy(prog):
     assert t.data_ptr == x.data_ptr(), "torch -> telvax without copying"
     y = torch.from_numpy(np.asarray(prog.call("double", x.numpy())))
     assert y.tolist() == [2.0, 4.0, 6.0, 8.0]
+
+
+# ---- DLPack: NumPy, PyTorch and JAX ---------------------------------------------------------
+
+
+def test_dlpack_export_is_zero_copy_for_numpy(prog):
+    a = np.arange(1, 5, dtype=np.float32)
+    t = telvax.tensor(a)
+    cap = t.__dlpack__()
+    assert capsule_data_ptr(cap) == a.__array_interface__["data"][0], "same buffer on the way out"
+    assert t.__dlpack_device__() == (1, 0), "kDLCPU, device 0"
+    back = np.from_dlpack(t)
+    assert back.dtype == np.float32 and back.tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert back.__array_interface__["data"][0] == t.data_ptr
+    back[2] = 99.0
+    assert t.tolist()[2] == 99.0 and a[2] == 99.0, "a write through the capsule is shared"
+    del cap, back
+    gc.collect()  # an unconsumed capsule frees its holder, not the tensor's buffer
+    assert t.tolist() == [1.0, 2.0, 99.0, 4.0]
+    assert prog.call("tsum", t) == 106.0
+
+
+def test_dlpack_import_from_numpy_outlives_the_producer(prog):
+    a = np.array([1, 2, 3, 4], dtype=np.float32)
+    t = telvax.from_dlpack(a)
+    assert t.shape == (4,) and t.dtype == "float32"
+    assert t.data_ptr == a.ctypes.data, "no copy on the way in"
+    a[0] = 42.0
+    assert t.tolist()[0] == 42.0, "a write through the producer is shared"
+    del a
+    gc.collect()  # the capsule and the producer are gone; the deleter keeps the data alive
+    assert t.tolist() == [42.0, 2.0, 3.0, 4.0]
+    assert prog.call("tsum", t) == 51.0
+
+
+def test_from_dlpack_accepts_a_capsule_and_can_copy():
+    a = np.arange(5, dtype=np.float64)
+    t = telvax.from_dlpack(a.__dlpack__())
+    assert t.data_ptr == a.ctypes.data and t.dtype == "float64" and t.shape == (5,)
+    owned = telvax.from_dlpack(a, copy=True)
+    assert owned.tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
+    assert owned.data_ptr != a.ctypes.data, "copy=True makes a private buffer"
+    a[0] = 9.0
+    assert owned.tolist()[0] == 0.0
+
+
+def test_dlpack_round_trip_with_torch(prog):
+    torch = pytest.importorskip("torch")
+    x = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    t = telvax.from_dlpack(x)
+    assert t.data_ptr == x.data_ptr(), "torch -> Telvax without going through NumPy"
+    assert t.shape == (4,) and t.dtype == "float32"
+    assert prog.call("tsum", x) == 10.0, "a torch tensor is a first-class function argument"
+    y = torch.from_dlpack(t)
+    assert y.data_ptr() == t.data_ptr(), "Telvax -> torch without copying"
+    assert y.tolist() == [1.0, 2.0, 3.0, 4.0]
+    y[0] = 5.0
+    assert t.tolist()[0] == 5.0 and x[0].item() == 5.0
+    del y
+    gc.collect()
+    assert t.tolist()[0] == 5.0
+
+
+def test_dlpack_round_trip_with_jax(prog):
+    jnp = pytest.importorskip("jax.numpy")
+    from jax.dlpack import from_dlpack as jax_from_dlpack
+
+    a = jnp.array([1.0, 2.0, 3.0, 4.0], dtype=jnp.float32)
+    src_ptr = np.asarray(a).__array_interface__["data"][0]
+    t = telvax.from_dlpack(a)
+    assert t.data_ptr == src_ptr, "jax -> Telvax without copying"
+    assert t.shape == (4,) and t.dtype == "float32"
+    assert prog.call("tsum", a) == 10.0
+    back = jax_from_dlpack(t)
+    assert np.asarray(back).__array_interface__["data"][0] == t.data_ptr, "Telvax -> jax without copying"
+    assert np.asarray(back).tolist() == [1.0, 2.0, 3.0, 4.0]
+    del a, back
+    gc.collect()
+    assert t.tolist() == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_dlpack_refuses_non_contiguous_and_streams():
+    a = np.arange(8, dtype=np.float32)[::2]
+    with pytest.raises(telvax.TelvaxError, match="C-contiguous"):
+        telvax.from_dlpack(a)
+    t = telvax.tensor(np.ones(4, np.float32))
+    with pytest.raises(BufferError, match="stream"):
+        t.__dlpack__(stream=object())
 
 
 def test_nested_lists_build_tensors():

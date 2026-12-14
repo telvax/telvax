@@ -11,6 +11,7 @@ from ._native import (  # noqa: F401
     Tensor,
     __version__,
     compile,
+    from_dlpack,
     load,
     table,
     tensor,
@@ -19,7 +20,7 @@ from ._native import (  # noqa: F401
 
 __all__ = [
     "CompileError", "DeviceTensor", "TelvaxError", "Program", "Session", "StatusError", "Table", "Tensor",
-    "compile", "load", "table", "tensor", "version", "ray",
+    "compile", "from_dlpack", "load", "table", "tensor", "version", "ray",
 ]
 
 

@@ -150,6 +150,20 @@ fn mean_score(t: Table[Row]) -> f32:
     std.tensor.mean(t.score)  # a zero-copy column
 ```
 
+From Python these tensors cross the boundary without a copy. `telvax.tensor(x)` accepts a NumPy,
+PyTorch or JAX array through `__dlpack__`, PyArrow and Polars through `__arrow_c_array__`, and
+plain numbers through `__array_interface__`; `telvax.from_dlpack(x)` adopts a DLPack capsule or any
+object that exports one. Going out, `np.asarray(t)` uses `__array_interface__` while
+`torch.from_dlpack(t)` and `jax.dlpack.from_dlpack(t)` use the tensor's `__dlpack__` capsule. There
+is one buffer, not two, so a write on either side is immediately visible on the other.
+
+An exported capsule keeps the buffer alive: if nobody adopts it, its destructor frees it; a
+consumer that adopts it renames it to `used_dltensor` and calls the deleter itself, so the buffer
+is freed exactly once. An imported capsule keeps the producer's buffer alive until the last Telvax
+reference is gone, even if the producer drops its own array or capsule right after the import.
+Only CPU, C-contiguous tensors are exchanged: a device capsule raises instead of being copied to
+the host, and `__dlpack__(stream=...)` is not supported on the CPU.
+
 `std.table.read_csv(path)`, `read_parquet` and `read_ipc` need the result type to be written down
 (`let t: Table[Row] = ...`), as do `std.tensor.zeros()`, `from_vec` and `reshape`.
 

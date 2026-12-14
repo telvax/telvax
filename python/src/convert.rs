@@ -53,18 +53,18 @@ fn tensor_to_value(obj: &Bound<'_, PyAny>, elem: &Ty, shape: &[Dim]) -> PyResult
         )));
     }
     for (got, want) in t.shape.iter().zip(shape) {
-        if let Dim::Lit(n) = want {
-            if *got as u64 != *n {
-                return Err(TelvaxError::new_err(format!("expected shape {shape:?}, got {:?}", t.shape)));
-            }
+        if let Dim::Lit(n) = want
+            && *got as u64 != *n
+        {
+            return Err(TelvaxError::new_err(format!("expected shape {shape:?}, got {:?}", t.shape)));
         }
     }
     // Same element type: share the buffer. Otherwise convert (a copy).
-    if let Some(want) = arrow_elem(elem) {
-        if t.array.data_type() != &want {
-            let array: ArrayRef = cast(&t.array, &want).map_err(|e| TelvaxError::new_err(e.to_string()))?;
-            return Ok(Value::Tensor(Arc::new(TensorVal::from_array(t.shape.clone(), array).map_err(runtime_err)?)));
-        }
+    if let Some(want) = arrow_elem(elem)
+        && t.array.data_type() != &want
+    {
+        let array: ArrayRef = cast(&t.array, &want).map_err(|e| TelvaxError::new_err(e.to_string()))?;
+        return Ok(Value::Tensor(Arc::new(TensorVal::from_array(t.shape.clone(), array).map_err(runtime_err)?)));
     }
     Ok(Value::Tensor(t))
 }
