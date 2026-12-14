@@ -376,6 +376,16 @@ fn builtin_result(ty: &Ty, name: &str) -> Option<Ty> {
         (Ty::Set(_), "contains" | "is_empty" | "is_subset") => Ty::bool(),
         (Ty::Set(_), "len") => Ty::Prim(telvax_hir::Prim::U64),
         (Ty::Set(e), "union" | "intersection" | "difference") => Ty::Set(e.clone()),
+        (Ty::VecStore { .. }, "dim") => Ty::Prim(Prim::U64),
+        (Ty::VecStore { .. }, "len") => Ty::Prim(Prim::U64),
+        (Ty::VecStore { .. }, "metric") => text(),
+        (Ty::VecStore { .. }, "remove") => Ty::bool(),
+        (Ty::VecStore { .. }, "insert") => Ty::Prim(Prim::U64),
+        (Ty::VecStore { meta, .. }, "search") => Ty::Vec(Box::new(Ty::Tuple(vec![
+            Ty::Prim(Prim::F32),
+            (**meta).clone(),
+        ]))),
+        (Ty::VecStore { .. }, "save") => Ty::Result(Box::new(Ty::Unit), Box::new(text())),
         _ => return None,
     })
 }
@@ -408,6 +418,7 @@ fn closure_param(recv: &Ty, method: &str, arg: usize, param: usize) -> Option<Ty
             }
             (EACH.contains(&method) && param == 0).then_some(elem)
         }
+        Ty::VecStore { meta, .. } => (method == "search" && param == 0).then(|| (**meta).clone()),
         Ty::Option(inner) => (matches!(method, "map" | "and_then" | "filter") && param == 0)
             .then(|| (**inner).clone()),
         Ty::Result(ok, err) => match method {

@@ -206,3 +206,10 @@ test('a license stays in English, under a note in the language that only the Eng
   assert.ok(page.indexOf(':::note') > page.indexOf('\n---\n', 4), 'the note is after the front matter');
 });
 
+test('a page showing the English source has a notice and a description', () => {
+  const page = { src: 'docs/guide/models.md', out: 'guide/models', title: 'Models', order: 5 };
+  const out = convert(page, '# Models\n\nBody.\n', [page], null, null, 'Not translated yet.');
+  assert.match(out, /description: "Not translated yet\."/);
+  assert.match(out, /:::note\nNot translated yet\.\n:::/);
+  assert.match(out, /Body\./);
+});
