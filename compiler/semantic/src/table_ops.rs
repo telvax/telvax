@@ -156,14 +156,13 @@ pub fn join(
     let mut fields = Vec::new();
     let mut sources = Vec::new();
     macro_rules! push_from {
-        ($name:expr, $ty:expr, $side:expr) => {{
-            let name = $name;
-            push(&mut fields, name.to_string(), $ty, op)?;
-            sources.push(($side, name.to_string()));
+        ($source:expr, $out:expr, $ty:expr, $side:expr) => {{
+            push(&mut fields, $out.to_string(), $ty, op)?;
+            sources.push(($side, $source.to_string()));
         }};
     }
     for (name, ty) in kept {
-        push_from!(name, ty.clone(), kept_side);
+        push_from!(name, name, ty.clone(), kept_side);
     }
     for (name, ty) in other {
         if seen.contains(&name.as_str()) {
@@ -185,7 +184,7 @@ pub fn join(
         } else {
             optional(ty)
         };
-        push_from!(&out, ty, other_side);
+        push_from!(name, &out, ty, other_side);
     }
     Ok(JoinPlan { fields, sources })
 }

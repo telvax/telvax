@@ -1102,8 +1102,10 @@ fn pivot_columns(
         .map_err(io("pivoting"))?;
     let mut groups: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut firsts: Vec<u32> = Vec::new();
-    let mut filled: Vec<Option<u32>> =
-        vec![None; batch.num_rows() * categories.len() * values.len()];
+    // The result has one row per index value and one cell per output column (category, value).
+    // `positions` records which input row supplies each cell; an unrecorded cell is null.
+    let ncols = categories.len() * values.len();
+    let mut positions: Vec<(usize, usize, u32)> = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         if idx.is_null(i) || cat.is_null(i) {
             return err("`pivot` needs a value in the index and the category column of every row");
@@ -1123,24 +1125,29 @@ fn pivot_columns(
             ));
         };
         for (v, _) in values.iter().enumerate() {
-            let slot = (g * categories.len() + at) * values.len() + v;
-            if filled[slot].is_some() {
-                return err(format!(
-                    "`pivot` has two rows for the index value in group {g} and category `{c}`; aggregate first with `group_by`"
-                ));
-            }
-            filled[slot] = Some(i as u32);
+            positions.push((at * values.len() + v, g, i as u32));
         }
     }
-    let mut cols = vec![take(&idx, &UInt32Array::from(firsts), None).map_err(io("pivoting"))?];
-    let slots = UInt32Array::from(filled);
-    for _ in categories {
-        for value in values {
-            cols.push(
-                take(&named_column(batch, value, "pivot")?, &slots, None)
-                    .map_err(io("pivoting"))?,
+    let mut cells: Vec<Vec<Option<u32>>> = (0..ncols).map(|_| vec![None; groups.len()]).collect();
+    for (col, g, i) in positions {
+        if cells[col][g].is_some() {
+            return err(
+                "`pivot` has two rows for the same index value and category; aggregate first with `group_by`",
             );
         }
+        cells[col][g] = Some(i);
+    }
+    let mut cols = vec![take(&idx, &UInt32Array::from(firsts), None).map_err(io("pivoting"))?];
+    for (col, cell) in cells.into_iter().enumerate() {
+        let value = &values[col % values.len()];
+        cols.push(
+            take(
+                &named_column(batch, value, "pivot")?,
+                &UInt32Array::from(cell),
+                None,
+            )
+            .map_err(io("pivoting"))?,
+        );
     }
     Ok(cols)
 }
@@ -1674,15 +1681,18 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let category = want_str(&args[2])?;
             let values = want_names(&args[3])?;
             let categories = want_names(&args[4])?;
-            let schema = schema_name(result, path)?;
-            let fields = fields_of(interp, &schema)?;
+            let input_fields = fields_of(interp, &t.schema)?;
             let result_fields =
-                telvax_hir::table_ops::pivot(fields, &index, &category, &values, &categories)
+                telvax_hir::table_ops::pivot(input_fields, &index, &category, &values, &categories)
                     .map_err(RuntimeError::new)?;
             let cols = pivot_columns(&t.batch, &index, &category, &values, &categories)?;
             let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
                 .map_err(io("pivoting"))?;
-            table(schema, conform(&staged, fields)?)
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
         }
         "melt" => {
             if args.len() != 5 {
@@ -1693,15 +1703,18 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let values = want_names(&args[2])?;
             let variable = want_str(&args[3])?;
             let value_name = want_str(&args[4])?;
-            let schema = schema_name(result, path)?;
-            let fields = fields_of(interp, &schema)?;
+            let input_fields = fields_of(interp, &t.schema)?;
             let result_fields =
-                telvax_hir::table_ops::melt(fields, &ids, &values, &variable, &value_name)
+                telvax_hir::table_ops::melt(input_fields, &ids, &values, &variable, &value_name)
                     .map_err(RuntimeError::new)?;
             let cols = melt_columns(&t.batch, &ids, &values)?;
             let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
                 .map_err(io("melting"))?;
-            table(schema, conform(&staged, fields)?)
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
         }
         "concat" => {
             let (a, b) = (want_table(&args[0])?, want_table(&args[1])?);

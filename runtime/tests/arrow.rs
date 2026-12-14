@@ -1701,8 +1701,8 @@ type Sale:
 
 type Wide:
     quarter: Text
-    north: Int?
-    south: Int?
+    north_units: Int?
+    south_units: Int?
 
 type MaybeSale:
     quarter: Text
@@ -1716,7 +1716,7 @@ fn wide_maybe(t: Table[MaybeSale]) -> Table[{quarter: Text, north_units: Int?, s
     t.pivot("quarter", "region", ["units"], ["north", "south"])
 
 fn long(t: Table[Wide]) -> Table[{quarter: Text, region: Text, units: Int?}]:
-    t.melt(["quarter"], ["north", "south"], "region", "units")
+    t.melt(["quarter"], ["north_units", "south_units"], "region", "units")
 "#;
 
 #[test]
@@ -1740,10 +1740,10 @@ fn pivot_and_melt_match_pandas_and_duckdb_on_the_same_tables() {
     assert_eq!(
         i.call_json("long", &[wide]).unwrap(),
         json!([
-            {"quarter": "Q1", "region": "north", "units": 4},
-            {"quarter": "Q2", "region": "north", "units": 6},
-            {"quarter": "Q1", "region": "south", "units": 5},
-            {"quarter": "Q2", "region": "south", "units": null}
+            {"quarter": "Q1", "region": "north_units", "units": 4},
+            {"quarter": "Q2", "region": "north_units", "units": 6},
+            {"quarter": "Q1", "region": "south_units", "units": 5},
+            {"quarter": "Q2", "region": "south_units", "units": null}
         ])
     );
 }
