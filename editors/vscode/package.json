@@ -236,6 +236,6 @@
     "@vscode/vsce": "^4.1.1",
     "typescript": "^7.0.2",
     "vscode-oniguruma": "^2.0.1",
-    "vscode-textmate": "^9.1.0"
+    "vscode-textmate": "^9.4.0"
   }
 }
