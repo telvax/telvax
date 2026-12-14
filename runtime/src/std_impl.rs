@@ -2062,27 +2062,29 @@ pub(crate) fn call_function(
         }),
         "std::set::new" => Ok(Value::set(Vec::new())),
         "std::set::from_items" => {
-            let items = want_vec(&args[0])?
-                .iter()
-                .map(|v| MapKey::from_value(v).map_err(RuntimeError::new))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Value::set(items))
+            let set = crate::value::SetVal::default();
+            let Value::Vec(items) = &args[0] else {
+                return err("from_items needs a List of items");
+            };
+            items
+                .with_slice(|slice| set.insert_values(slice))
+                .map_err(RuntimeError::new)?;
+            Ok(Value::set_from_val(set))
         }
         "std::set::insert" | "std::set::remove" => {
             let s = want_set(&args[0])?;
-            let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
             if path == "std::set::insert" {
-                s.insert(key);
+                s.insert_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
             } else {
-                s.remove(&key);
+                s.remove(&MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?);
             }
             Ok(Value::Set(s.clone()))
         }
-        "std::set::contains" => {
-            let s = want_set(&args[0])?;
-            let key = MapKey::from_value(arg(&args, 1)?).map_err(RuntimeError::new)?;
-            Ok(Value::Bool(s.contains(&key)))
-        }
+        "std::set::contains" => Ok(Value::Bool(
+            want_set(&args[0])?
+                .contains_value(arg(&args, 1)?)
+                .map_err(RuntimeError::new)?,
+        )),
         "std::set::insert_all" => {
             let s = want_set(&args[0])?;
             let Value::Vec(items) = &args[1] else {
@@ -3793,10 +3795,9 @@ fn map_method(m: &Arc<MapVal>, name: &str, args: &[Value]) -> Res {
 }
 
 fn set_method(s: &Arc<crate::value::SetVal>, name: &str, args: &[Value]) -> Res {
-    let key = |i: usize| MapKey::from_value(arg(args, i)?).map_err(RuntimeError::new);
     match name {
         "insert" => {
-            s.insert(key(0)?);
+            s.insert_value(arg(args, 0)?).map_err(RuntimeError::new)?;
             Ok(Value::Unit)
         }
         "insert_all" => {
@@ -3809,10 +3810,12 @@ fn set_method(s: &Arc<crate::value::SetVal>, name: &str, args: &[Value]) -> Res 
             Ok(Value::Unit)
         }
         "remove" => {
-            s.remove(&key(0)?);
+            s.remove(&MapKey::from_value(arg(args, 0)?).map_err(RuntimeError::new)?);
             Ok(Value::Unit)
         }
-        "contains" => Ok(Value::Bool(s.contains(&key(0)?))),
+        "contains" => Ok(Value::Bool(
+            s.contains_value(arg(args, 0)?).map_err(RuntimeError::new)?,
+        )),
         "contains_all" => {
             let Value::Vec(items) = arg(args, 0)? else {
                 return err("contains_all needs a List of items");

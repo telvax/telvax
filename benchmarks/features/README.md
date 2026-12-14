@@ -49,10 +49,24 @@ operations.
 What was done for `Set` along the way: a hash set with FNV-1a and the key order built only when it is
 read; primitive writes in the hasher combined in one multiply instead of eight byte steps; one lock
 per batch instead of one per item; no intermediate `Vec<MapKey>`; set algebra that builds one hash
-table instead of cloning tables. It took the bulk case from 103 ms to 58.3 ms at 100,000 items. The
-remaining gap needs a compiled path, not another wrapper optimisation: the native backend does not
-lower `Set`. #491 tracks that work. A specialised dense-integer representation (a bitmap for ids in
-a small range) is the next idea worth trying before a general native lowering.
+table instead of cloning tables. It took the bulk case from 103 ms to 58.3 ms at 100,000 items.
+
+The numbers above are the pre-#491 baseline. #491 adds two lower-cost paths, both measured by the
+same `compare.py`: `SetVal` keeps a growable bitmap when every key is a small non-negative `Int`
+(insert, lookup, remove, `len`, ordering and set algebra work on the bitmap, and any other key moves
+the set to the hash table for good), and the interpreter runs a `while i < n` membership loop whose
+body is only `Set` operations and counter increments in one call instead of dispatching every
+statement. Coverage, profiling, debugging, mocks, a step limit and any shape outside that grammar
+fall back to the ordinary evaluator.
+
+Final post-#491 numbers are still to be measured: the shared 2-core VM was saturated by concurrent
+builds (load average above 20, swap exhausted), and both the release LTO link and the measurement
+run stalled. On an unloaded machine the check is:
+
+```sh
+cargo build --release -p telvax_cli
+python3 benchmarks/features/compare.py --check --n 100000
+```
 
 The end-to-end ports in `benchmarks/ports/` remain faster than their Python in every measured
 workload, and the vectorised Arrow/DataFusion path in `benchmarks/README.md` (120 M rows/s for a SQL
