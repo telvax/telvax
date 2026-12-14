@@ -447,6 +447,16 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
         {
             Some("set")
         }
+        // `VecStore[D, Row]` methods are functions in `std.vecstore`; the receiver is their
+        // first argument, so `store.search(q, k)` is `std.vecstore.search(store, q, k)`.
+        Ty::VecStore { .. }
+            if matches!(
+                name,
+                "insert" | "remove" | "len" | "is_empty" | "search" | "save" | "metric" | "dim"
+            ) =>
+        {
+            Some("vecstore")
+        }
         Ty::Vec(_) if name == "join" => Some("string"),
         Ty::Vec(_) if name == "slice" => Some("iter"),
         Ty::Prim(p) if p.is_text() && name == "slice" => Some("string"),
@@ -1570,6 +1580,54 @@ impl Checker {
                     Ty::Unknown
                 }
             },
+            // `VecStore[D, Row]`: a local store of f32 vectors of dimension D with metadata rows.
+            // The dimension comes first, written like a tensor shape; `VecStore[D]` leaves the row
+            // type open (it is then checked when values are inserted).
+            "VecStore" => {
+                let dim = match t.args.first() {
+                    Some(ast::TypeArg::Shape(shape)) if shape.len() == 1 => match &shape[0] {
+                        ast::Dim::Lit(0) => {
+                            self.err(
+                                t.span.clone(),
+                                "vector dimensions must be greater than zero",
+                            );
+                            Dim::Lit(0)
+                        }
+                        ast::Dim::Lit(n) => Dim::Lit(*n),
+                        ast::Dim::Named(n) => Dim::Named(n.node.clone()),
+                    },
+                    _ => {
+                        self.err(
+                            t.span.clone(),
+                            "`VecStore` needs a dimension: `VecStore[D, Row]`",
+                        );
+                        Dim::Lit(1)
+                    }
+                };
+                let meta = match t.args.get(1) {
+                    Some(ast::TypeArg::Type(row)) => self.resolve_type(row),
+                    None if t.args.len() == 1 => Ty::Unknown,
+                    _ => {
+                        self.err(
+                            t.span.clone(),
+                            "`VecStore` takes a dimension and a row type: `VecStore[D, Row]`",
+                        );
+                        Ty::Unknown
+                    }
+                };
+                if meta != Ty::Unknown && !matches!(meta, Ty::Struct(_) | Ty::Unknown) {
+                    self.err(
+                        t.span.clone(),
+                        format!(
+                            "a vector store's metadata must be a type with fields, found `{meta}`"
+                        ),
+                    );
+                }
+                Ty::VecStore {
+                    dim,
+                    meta: Box::new(meta),
+                }
+            }
             "Vec" | "Vector" => match type_args.as_slice() {
                 [] if t.args.is_empty() => Ty::Vec(Box::new(Ty::Unknown)),
                 [inner] if t.args.len() == 1 => Ty::Vec(Box::new(self.resolve_type(inner))),
@@ -2309,6 +2367,10 @@ impl Checker {
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| self.resolve(t)).collect()),
             Ty::Map(k, v) => Ty::Map(Box::new(self.resolve(k)), Box::new(self.resolve(v))),
             Ty::Set(t) => Ty::Set(Box::new(self.resolve(t))),
+            Ty::VecStore { dim, meta } => Ty::VecStore {
+                dim: dim.clone(),
+                meta: Box::new(self.resolve(meta)),
+            },
             Ty::Fn(ps, r) => Ty::Fn(
                 ps.iter().map(|p| self.resolve(p)).collect(),
                 Box::new(self.resolve(r)),
@@ -2367,6 +2429,10 @@ impl Checker {
                 Box::new(self.finalize_ty(&v)),
             ),
             Ty::Set(t) => Ty::Set(Box::new(self.finalize_ty(&t))),
+            Ty::VecStore { dim, meta } => Ty::VecStore {
+                dim: dim.clone(),
+                meta: Box::new(self.finalize_ty(&meta)),
+            },
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.finalize_ty(&a)),
                 Box::new(self.finalize_ty(&b)),
@@ -2417,6 +2483,7 @@ impl Checker {
                 self.unify(v1, v2) && ok
             }
             (Ty::Set(a), Ty::Set(b)) => self.unify(a, b),
+            (Ty::VecStore { meta: m1, .. }, Ty::VecStore { meta: m2, .. }) => self.unify(m1, m2),
             (Ty::Result(a1, b1), Ty::Result(a2, b2)) => {
                 let ok = self.unify(a1, a2);
                 self.unify(b1, b2) && ok
@@ -3693,6 +3760,7 @@ impl Checker {
             Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
                 self.has_param(t)
             }
+            Ty::VecStore { meta, .. } => self.has_param(meta),
             Ty::Result(a, b) | Ty::Map(a, b) => self.has_param(a) || self.has_param(b),
             Ty::Tuple(items) => items.iter().any(|t| self.has_param(t)),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_param(p)) || self.has_param(r),
@@ -3714,6 +3782,10 @@ impl Checker {
             Ty::Task(t) => Ty::Task(Box::new(self.subst_params(t, bind))),
             Ty::Cache(t) => Ty::Cache(Box::new(self.subst_params(t, bind))),
             Ty::Set(t) => Ty::Set(Box::new(self.subst_params(t, bind))),
+            Ty::VecStore { dim, meta } => Ty::VecStore {
+                dim: dim.clone(),
+                meta: Box::new(self.subst_params(meta, bind)),
+            },
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.subst_params(a, bind)),
                 Box::new(self.subst_params(b, bind)),
@@ -4430,6 +4502,7 @@ impl Checker {
             Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
                 self.has_literal_var(&t)
             }
+            Ty::VecStore { meta, .. } => self.has_literal_var(&meta),
             Ty::Result(a, b) | Ty::Map(a, b) => {
                 self.has_literal_var(&a) || self.has_literal_var(&b)
             }
@@ -4448,6 +4521,7 @@ impl Checker {
                 self.type_size(t)
             }
             Ty::Tensor { elem, .. } => self.type_size(elem),
+            Ty::VecStore { meta, .. } => self.type_size(meta),
             Ty::Result(a, b) | Ty::Map(a, b) => sum(&[a, b]),
             Ty::Tuple(items) => items.iter().map(|t| self.type_size(t)).sum(),
             Ty::Fn(params, ret) => {

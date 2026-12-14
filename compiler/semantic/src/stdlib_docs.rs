@@ -90,6 +90,10 @@ pub const MODULES: &[(&str, &str)] = &[
         "`Sparse`, a matrix of `f32` where only the values that are not zero are stored (compressed sparse rows), for text features and other wide data.",
     ),
     (
+        "vecstore",
+        "`VecStore[D, Row]`, a local store of `f32` vectors of dimension `D` with a struct of scalar fields as metadata. Insert, search top-k with an optional metadata filter, remove by id, and save to / load from a safetensors file. It needs no remote service and no capability to be built or queried.",
+    ),
+    (
         "io",
         "Writing to the standard output and the standard error, and reading the standard input.",
     ),
@@ -2044,6 +2048,72 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.db.pgvector.PgVectorClient.connect(url: Text) -> PgVectorClient",
         "A vector store. With `--live` and a `postgres://` address it uses PostgreSQL with pgvector (needs `net`); otherwise it is a store in memory.",
     ),
+    // ---- vecstore
+    f(
+        "std::vecstore::new",
+        "std.vecstore.new(dim: Int, metric: Text) -> VecStore[D, Row]",
+        "An empty local store of `f32` vectors of dimension `dim`. `metric` is `cosine`, `dot` or `l2`. The dimension and the metadata row type come from the annotation: `let store: VecStore[768, Doc] = std.vecstore.new(768, \"cosine\")`. Both `store.dim()` and `store.metric()` can be read back. Needs no capability.",
+    ),
+    f(
+        "std::vecstore::insert",
+        "std.vecstore.insert(store: VecStore[D, Row], vector: Tensor[f32, D], metadata: Row) -> u64",
+        "Adds one vector and its metadata, and gives the id to `remove`. The vector must have the store's dimension and the metadata must be the row type of the annotation, checked before the program runs. Insertion order breaks ties in a search.",
+    ),
+    f(
+        "std::vecstore::remove",
+        "std.vecstore.remove(store: VecStore[D, Row], id: u64) -> Bool",
+        "Removes the row with this id, if it is there, and says whether one was removed.",
+    ),
+    f(
+        "std::vecstore::len",
+        "std.vecstore.len(store: VecStore[D, Row]) -> u64",
+        "How many vectors the store holds.",
+    ),
+    f(
+        "std::vecstore::metric",
+        "std.vecstore.metric(store: VecStore[D, Row]) -> Text",
+        "The similarity of the store: `cosine`, `dot` or `l2`.",
+    ),
+    f(
+        "std::vecstore::dim",
+        "std.vecstore.dim(store: VecStore[D, Row]) -> u64",
+        "The declared dimension of the vectors.",
+    ),
+    f(
+        "std::vecstore::search",
+        "std.vecstore.search(store: VecStore[D, Row], query: Tensor[f32, D], k: Int) -> List[(f32, Row)]\nstd.vecstore.search(store: VecStore[D, Row], query: Tensor[f32, D], k: Int, filter: (Row) -> Bool) -> List[(f32, Row)]",
+        "The `k` most similar rows, highest score first, as `(score, metadata)` pairs. `filter` keeps only the rows for which it is true. Scores use the store's similarity: cosine and dot are larger when closer, `l2` is the negative distance so it is larger when closer too. Equal scores keep insertion order, so the result is deterministic. Needs no capability.",
+    ),
+    f(
+        "std::vecstore::save",
+        "std.vecstore.save(store: VecStore[D, Row], path: Text) -> Result[(), Text]",
+        "Writes the vectors as an `F32` tensor named `vectors` in a safetensors file; the dimension, similarity, row type and metadata rows are in its `__metadata__`. Needs `fs.write`.",
+    ),
+    f(
+        "std::vecstore::load",
+        "std.vecstore.load(path: Text) -> Result[VecStore[D, Row], Text]",
+        "Reads a file written by `save` as the type in the annotation: `let s: Result[VecStore[768, Doc], Text] = std.vecstore.load(path)`. A file of another format, a newer version or a bad shape is an `Err` that says why. The file holds data only: nothing in it is run. Needs `fs.read`.",
+    ),
+    f(
+        "std::vecstore::cosine",
+        "std.vecstore.cosine(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32",
+        "Cosine similarity of two vectors, from -1 to 1. A zero vector has similarity 0 with everything. The two dimensions must agree.",
+    ),
+    f(
+        "std::vecstore::dot",
+        "std.vecstore.dot(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32",
+        "Dot product of two vectors of the same dimension. The two dimensions must agree.",
+    ),
+    f(
+        "std::vecstore::l2",
+        "std.vecstore.l2(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32",
+        "Negative Euclidean distance, so a larger value means the vectors are closer and the result sorts like `cosine` and `dot`. The two dimensions must agree.",
+    ),
+    f(
+        "std::vecstore::embed",
+        "std.vecstore.embed(text: Text) -> Tensor[f32, 768]",
+        "The offline stand-in embedder: a deterministic, L2-normalised bag of hashed lowercase words from the same function the RAG tests use. Texts that share words get a higher cosine similarity. With a real model, call `OllamaEmbedder.embed(text)` instead and pass its vector to the store. Needs no capability.",
+    ),
 ];
 
 /// What a type of `std` is.
@@ -2155,6 +2225,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::db::pgvector::VectorQuery",
         "A search being built: the value of `search_collection`, `with_vector` and `limit`, and the argument of `execute`.",
+    ),
+    (
+        "std::vecstore::VecStore",
+        "Made by `std.vecstore.new(dim, metric)` with the annotation `VecStore[D, Row]`, or read from a safetensors file by `std.vecstore.load`. `D` is a literal dimension (or a type parameter in a generic function) and `Row` is a struct whose fields are numbers, bools or texts. `insert` takes a `Tensor[f32, D]` and a `Row` and gives an id; `search` gives `(score, Row)` pairs in a deterministic order; `remove`, `len`, `dim` and `metric` read or change it; `save` writes it. Every method works in the interpreter and needs no remote service. The native backend diagnoses a vector store as unsupported.",
     ),
 ];
 
