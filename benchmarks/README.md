@@ -68,3 +68,27 @@ documents, ~0.8 ms for 2,000.
 | `matmul` 256x256 f32 in the interpreter | 15.7 GFLOP/s |
 
 Measured on an Apple M-series laptop (10 cores, 16 GB). Re-run on your hardware before quoting.
+
+## The features of the open-issue batch
+
+`benchmarks/features/` compares the new syntax against CPython on the same work and the same checksum.
+The tables there are whole-program: they include the interpreter, as a user runs it. The cost of each
+operation, and where it runs, is:
+
+| Feature | Cost per operation | Runs where |
+|---|---|---|
+| `Set[T]` insert / `contains` | O(1) average (hash set, FNV-1a); copies share one `RwLock` | interpreter |
+| `Set` union / intersection / difference | O(n) membership lookups; the key order for `to_list` and `for` is built only when read | interpreter |
+| `std.time` parts (`year`, `month`, ...) | O(1), `chrono` in UTC; no allocation | interpreter |
+| IANA zone functions | O(1) after the name is parsed once per thread; DST via `chrono-tz` `LocalResult` | interpreter |
+| `Duration` arithmetic | O(1), `f64` seconds | interpreter |
+| `print` of a value | O(size of the shown value); `Text` writes straight through | interpreter |
+| Composite `Map` keys | hash and compare over the parts of the key; hash index from 32 entries | interpreter |
+| `std.math` element-wise Tensor methods | O(n), native inner loop | native where lowered |
+| Bitwise and checked integer operations | O(1), lowered to native | native where lowered |
+| Text and List methods | O(n) bytes or elements | interpreter |
+| `telvax-onnx` Windows target, doc checks | no runtime cost | CI / release only |
+
+The native backend does not compile `Set`, tables, SQL or `std.time`; those constructs are diagnosed
+instead of being miscompiled. For data and model workloads the vectorised Arrow/DataFusion path above
+is the fast one: column reads are zero-copy and a SQL filter ran at 120 M rows/s on the machine below.

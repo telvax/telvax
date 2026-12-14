@@ -536,3 +536,12 @@ def test_option_and_map_cross_the_boundary():
 def test_tensor_operators_run_from_python():
     p = telvax.compile(OPT_MAP)
     assert p.call("total", np.ones(4, np.float32)) == 12.0
+
+
+def test_set_is_refused_at_the_python_boundary():
+    p = telvax.compile("""
+fn make_set() -> Set[Int]:
+    std.set.from_items([1, 2, 3])
+""")
+    with pytest.raises(telvax.TelvaxError, match="cannot be converted to Python"):
+        p.call("make_set")

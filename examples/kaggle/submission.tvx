@@ -1,0 +1,37 @@
+# Kaggle file submission: read the competition CSVs, build a typed table of
+# predictions and write submission.parquet. Run from the repository root:
+#   telvax run examples/kaggle/submission.tvx main
+#
+# The full build is needed for Parquet (telvax-lite reports a clear error).
+
+type TrainRow:
+    id: Int
+    age: Int
+    income: Float
+    attrition: Bool
+
+type TestRow:
+    id: Int
+    age: Int
+    income: Float
+
+type Submission:
+    id: Int
+    Attrition: Float
+
+fn score(r: TestRow) -> Submission:
+    # A baseline only: the point of the example is the typed pipeline and the
+    # submission file, not the model. Replace with learn/logistic/GBDT later.
+    Submission(id: r.id, Attrition: r.income / 100000.0)
+
+fn main():
+    let train: Table[TrainRow] = std.table.read_csv("examples/kaggle/data/train.csv")
+    let test: Table[TestRow] = std.table.read_csv("examples/kaggle/data/test.csv")
+    let (a, b) = std.ml.split_stratified(train, "attrition", 0.25, 42)
+    let features = std.ml.Features.fit(a, "attrition", ["age", "income"], [])
+    print(f"train {train.len()} rows, split {a.len()}/{b.len()}, {features.width()} features")
+
+    let rows: List[Submission] = std.table.to_rows(test) |> std.iter.map(score)
+    let out: Table[Submission] = std.table.from_rows(rows)
+    std.table.write_parquet(out, "examples/kaggle/submission.parquet")
+    print(f"wrote examples/kaggle/submission.parquet with {out.len()} rows")
