@@ -733,9 +733,12 @@ fn unnecessary_vars<'a>(program: &'a hir::Program, walk: &Walk<'a>) -> Vec<&'a L
     };
     for f in &program.fns {
         f.params.iter().for_each(&mut add);
+        let mut found = Vec::new();
+        block_locals(&f.body, &mut found);
+        found.into_iter().for_each(&mut add);
     }
-    // Walk every expression: a closure parameter can sit inside a call, where a block-only walk
-    // would miss it. Deduplicate because `Walk` also visits the blocks already seen.
+    // Walk every expression too: a closure parameter can sit inside a call, where a block-only
+    // walk would miss it. Deduplicate because a block may have been seen already.
     for e in &walk.exprs {
         let mut found = Vec::new();
         expr_locals(e, &mut found);
