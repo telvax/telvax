@@ -9,19 +9,26 @@ named entities (BERT, DistilBERT) are packages written in Telvax over these two 
 
 `std.onnx` and `std.tokenize` link ONNX Runtime into the binary, so the default and `lite` builds leave them out: there,
 every function of the two modules is an error that says so. They are in the `telvax-onnx` build, which runs on the CPU.
-Each release has it for Linux (x86_64 and arm64) and macOS (Apple silicon), as `telvax-onnx-<target>.tar.gz` with its
-`.sha256`, and as the image `ghcr.io/telvax/telvax:<version>-onnx` (or `latest-onnx`):
+Each release has it for Linux (x86_64 and arm64), macOS (Apple silicon) and Windows (x86_64), as
+`telvax-onnx-<target>.tar.gz` with its `.sha256`, and as the image `ghcr.io/telvax/telvax:<version>-onnx` (or
+`latest-onnx`):
 
 ```sh
 # the release assets: telvax-onnx-x86_64-unknown-linux-gnu, telvax-onnx-aarch64-unknown-linux-gnu,
-# telvax-onnx-aarch64-apple-darwin
+# telvax-onnx-aarch64-apple-darwin, telvax-onnx-x86_64-pc-windows-msvc
 curl -fsSLO https://github.com/telvax/telvax/releases/latest/download/telvax-onnx-x86_64-unknown-linux-gnu.tar.gz
 tar -xzf telvax-onnx-x86_64-unknown-linux-gnu.tar.gz        # telvax and tvpm
 
 docker run --rm ghcr.io/telvax/telvax:latest-onnx --version
 ```
 
-On other systems (Windows, Intel Macs) build it from source with the `onnx` feature:
+On Windows, the archive contains `telvax.exe` and `tvpm.exe`. The x86-64 builds require a CPU with the
+[x86-64-v3](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) instruction set (Haswell/Excavator or newer):
+that is the baseline of the prebuilt ONNX Runtime binaries used by `ort`.
+
+Intel Macs are not in the release: `ort` dropped its `x86_64-apple-darwin` prebuilt library in 2.0.0-rc.11 and still has
+none in rc.15. On an Intel Mac, build from source with the `onnx` feature (or supply your own Intel ONNX Runtime dylib
+and use ort's `load-dynamic` mode):
 
 ```sh
 cargo install telvax_cli --features onnx

@@ -2,6 +2,18 @@
 
 Call Telvax from Python and exchange tensors and tables without copying.
 
+## Install
+
+For users, install the published wheel. The `kernel` extra adds the Jupyter kernel and the `%%telvax`
+cell magic:
+
+```sh
+pip install "telvax[kernel]"
+python -m telvax.kernel install     # only if the kernelspec was not registered by pip
+```
+
+To work on the bindings from this repository, build the extension with maturin instead:
+
 ```sh
 pip install maturin
 cd python && maturin develop --release     # builds and installs the `telvax` module

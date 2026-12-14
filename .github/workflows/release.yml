@@ -96,8 +96,9 @@ jobs:
           # The profile of each system was chosen by measuring (#227, #235; run 45780369512 of "Build profiles"):
           # Linux keeps `dist` (fat LTO), which is not on the critical path and gives the smallest binaries; macOS uses
           # thin LTO, 2.5 to 3 times faster to build there for a binary about 10% larger, and rust-lld on arm64.
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "" }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
+          # Linux is built on the oldest Ubuntu of GitHub: a binary needs at least the glibc of the system that built it (#463).
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, lto: "" }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
           - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, lld: true }
           # Intel macOS is cross-compiled on the arm64 runner: the Intel runners are the scarcest and the slowest
           # (#230). Apple's toolchain builds for both architectures.
@@ -138,6 +139,15 @@ jobs:
           for f in target/${{ matrix.target }}/dist/telvax target/lite/${{ matrix.target }}/release/telvax; do
             file "$f"
             file "$f" | grep -q "$want"
+          done
+      - name: The binaries run on glibc 2.35 and newer
+        if: runner.os == 'Linux'
+        run: |
+          out=target/${{ matrix.target }}
+          for f in $out/dist/telvax $out/dist/tvpm target/lite/${{ matrix.target }}/release/telvax; do
+            need="$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | cut -d_ -f2 | sort -uV | tail -n 1)"
+            echo "$f needs glibc $need"
+            [ "$(printf '%s\n2.35\n' "$need" | sort -V | tail -n 1)" = 2.35 ]
           done
       - name: Package
         run: |
@@ -270,6 +280,7 @@ jobs:
       tag: ${{ needs.plan.outputs.tag }}
       matrix: >-
         [
+        {"os": "ubuntu-22.04", "variant": "full"},
         {"os": "ubuntu-latest", "variant": "full"},
         {"os": "ubuntu-latest", "variant": "lite"},
         {"os": "ubuntu-24.04-arm", "variant": "full"},
@@ -293,6 +304,103 @@ jobs:
         ]
     permissions:
       contents: read
+
+  # The wheels of `telvax-cli`, made from the archives of the release (scripts/build-wheels.py). Off until the
+  # repository variable PYPI_PUBLISH is `true`; PyPI must first trust this workflow (packaging/README.md).
+  pypi:
+    needs: [plan, publish, publish-windows]
+    if: >-
+      always() && needs.publish.result == 'success' && vars.PYPI_PUBLISH == 'true' &&
+      !contains(needs.plan.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+      - name: Wheels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          gh release download "$TAG" -D assets -p 'telvax-*.tar.gz' -p 'telvax-*.zip' --repo "$GITHUB_REPOSITORY"
+          python3 scripts/build-wheels.py "${TAG#v}" assets wheels
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels
+
+  # The Python bindings (python/), built with maturin and published as the `telvax` project on PyPI.
+  # Off until the repository variable PYPI_PUBLISH_BINDINGS is `true`; PyPI must first trust this
+  # workflow for that project (packaging/README.md). The version comes from the release tag, not
+  # from the 0.0.4 placeholder in pyproject.toml, so the wheel matches the CLI release.
+  pypi-python:
+    needs: [plan, publish, publish-windows]
+    if: >-
+      always() && needs.publish.result == 'success' && vars.PYPI_PUBLISH_BINDINGS == 'true' &&
+      !contains(needs.plan.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build the bindings
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          python3 -m pip install "maturin>=1.15,<2"
+          python3 scripts/set-python-version.py "$TAG"
+          cd python && maturin build --release --out ../wheels-python
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels-python
+  # The Homebrew formula, the Scoop manifest and the winget manifests. They are always kept as an artifact of
+  # the run; with the secret PACKAGES_TOKEN, the first two are also pushed to their repositories.
+  package-managers:
+    needs: [plan, publish, publish-windows]
+    if: always() && needs.publish.result == 'success' && !contains(needs.plan.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.tag }}
+      - name: Manifests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$TAG" -D assets -p '*.sha256' --repo "$GITHUB_REPOSITORY"
+          python3 scripts/package-manifests.py "${TAG#v}" assets manifests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-manifests
+          path: manifests
+      - name: Homebrew tap and Scoop bucket
+        if: env.PACKAGES_TOKEN != ''
+        run: |
+          for pair in homebrew:homebrew-tap scoop:scoop-bucket; do
+            from="manifests/${pair%:*}"
+            repo="${pair#*:}"
+            [ -d "$from" ] || continue
+            git clone -q "https://x-access-token:$PACKAGES_TOKEN@github.com/telvax/$repo" "$repo"
+            cp -r "$from/." "$repo/"
+            git -C "$repo" add -A
+            git -C "$repo" diff --cached --quiet && continue
+            git -C "$repo" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "telvax ${TAG#v}"
+            git -C "$repo" push -q
+          done
 
   # Packages the VS Code extension at the release version, attaches the .vsix to the release and,
   # when the tokens exist, publishes it to the Visual Studio Marketplace and Open VSX.
@@ -453,7 +561,7 @@ jobs:
   # same numbers as the artifact release-timing.json (scripts/release-timing.py). It only reads the
   # run, so a failure here never fails the release.
   timing:
-    needs: [plan, build, build-windows, publish, publish-windows, verify, verify-windows, vscode, site, image, image-manifest]
+    needs: [plan, build, build-windows, publish, publish-windows, verify, verify-windows, vscode, site, image, image-manifest, pypi, pypi-python, package-managers]
     if: always() && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -493,7 +601,7 @@ jobs:
   # on the one that is open), and GitHub tells the people who watch the repository. The experimental Windows
   # build has `continue-on-error`, so it does not count as a failure here; the upload of its files does.
   notify-failure:
-    needs: [plan, build, publish, publish-windows, verify, verify-windows, vscode, site, site-refresh, image, image-manifest]
+    needs: [plan, build, publish, publish-windows, verify, verify-windows, vscode, site, site-refresh, image, image-manifest, pypi, pypi-python, package-managers]
     # Also when `publish` did not run in a run that was to release: a build that GitHub could not give a runner
     # to ends as cancelled, not as failed, and the release is not made. A run that somebody cancelled is left alone.
     if: >-

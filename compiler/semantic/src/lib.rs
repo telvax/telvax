@@ -2,8 +2,10 @@
 
 mod check;
 pub mod coverage;
+mod csv_infer;
 pub mod hir;
 mod named;
+mod sql_infer;
 pub mod stdlib;
 pub mod stdlib_docs;
 pub mod ty;

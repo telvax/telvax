@@ -444,7 +444,7 @@ fn space_between(
         // Prefix `-` sticks to its operand, and so does the `*` of `[first, *rest]`.
         // A `-` that starts a line is a prefix too, whatever the line above ended with.
         (Op, _)
-            if matches!(prev.text, "-" | "*")
+            if matches!(prev.text, "-" | "*" | "~")
                 && (!prev.layout.is_empty() || !before_prev.is_some_and(is_value_end)) =>
         {
             false
@@ -493,6 +493,15 @@ mod tests {
     fn a_comment_before_a_dedent_stays_with_its_block() {
         let src = "fn f():\n    if a:\n        b()\n        # last of the branch\n    # back in f\n    c()\n";
         assert_eq!(fmt(src), src);
+    }
+
+    #[test]
+    fn bitwise_operators_keep_their_spacing() {
+        let src = "fn f(a:Int,b:Int)->Int:\n  let x=~a\n  a&b ^ (a<<2) | (b>>1)\n";
+        assert_eq!(
+            fmt(src),
+            "fn f(a: Int, b: Int) -> Int:\n    let x = ~a\n    a & b ^ (a << 2) | (b >> 1)\n"
+        );
     }
 
     #[test]
