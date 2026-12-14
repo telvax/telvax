@@ -526,6 +526,7 @@ fn size(v: &Value) -> (u64, u64) {
         ),
         Value::Vec(items) => (items.len() as u64, 0),
         Value::Map(m) => (m.len() as u64, 0),
+        Value::Set(s) => (s.len() as u64, 0),
         Value::Str(s) => (s.len() as u64, s.len() as u64),
         Value::Ok(x) => size(x),
         _ => (0, 0),

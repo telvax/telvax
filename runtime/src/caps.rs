@@ -9,14 +9,17 @@ pub enum Capability {
     FsWrite,
     Env,
     Net,
+    /// Running another program, which can do anything the user can.
+    Process,
 }
 
 impl Capability {
-    const ALL: [Capability; 4] = [
+    const ALL: [Capability; 5] = [
         Capability::FsRead,
         Capability::FsWrite,
         Capability::Env,
         Capability::Net,
+        Capability::Process,
     ];
 
     fn bit(self) -> u8 {
@@ -25,6 +28,7 @@ impl Capability {
             Capability::FsWrite => 2,
             Capability::Env => 4,
             Capability::Net => 8,
+            Capability::Process => 16,
         }
     }
 
@@ -35,6 +39,7 @@ impl Capability {
             Capability::FsWrite => "fs.write",
             Capability::Env => "env",
             Capability::Net => "net",
+            Capability::Process => "process",
         }
     }
 
@@ -45,7 +50,13 @@ impl Capability {
             | "std::fs::read_bytes"
             | "std::fs::exists"
             | "std::fs::list_dir"
-            | "std::fs::walk" => Capability::FsRead,
+            | "std::fs::walk"
+            | "std::fs::size"
+            | "std::fs::modified"
+            | "std::fs::is_dir"
+            | "std::fs::permissions"
+            | "std::fs::read_lines"
+            | "std::fs::glob" => Capability::FsRead,
             "std::table::read_csv"
             | "std::table::read_parquet"
             | "std::table::read_ipc"
@@ -59,10 +70,15 @@ impl Capability {
             | "std::fs::create_dir"
             | "std::fs::remove"
             | "std::fs::copy"
+            | "std::fs::rename"
+            | "std::fs::append"
+            | "std::fs::temp_dir"
+            | "std::fs::temp_file"
             | "std::table::write_csv"
             | "std::table::write_parquet"
             | "std::table::write_ipc" => Capability::FsWrite,
-            "std::env::get" => Capability::Env,
+            "std::env::get" | "std::env::set" => Capability::Env,
+            "std::process::run" | "std::process::run_with" => Capability::Process,
             "std::table::read_flight"
             | "std::table::write_flight"
             | "std::ai::embeddings::OllamaEmbedder::new"
@@ -85,11 +101,16 @@ impl Capability {
 pub struct Caps(u8);
 
 impl Caps {
-    pub const ALL: Caps = Caps(15);
+    pub const ALL: Caps = Caps(31);
     pub const NONE: Caps = Caps(0);
 
     pub fn allows(self, c: Capability) -> bool {
         self.0 & c.bit() != 0
+    }
+
+    /// The same permissions with one capability removed, for the sandboxes that cannot run programs.
+    pub fn without(self, c: Capability) -> Caps {
+        Caps(self.0 & !c.bit())
     }
 
     pub(crate) fn bits(self) -> u8 {
@@ -97,11 +118,11 @@ impl Caps {
     }
 
     pub(crate) fn from_bits(bits: u8) -> Caps {
-        Caps(bits & 15)
+        Caps(bits & 31)
     }
 
     /// Parses the value of `--allow`: words separated by commas, from `fs.read`, `fs.write`,
-    /// `fs` (both), `env`, `net`, `all` and `none`.
+    /// `fs` (both), `env`, `net`, `process`, `all` and `none`.
     pub fn parse(list: &str) -> Result<Caps, String> {
         let mut bits = 0;
         for word in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
@@ -113,7 +134,7 @@ impl Caps {
                     Some(c) => c.bit(),
                     None => {
                         return Err(format!(
-                            "unknown capability `{other}`; write one of: fs.read, fs.write, fs, env, net, all, none"
+                            "unknown capability `{other}`; write one of: fs.read, fs.write, fs, env, net, process, all, none"
                         ));
                     }
                 },

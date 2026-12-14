@@ -4,7 +4,10 @@ name: Release ONNX
 # build with the `onnx` feature (ONNX Runtime linked in, on the CPU). It is made apart from the Release workflow, after it:
 # it adds `telvax-onnx-<target>.tar.gz` to the release and the image tags `<version>-onnx` and `latest-onnx`, so a failure
 # here never holds back a release. It runs when a Release finishes, or by hand for a tag that exists (Actions, Release
-# ONNX, Run workflow). Windows and Intel macOS are not built: ONNX Runtime has no prebuilt library for them in `ort`.
+# ONNX, Run workflow). Windows (x86_64-pc-windows-msvc) is built: `ort` 2.0.0-rc.15 lists prebuilt ONNX Runtime binaries
+# for it in its dist.tsv. Intel macOS is not: `ort` dropped x86_64-apple-darwin in 2.0.0-rc.11 and rc.15 has no prebuilt
+# library for that target; `load-dynamic` would work only if users bring their own Intel ONNX Runtime dylib, which is
+# not a self-contained asset. See https://ort.pyke.io/misc/prebuilt-binaries.
 on:
   workflow_run:
     workflows: [Release]
@@ -56,11 +59,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "" }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "", ext: "", shasum: "shasum -a 256" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "", ext: "", shasum: "shasum -a 256" }
           # The static ONNX Runtime needs ___isPlatformVersionAtLeast, which is in the clang runtime library that Rust does
           # not link (undefined symbol with rust-lld in run 47206241664 and with the linker of Apple in run 47215244298).
-          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, clang_rt: true }
+          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, clang_rt: true, ext: "", shasum: "shasum -a 256" }
+          # `ort` 2.0.0-rc.15 ships prebuilt ONNX Runtime for this target (DirectML EP). Git Bash on the Windows runner
+          # runs the bash steps below; `sha256sum` replaces `shasum` there, and the binaries carry the .exe suffix.
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, lto: "", ext: .exe, shasum: sha256sum }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -101,17 +107,17 @@ jobs:
                   case Err(e):
                       Ok(e)
           PROBE
-          out="$(target/${{ matrix.target }}/dist/telvax run probe.tvx main)"
+          out="$(target/${{ matrix.target }}/dist/telvax${{ matrix.ext }} run probe.tvx main)"
           echo "$out"
           case "$out" in *"is in the telvax-onnx build"*|*"are in the telvax-onnx build"*) echo "::error::std.onnx is not in this build"; exit 1;; esac
       - name: Package
         run: |
           out=target/${{ matrix.target }}/dist
           mkdir dist-onnx
-          cp $out/telvax $out/tvpm dist-onnx/
+          cp "$out/telvax${{ matrix.ext }}" "$out/tvpm${{ matrix.ext }}" dist-onnx/
           name=telvax-onnx-${{ matrix.target }}
-          tar -czf $name.tar.gz -C dist-onnx telvax tvpm
-          shasum -a 256 $name.tar.gz > $name.tar.gz.sha256
+          tar -czf $name.tar.gz -C dist-onnx "telvax${{ matrix.ext }}" "tvpm${{ matrix.ext }}"
+          ${{ matrix.shasum }} $name.tar.gz > $name.tar.gz.sha256
       - name: Add to the release
         run: gh release upload "$TAG" telvax-onnx-${{ matrix.target }}.tar.gz* --clobber --repo "$GITHUB_REPOSITORY"
         env:

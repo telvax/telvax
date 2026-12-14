@@ -1,0 +1,22 @@
+# The honest pipeline: the target is passed to Features.fit only as `target`,
+# never as a feature, and the scoring rule reads only feature columns.
+
+type Row:
+    id: Int
+    age: Int
+    income: Float
+    attrition: Bool
+
+fn baseline(r: Row) -> Float:
+    r.income / 100000.0
+
+fn main() -> Float:
+    let t: Table[Row] = std.table.read_csv("examples/kaggle/leakage-demo/train.csv")
+    let (train, test) = std.ml.split_stratified(t, "attrition", 0.25, 42)
+    let f = std.ml.Features.fit(train, "attrition", ["age", "income"], [])
+    print(f"features: {f.names()}; train {train.len()} test {test.len()}")
+    let y: List[Bool] = std.table.to_rows(test) |> std.iter.map(r => r.attrition)
+    let s: List[Float] = std.table.to_rows(test) |> std.iter.map(baseline)
+    let auc = std.ml.roc_auc(y, s)
+    print(f"honest AUC: {auc:.6f}")
+    auc

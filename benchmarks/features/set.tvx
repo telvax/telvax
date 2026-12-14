@@ -1,0 +1,24 @@
+# The Set benchmark: build a set, look every item up, then do the set algebra.
+# The checksum makes a wrong answer a hard error, whatever the time is.
+fn set_work(n: Int) -> Int:
+    let s: Set[Int] = {}
+    var i = 0
+    while i < n:
+        s.insert(i)
+        i += 1
+    var found = 0
+    i = 0
+    while i < n:
+        if s.contains(i):
+            found += 1
+        i += 1
+    let evens: Set[Int] = {}
+    i = 0
+    while i < n:
+        if i % 2 == 0:
+            evens.insert(i)
+        i += 1
+    let both = s.union(evens)
+    let common = s.intersection(evens)
+    let diff = s.difference(evens)
+    found + std.math.to_int(both.len()) + std.math.to_int(common.len()) + std.math.to_int(diff.len())

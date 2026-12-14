@@ -116,6 +116,7 @@ pub struct Session {
     sink: Sink,
     caps: Caps,
     step_limit: Option<u64>,
+    max_depth: usize,
 }
 
 impl std::fmt::Debug for Session {
@@ -157,6 +158,11 @@ impl Session {
             sink: Sink::Capture(Arc::new(Mutex::new(Vec::new()))),
             caps: Caps::ALL,
             step_limit: None,
+            max_depth: std::env::var("TELVAX_MAX_DEPTH")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(telvax_runtime::DEFAULT_MAX_DEPTH),
         }
     }
 
@@ -176,6 +182,11 @@ impl Session {
     /// Stops an input that runs for more than this many evaluation steps.
     pub fn set_step_limit(&mut self, steps: Option<u64>) {
         self.step_limit = steps;
+    }
+
+    /// How deep calls may go in this session.
+    pub fn set_max_depth(&mut self, depth: usize) {
+        self.max_depth = depth;
     }
 
     /// Forgets every definition and variable.
@@ -489,6 +500,7 @@ impl Session {
         if let Some(steps) = self.step_limit {
             interp.set_step_limit(steps);
         }
+        interp.set_max_depth(self.max_depth);
         interp.set_output(SinkWriter(self.sink.clone()));
         let args: Vec<Value> = self.bindings.iter().map(|b| b.value.clone()).collect();
         let result = interp.call(INPUT, args);
@@ -692,6 +704,7 @@ fn widen(ty: &Ty) -> Ty {
         Ty::Option(t) => Ty::Option(Box::new(widen(t))),
         Ty::Tuple(items) => Ty::Tuple(items.iter().map(widen).collect()),
         Ty::Map(a, b) => Ty::Map(Box::new(widen(a)), Box::new(widen(b))),
+        Ty::Set(t) => Ty::Set(Box::new(widen(t))),
         other => other.clone(),
     }
 }
@@ -700,7 +713,7 @@ fn widen(ty: &Ty) -> Ty {
 fn has_unknown(ty: &Ty) -> bool {
     match ty {
         Ty::Unknown | Ty::IntVar(_) | Ty::FloatVar(_) => matches!(ty, Ty::Unknown),
-        Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) => has_unknown(t),
+        Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => has_unknown(t),
         Ty::Map(a, b) | Ty::Result(a, b) => has_unknown(a) || has_unknown(b),
         Ty::Tuple(items) => items.iter().any(has_unknown),
         Ty::Fn(params, ret) => params.iter().any(has_unknown) || has_unknown(ret),

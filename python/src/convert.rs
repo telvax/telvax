@@ -110,7 +110,7 @@ pub fn py_to_value(interp: &Interp, obj: &Bound<'_, PyAny>, ty: &Ty) -> PyResult
         }
         Ty::Tensor { elem, shape } => tensor_to_value(obj, elem, shape),
         // Same shapes as the JSON form: `"Unit"`, `{"One": value}`, `{"Many": [values..]}`.
-        Ty::Enum(_) | Ty::Option(_) | Ty::Map(..) | Ty::Tuple(_) => {
+        Ty::Enum(_) | Ty::Option(_) | Ty::Map(..) | Ty::Set(..) | Ty::Tuple(_) => {
             let json = py_to_json(obj)?;
             interp.value_from_json(ty, &json).map_err(TelvaxError::new_err)
         }
@@ -229,7 +229,13 @@ pub fn value_to_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
             d.set_item("message", msg.to_string())?;
             d.into_any().unbind()
         }
-        Value::Closure(_) | Value::Func(_) | Value::Native(_) | Value::Task(_) => return Err(TelvaxError::new_err("this value cannot be converted to Python")),
+        Value::Closure(_)
+        | Value::Func(_)
+        | Value::Native(_)
+        | Value::Task(_)
+        | Value::Set(_) => {
+            return Err(TelvaxError::new_err("this value cannot be converted to Python"))
+        },
     })
 }
 
