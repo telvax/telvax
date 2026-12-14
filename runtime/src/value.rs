@@ -377,18 +377,179 @@ impl MapVal {
 }
 
 /// A `Set[T]`: a reference value like `Map`, so copies share the same elements. Membership is a
-/// hash lookup; the key order used by `to_list`, `show` and JSON is built only when it is read.
+/// hash lookup, or a direct bit test when every key so far is a small non-negative `Int`. The key
+/// order used by `to_list`, `show` and JSON is built only when it is read.
 #[derive(Debug, Default)]
 pub struct SetVal(RwLock<SetData>);
 
 /// The hash table behind a `Set`; exposed so set algebra combines two tables directly.
 pub type SetIndex = HashSet<MapKey, std::hash::BuildHasherDefault<NameHasher>>;
 
+/// Non-negative `Int` keys below this bound live in a bitmap instead of the hash table. 2^20 bits
+/// is 128 KiB at the largest, which covers dense id ranges with no hash and no 32-byte `MapKey`.
+const DENSE_LIMIT: i64 = 1 << 20;
+
+/// The bitmap behind a dense `Set[Int]`. It grows with the largest inserted id, so a small set
+/// does not pay for the whole range up front.
+#[derive(Debug, Default)]
+struct DenseSet {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl DenseSet {
+    /// Sets the bit for `i`, returning true when it was not present already.
+    fn insert(&mut self, i: i64) -> bool {
+        let (word, bit) = (i as usize / 64, i as usize % 64);
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
+        }
+        let mask = 1u64 << bit;
+        if self.words[word] & mask != 0 {
+            return false;
+        }
+        self.words[word] |= mask;
+        self.len += 1;
+        true
+    }
+
+    fn contains(&self, i: i64) -> bool {
+        let (word, bit) = (i as usize / 64, i as usize % 64);
+        self.words.get(word).is_some_and(|w| w & (1u64 << bit) != 0)
+    }
+
+    fn remove(&mut self, i: i64) {
+        let (word, bit) = (i as usize / 64, i as usize % 64);
+        if let Some(w) = self.words.get_mut(word) {
+            let mask = 1u64 << bit;
+            if *w & mask != 0 {
+                *w &= !mask;
+                self.len -= 1;
+            }
+        }
+    }
+
+    /// The keys in ascending order, the same order `MapKey::Int` sorts to.
+    fn keys(&self) -> impl Iterator<Item = MapKey> + '_ {
+        self.words.iter().enumerate().flat_map(|(w, word)| {
+            (0..64)
+                .filter(move |b| word & (1u64 << b) != 0)
+                .map(move |b| MapKey::Int((w * 64 + b) as i64))
+        })
+    }
+
+    fn or_with(&mut self, other: &DenseSet) {
+        if self.words.len() < other.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
+        for (w, word) in other.words.iter().enumerate() {
+            self.words[w] |= word;
+        }
+        self.recount();
+    }
+
+    fn and_with(&mut self, other: &DenseSet) {
+        for (w, word) in self.words.iter_mut().enumerate() {
+            *word &= other.words.get(w).copied().unwrap_or(0);
+        }
+        self.recount();
+    }
+
+    fn and_not_with(&mut self, other: &DenseSet) {
+        for (w, word) in self.words.iter_mut().enumerate() {
+            *word &= !other.words.get(w).copied().unwrap_or(0);
+        }
+        self.recount();
+    }
+
+    fn is_subset_of(&self, other: &DenseSet) -> bool {
+        self.words
+            .iter()
+            .enumerate()
+            .all(|(w, word)| *word & !other.words.get(w).copied().unwrap_or(0) == 0)
+    }
+
+    fn recount(&mut self) {
+        self.len = self.words.iter().map(|w| w.count_ones() as usize).sum();
+    }
+}
+
 #[derive(Debug, Default)]
 struct SetData {
-    items: SetIndex,
-    /// `items` in key order, built on demand and thrown away on the next change.
+    /// The general hash table, for every key that is not a dense `Int`.
+    hash: SetIndex,
+    /// Active dense storage, while every key so far is a small non-negative `Int`.
+    dense: Option<DenseSet>,
+    /// Once the hash table is needed the set stays there: a set never mixes the two stores.
+    hash_only: bool,
+    /// The keys in order, built on demand and thrown away on the next change.
     ordered: Option<Vec<MapKey>>,
+}
+
+impl SetData {
+    /// Moves every dense key into the hash table, for good.
+    fn move_to_hash(&mut self) {
+        if let Some(dense) = self.dense.take() {
+            self.hash.extend(dense.keys());
+        }
+        self.hash_only = true;
+    }
+
+    fn insert_key(&mut self, key: MapKey) {
+        self.ordered = None;
+        match key {
+            MapKey::Int(i) if !self.hash_only && (0..DENSE_LIMIT).contains(&i) => {
+                self.dense.get_or_insert_with(DenseSet::default).insert(i);
+            }
+            other => {
+                self.move_to_hash();
+                self.hash.insert(other);
+            }
+        }
+    }
+
+    fn insert_int(&mut self, i: i64) {
+        self.ordered = None;
+        if !self.hash_only && (0..DENSE_LIMIT).contains(&i) {
+            self.dense.get_or_insert_with(DenseSet::default).insert(i);
+        } else {
+            self.move_to_hash();
+            self.hash.insert(MapKey::Int(i));
+        }
+    }
+
+    fn contains_key(&self, key: &MapKey) -> bool {
+        if let MapKey::Int(i) = key
+            && let Some(dense) = &self.dense
+            && (0..DENSE_LIMIT).contains(i)
+        {
+            return dense.contains(*i);
+        }
+        self.hash.contains(key)
+    }
+
+    fn contains_int(&self, i: i64) -> bool {
+        if let Some(dense) = &self.dense
+            && (0..DENSE_LIMIT).contains(&i)
+        {
+            return dense.contains(i);
+        }
+        self.hash.contains(&MapKey::Int(i))
+    }
+
+    fn len(&self) -> usize {
+        match &self.dense {
+            Some(d) => d.len,
+            None => self.hash.len(),
+        }
+    }
+
+    fn keys(&self) -> Vec<MapKey> {
+        match &self.dense {
+            Some(d) => d.keys().collect(),
+            None => self.hash.iter().cloned().collect(),
+        }
+    }
 }
 
 impl SetVal {
@@ -396,62 +557,114 @@ impl SetVal {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, SetData> {
+        self.0.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn insert(&self, item: MapKey) {
-        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
-        data.ordered = None;
-        data.items.insert(item);
+        self.write().insert_key(item);
+    }
+
+    /// Inserts a program value directly: an `Int` takes the bitmap path with no `MapKey`.
+    pub fn insert_value(&self, value: &Value) -> Result<(), String> {
+        match value {
+            Value::Int(i) => {
+                self.write().insert_int(*i);
+                Ok(())
+            }
+            other => {
+                let key = MapKey::from_value(other)?;
+                self.write().insert_key(key);
+                Ok(())
+            }
+        }
     }
 
     /// Inserts a list of program values in one lock and one pass: no intermediate `Vec<MapKey>`.
     pub fn insert_values(&self, items: &[Value]) -> Result<(), String> {
-        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
-        data.ordered = None;
+        let mut data = self.write();
         for item in items {
-            data.items.insert(MapKey::from_value(item)?);
+            match item {
+                Value::Int(i) => data.insert_int(*i),
+                other => {
+                    let key = MapKey::from_value(other)?;
+                    data.insert_key(key);
+                }
+            }
         }
         Ok(())
     }
 
+    pub fn contains_value(&self, value: &Value) -> Result<bool, String> {
+        match value {
+            Value::Int(i) => Ok(self.read().contains_int(*i)),
+            other => {
+                let key = MapKey::from_value(other)?;
+                Ok(self.read().contains_key(&key))
+            }
+        }
+    }
+
     pub fn contains_values(&self, items: &[Value]) -> Result<Vec<bool>, String> {
         let data = self.read();
-        items
-            .iter()
-            .map(|v| MapKey::from_value(v).map(|k| data.items.contains(&k)))
-            .collect()
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            out.push(match item {
+                Value::Int(i) => data.contains_int(*i),
+                other => data.contains_key(&MapKey::from_value(other)?),
+            });
+        }
+        Ok(out)
     }
 
     pub fn count_values(&self, items: &[Value]) -> Result<u64, String> {
         let data = self.read();
         let mut count = 0u64;
         for item in items {
-            count += u64::from(data.items.contains(&MapKey::from_value(item)?));
+            count += u64::from(match item {
+                Value::Int(i) => data.contains_int(*i),
+                other => data.contains_key(&MapKey::from_value(other)?),
+            });
         }
         Ok(count)
     }
 
     /// One write lock for a whole batch, instead of one per item.
     pub fn insert_all(&self, items: impl IntoIterator<Item = MapKey>) {
-        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
-        data.ordered = None;
-        data.items.extend(items);
+        let mut data = self.write();
+        for item in items {
+            data.insert_key(item);
+        }
     }
 
     pub fn remove(&self, item: &MapKey) {
-        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut data = self.write();
         data.ordered = None;
-        data.items.remove(item);
+        match item {
+            MapKey::Int(i)
+                if !data.hash_only && (0..DENSE_LIMIT).contains(i) && data.dense.is_some() =>
+            {
+                if let Some(dense) = data.dense.as_mut() {
+                    dense.remove(*i);
+                }
+            }
+            other => {
+                data.move_to_hash();
+                data.hash.remove(other);
+            }
+        }
     }
 
     pub fn contains(&self, item: &MapKey) -> bool {
-        self.read().items.contains(item)
+        self.read().contains_key(item)
     }
 
     pub fn len(&self) -> usize {
-        self.read().items.len()
+        self.read().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.read().items.is_empty()
+        self.len() == 0
     }
 
     /// The elements in key order, for `to_list`, `show`, JSON and equality.
@@ -462,51 +675,115 @@ impl SetVal {
                 return ordered.clone();
             }
         }
-        let mut data = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut data = self.write();
         if data.ordered.is_none() {
-            let mut ordered: Vec<MapKey> = data.items.iter().cloned().collect();
-            ordered.sort();
+            let mut ordered = data.keys();
+            if data.dense.is_none() {
+                ordered.sort();
+            }
             data.ordered = Some(ordered);
         }
         data.ordered.clone().unwrap_or_default()
     }
 
-    /// Each operation builds one new hash table; it never clones a whole table to then insert it
-    /// into another. Both locks are held for the duration of the operation.
+    /// Puts a dense set in hash form. Both forms hold the same keys in the same order; this makes
+    /// it possible to test that the two representations agree.
+    pub fn force_hash(&self) {
+        self.write().move_to_hash();
+    }
+
+    /// Each operation builds one new set; it never clones a whole table to then insert it into
+    /// another. Both locks are held for the duration of the operation.
     pub fn union(&self, other: &SetVal) -> SetVal {
         let (a, b) = (self.read(), other.read());
-        let mut items =
-            SetIndex::with_capacity_and_hasher(a.items.len() + b.items.len(), Default::default());
-        items.extend(a.items.iter().cloned());
-        items.extend(b.items.iter().cloned());
-        SetVal::from_index(items)
+        if let (Some(x), Some(y)) = (&a.dense, &b.dense) {
+            let mut dense = DenseSet {
+                words: x.words.clone(),
+                len: x.len,
+            };
+            dense.or_with(y);
+            return SetVal::from_dense(dense);
+        }
+        let mut hash = SetIndex::with_capacity_and_hasher(a.len() + b.len(), Default::default());
+        hash.extend(a.hash.iter().cloned());
+        hash.extend(b.hash.iter().cloned());
+        if let Some(d) = &a.dense {
+            hash.extend(d.keys());
+        }
+        if let Some(d) = &b.dense {
+            hash.extend(d.keys());
+        }
+        SetVal::from_index(hash)
     }
 
     pub fn intersection(&self, other: &SetVal) -> SetVal {
         let (a, b) = (self.read(), other.read());
-        let mut items = SetIndex::with_capacity_and_hasher(
-            a.items.len().min(b.items.len()),
-            Default::default(),
-        );
-        items.extend(a.items.iter().filter(|k| b.items.contains(*k)).cloned());
-        SetVal::from_index(items)
+        if let (Some(x), Some(y)) = (&a.dense, &b.dense) {
+            let mut dense = DenseSet {
+                words: x.words.clone(),
+                len: x.len,
+            };
+            dense.and_with(y);
+            return SetVal::from_dense(dense);
+        }
+        let mut hash = SetIndex::with_capacity_and_hasher(a.len().min(b.len()), Default::default());
+        if a.len() <= b.len() {
+            for k in a.keys() {
+                if b.contains_key(&k) {
+                    hash.insert(k);
+                }
+            }
+        } else {
+            for k in b.keys() {
+                if a.contains_key(&k) {
+                    hash.insert(k);
+                }
+            }
+        }
+        SetVal::from_index(hash)
     }
 
     pub fn difference(&self, other: &SetVal) -> SetVal {
         let (a, b) = (self.read(), other.read());
-        let mut items = SetIndex::with_capacity_and_hasher(a.items.len(), Default::default());
-        items.extend(a.items.iter().filter(|k| !b.items.contains(*k)).cloned());
-        SetVal::from_index(items)
+        if let (Some(x), Some(y)) = (&a.dense, &b.dense) {
+            let mut dense = DenseSet {
+                words: x.words.clone(),
+                len: x.len,
+            };
+            dense.and_not_with(y);
+            return SetVal::from_dense(dense);
+        }
+        let mut hash = SetIndex::with_capacity_and_hasher(a.len(), Default::default());
+        for k in a.keys() {
+            if !b.contains_key(&k) {
+                hash.insert(k);
+            }
+        }
+        SetVal::from_index(hash)
     }
 
     pub fn is_subset(&self, other: &SetVal) -> bool {
         let (a, b) = (self.read(), other.read());
-        a.items.iter().all(|k| b.items.contains(k))
+        if let (Some(x), Some(y)) = (&a.dense, &b.dense) {
+            return x.is_subset_of(y);
+        }
+        a.keys().iter().all(|k| b.contains_key(k))
     }
 
-    fn from_index(items: SetIndex) -> SetVal {
+    fn from_index(hash: SetIndex) -> SetVal {
         SetVal(RwLock::new(SetData {
-            items,
+            hash,
+            dense: None,
+            hash_only: true,
+            ordered: None,
+        }))
+    }
+
+    fn from_dense(dense: DenseSet) -> SetVal {
+        SetVal(RwLock::new(SetData {
+            hash: SetIndex::default(),
+            dense: Some(dense),
+            hash_only: false,
             ordered: None,
         }))
     }
@@ -1705,5 +1982,112 @@ mod generator_tests {
         assert_eq!(GeneratorVal::new(1).below(1), 0);
         let g = GeneratorVal::new(5);
         assert_eq!(g.below(0), GeneratorVal::new(5).next_u64());
+    }
+}
+
+#[cfg(test)]
+mod set_tests {
+    use super::{Arc, EnumVal, MapKey, SetVal, StructVal, Value};
+
+    fn set_of(keys: &[MapKey], hash: bool) -> SetVal {
+        let set = SetVal::default();
+        set.insert_all(keys.iter().cloned());
+        if hash {
+            set.force_hash();
+        }
+        set
+    }
+
+    #[test]
+    fn dense_and_hash_hold_the_same_keys_in_the_same_order() {
+        let keys = (0..500).map(MapKey::Int).collect::<Vec<_>>();
+        let dense = set_of(&keys, false);
+        let hash = set_of(&keys, true);
+        assert_eq!(dense.items(), hash.items());
+        assert_eq!(dense.len(), hash.len());
+        assert!(!dense.is_empty());
+        for i in -2..503 {
+            let key = MapKey::Int(i);
+            assert_eq!(dense.contains(&key), hash.contains(&key), "key {i}");
+        }
+        let empty = SetVal::default();
+        assert!(empty.is_empty());
+        assert!(empty.items().is_empty());
+    }
+
+    #[test]
+    fn dense_and_hash_algebra_agrees() {
+        let a = (0..40).map(MapKey::Int).collect::<Vec<_>>();
+        let b = (20..60).map(MapKey::Int).collect::<Vec<_>>();
+        for hash in [false, true] {
+            let (x, y) = (set_of(&a, hash), set_of(&b, hash));
+            let u = x.union(&y);
+            let i = x.intersection(&y);
+            let d = x.difference(&y);
+            assert_eq!(u.items(), (0..60).map(MapKey::Int).collect::<Vec<_>>());
+            assert_eq!(i.items(), (20..40).map(MapKey::Int).collect::<Vec<_>>());
+            assert_eq!(d.items(), (0..20).map(MapKey::Int).collect::<Vec<_>>());
+            assert!(i.is_subset(&x));
+            assert!(!u.is_subset(&x));
+            // Sets share their storage: changing one after algebra leaves the result alone.
+            x.remove(&MapKey::Int(0));
+            assert_eq!(d.len(), 20);
+            assert_eq!(x.len(), 39);
+        }
+    }
+
+    #[test]
+    fn composite_keys_and_out_of_range_ints_take_the_hash_path() {
+        let pair = Value::Tuple(Arc::new(vec![Value::Int(1), Value::str("a")]));
+        let key = MapKey::from_value(&pair).unwrap();
+        let struct_val = Value::Struct(Arc::new(StructVal {
+            name: "Pair".into(),
+            fields: vec![("a".into(), Value::Int(2)), ("b".into(), Value::Bool(true))],
+        }));
+        let struct_key = MapKey::from_value(&struct_val).unwrap();
+        let variant = Value::Enum(Arc::new(EnumVal {
+            name: "Color".into(),
+            variant: "Green".into(),
+            index: 1,
+            fields: Default::default(),
+        }));
+        let variant_key = MapKey::from_value(&variant).unwrap();
+        let keys = vec![
+            key.clone(),
+            struct_key.clone(),
+            variant_key.clone(),
+            MapKey::Int(7),
+            MapKey::Int(-1),
+            MapKey::Int(1 << 30),
+            MapKey::Int(7),
+        ];
+        let dense_then_migrated = SetVal::default();
+        // Start dense, then force a migration with a non-Int key.
+        dense_then_migrated.insert(MapKey::Int(7));
+        dense_then_migrated.insert(MapKey::Int(1 << 30));
+        dense_then_migrated.insert(key.clone());
+        dense_then_migrated.insert(struct_key.clone());
+        dense_then_migrated.insert(variant_key.clone());
+        dense_then_migrated.insert(MapKey::Int(-1));
+        let hash = set_of(&keys, true);
+        assert_eq!(dense_then_migrated.items(), hash.items());
+        for k in &keys {
+            assert_eq!(dense_then_migrated.contains(k), hash.contains(k));
+        }
+        assert!(!dense_then_migrated.contains(&MapKey::Int(8)));
+    }
+
+    #[test]
+    fn value_inserts_take_the_same_path_as_keys() {
+        let values = (0..100).map(Value::Int).collect::<Vec<_>>();
+        let direct = SetVal::default();
+        direct.insert_values(&values).unwrap();
+        let keys = (0..100).map(MapKey::Int).collect::<Vec<_>>();
+        let via_key = set_of(&keys, false);
+        assert_eq!(direct.items(), via_key.items());
+        assert_eq!(direct.count_values(&values).unwrap(), 100);
+        assert!(direct.contains_values(&values).unwrap().iter().all(|b| *b));
+        assert!(direct.contains_value(&Value::Int(7)).unwrap());
+        assert!(!direct.contains_value(&Value::str("x")).unwrap());
     }
 }
