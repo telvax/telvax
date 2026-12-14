@@ -221,10 +221,10 @@ type Reading:
     at: Timestamp
     temp: f64?
 
-fn rolling_total(t: Table[Reading]) -> Table[{ at: Timestamp, temp: f64?, total: f64? }]:
+fn rolling_total(t: Table[Reading]) -> Table[{at: Timestamp, temp: f64?, total: f64?}]:
     t.rolling("total", 7, ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
 
-fn daily(t: Table[Reading]) -> Table[{ at: Timestamp, total: f64 }]:
+fn daily(t: Table[Reading]) -> Table[{at: Timestamp, total: f64}]:
     t.resample_in_zone("at", "1d", "total", "America/New_York", ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
 ```
 
