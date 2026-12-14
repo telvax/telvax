@@ -5423,7 +5423,7 @@ fn paths() -> Text:
     let ext = std.path.with_extension("a/b.txt", "csv")
     let absolute = std.path.absolute("a/../b.txt")
     let ends = absolute.ends_with("b.txt")
-    let isabs = std.path.is_absolute("/tmp/a") and not std.path.is_absolute("a/b")
+    let isabs = std.path.is_absolute(absolute) and not std.path.is_absolute("a/b")
     f"{normalized}|{stem}|{ext}|{isabs}|{ends}"
 "#;
 
