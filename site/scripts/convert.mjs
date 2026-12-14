@@ -143,7 +143,7 @@ function outsideFences(text, fn) {
  * The site page for `page.src`, given the file's text and, if known, the date of its last change. `locale` is
  * given for the page of a translation, with `pages` the ones of `localePages`.
  */
-export function convert(page, text, pages = PAGES, lastUpdated = null, locale = null) {
+export function convert(page, text, pages = PAGES, lastUpdated = null, locale = null, notice = null) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const note = locale ? takeSourceNote(lines) : null;
   let title = page.title;
@@ -163,14 +163,15 @@ export function convert(page, text, pages = PAGES, lastUpdated = null, locale = 
   const front = [
     '---',
     `title: ${JSON.stringify(title)}`,
-    ...(note ? [`description: ${JSON.stringify(note)}`] : []),
+    ...(note ?? notice ? [`description: ${JSON.stringify(note ?? notice)}`] : []),
     `editUrl: ${locale ? locale.url : REPO}/edit/main/${page.src}`,
     ...(page.order === undefined ? [] : [`sidebar:\n  order: ${page.order}`]),
     ...(lastUpdated ? [`lastUpdated: ${lastUpdated}`] : []),
     '---',
     '',
   ].join('\n');
-  return front + body;
+  const banner = notice ? `:::note\n${notice}\n:::\n\n` : '';
+  return front + banner + body;
 }
 
 /**
