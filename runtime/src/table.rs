@@ -1353,6 +1353,7 @@ fn rolling(
     with_cells(t, schema, fields, name, &cells)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rolling_by(
     interp: &Interp,
     t: &TableVal,
@@ -1389,6 +1390,7 @@ fn rolling_by(
     with_cells(t, schema, fields, name, &cells)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resample(
     interp: &Interp,
     t: &TableVal,
@@ -1424,8 +1426,8 @@ fn resample(
     let mut ids: HashMap<String, usize> = HashMap::new();
     let mut starts: Vec<String> = Vec::new();
     let mut groups: Vec<Vec<Value>> = Vec::new();
-    for i in 0..t.rows() {
-        let (key, start) = bucket(keys[i], &iv, tz, date_column)?;
+    for (i, key_value) in keys.iter().enumerate() {
+        let (key, start) = bucket(*key_value, &iv, tz, date_column)?;
         let at = match ids.get(&key) {
             Some(&at) => at,
             None => {
