@@ -289,6 +289,7 @@ fn new_project(dir: &Path, name: &str, lib: bool) -> Res<()> {
         },
         dependencies: Default::default(),
         lint: Default::default(),
+        fmt: None,
     }
     .write(dir)
     .map_err(|e| e.0)?;

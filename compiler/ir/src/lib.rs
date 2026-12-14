@@ -2,7 +2,8 @@
 //!
 //! The native backend covers the numeric core of Telvax: integers, floats and booleans, local
 //! bindings, arithmetic and comparisons, `if`/`else`, early `return` and calls between
-//! functions. Anything else is reported as a diagnostic instead of being miscompiled.
+//! functions. `Text` literals, length, concatenation, equality and ordering are lowered too.
+//! Anything else is reported as a diagnostic instead of being miscompiled.
 //!
 //! Integer arithmetic wraps on overflow, and division by zero is undefined behaviour, unlike the
 //! interpreter which checks both. Build with `--features llvm` (see `scripts/llvm-env.sh`).
