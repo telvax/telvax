@@ -1,18 +1,21 @@
 //! DLPack: the zero-copy exchange protocol spoken by NumPy, PyTorch and JAX.
 //!
-//! The capsule handed out by `Tensor.__dlpack__` holds a `DLManagedTensor` whose
-//! `data` points straight at the Arrow buffer. No framework converts through
-//! NumPy on the way in or out any more.
+//! The capsule handed out by `Tensor.__dlpack__` points straight at the Arrow
+//! buffer. We export `DLManagedTensorVersioned` (DLPack 1.0) by default: legacy
+//! `dltensor` capsules have no way to signal writability and NumPy imports them
+//! as read-only. A consumer asking for `max_version=(0, x)` gets the legacy
+//! struct instead. No framework converts through NumPy on the way in or out.
 //!
 //! # Lifetime and mutability
 //!
 //! * Export (`__dlpack__`) keeps the Arrow array alive with an owner stored in
-//!   the capsule's Rust allocation. The producer's capsule destructor frees it
-//!   only while the capsule is still named `dltensor`. A consumer that adopts
-//!   the buffer renames the capsule to `used_dltensor` and calls the deleter
-//!   itself; the two paths are exclusive, so the memory is freed exactly once.
-//! * Import (`from_dlpack`) renames the producer's capsule to `used_dltensor`
-//!   and keeps a strong reference to it. The producer's destructor therefore
+//!   the capsule's Rust allocation. The capsule destructor frees it only while
+//!   it is still named `dltensor_versioned` / `dltensor`. A consumer that adopts
+//!   the buffer renames it to `used_dltensor_versioned` / `used_dltensor` and
+//!   calls the deleter itself; the two paths are exclusive, so the memory is
+//!   freed exactly once.
+//! * Import (`from_dlpack`) renames the producer's capsule to its `used_...`
+//!   name and keeps a strong reference to it. The producer's destructor therefore
 //!   does nothing; the imported Arrow buffer calls the producer's `deleter`
 //!   when the last Telvax reference goes away. If the producer drops the
 //!   capsule (or the Python object it came from) right after the import, the
@@ -52,7 +55,7 @@ use crate::tensor::{Tensor, data_pointer};
 use crate::{TelvaxError, runtime_err};
 
 /// `kDLCPU` from `dlpack.h`.
-const K_DL_CPU: c_int = 1;
+pub(crate) const K_DL_CPU: c_int = 1;
 /// `kDLInt`, `kDLUInt` and `kDLFloat` from `dlpack.h`.
 const K_DL_INT: u8 = 0;
 const K_DL_UINT: u8 = 1;
@@ -97,13 +100,45 @@ struct DLManagedTensor {
     deleter: DlpackDeleter,
 }
 
-/// What we allocate for an exported capsule: the C struct plus everything its
-/// pointers refer to. `managed` must stay first so the raw capsule pointer is
-/// also a valid `*mut Export`.
+/// `DLManagedTensorVersioned` from DLPack 1.x: the flags carry writability,
+/// which legacy capsules cannot express.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DLPackVersion {
+    major: u32,
+    minor: u32,
+}
+
+type VersionedDeleter = Option<unsafe extern "C" fn(*mut DLManagedTensorVersioned)>;
+
+#[repr(C)]
+struct DLManagedTensorVersioned {
+    version: DLPackVersion,
+    manager_ctx: *mut c_void,
+    deleter: VersionedDeleter,
+    flags: u64,
+    dl_tensor: DLTensor,
+}
+
+/// `DLPACK_FLAG_BITMASK_IS_COPIED` (the producer made a private copy).
+const DLPACK_FLAG_IS_COPIED: u64 = 1 << 1;
+
+/// What we allocate for an exported legacy capsule: the C struct plus
+/// everything its pointers refer to. `managed` must stay first so the raw
+/// capsule pointer is also a valid `*mut Export`.
 #[repr(C)]
 struct Export {
     managed: DLManagedTensor,
     // Keeps the Arrow buffer (and every other reference the tensor holds) alive.
+    _owner: Arc<TensorVal>,
+    shape: Vec<i64>,
+    strides: Vec<i64>,
+}
+
+/// What we allocate for an exported versioned capsule.
+#[repr(C)]
+struct ExportVersioned {
+    managed: DLManagedTensorVersioned,
     _owner: Arc<TensorVal>,
     shape: Vec<i64>,
     strides: Vec<i64>,
@@ -120,24 +155,49 @@ unsafe extern "C" fn export_deleter(ptr: *mut DLManagedTensor) {
     drop(unsafe { Box::from_raw(ptr as *mut Export) });
 }
 
+/// Versioned counterpart of `export_deleter`.
+unsafe extern "C" fn export_deleter_versioned(ptr: *mut DLManagedTensorVersioned) {
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` came from `Box::into_raw` of an `ExportVersioned` with
+    // `managed` first. The DLPack protocol calls the deleter exactly once.
+    drop(unsafe { Box::from_raw(ptr as *mut ExportVersioned) });
+}
+
 /// CPython calls this when an unconsumed capsule is collected. A consumer that
-/// took ownership renamed it to `used_dltensor`; then the capsule is no longer
-/// valid under `dltensor` and the consumer owes the deleter call instead.
+/// took ownership renamed it to `used_dltensor*`; then the capsule is no longer
+/// valid under its exported name and the consumer owes the deleter call instead.
 unsafe extern "C" fn capsule_destructor(capsule: *mut ffi::PyObject) {
-    if unsafe { ffi::PyCapsule_IsValid(capsule, c"dltensor".as_ptr()) } != 0 {
+    if unsafe { ffi::PyCapsule_IsValid(capsule, c"dltensor_versioned".as_ptr()) } != 0 {
+        let ptr = unsafe { ffi::PyCapsule_GetPointer(capsule, c"dltensor_versioned".as_ptr()) }
+            as *mut DLManagedTensorVersioned;
+        // SAFETY: we created this capsule, so its pointer is a boxed
+        // `ExportVersioned`.
+        unsafe { call_versioned_deleter(ptr) };
+    } else if unsafe { ffi::PyCapsule_IsValid(capsule, c"dltensor".as_ptr()) } != 0 {
         let ptr = unsafe { ffi::PyCapsule_GetPointer(capsule, c"dltensor".as_ptr()) } as *mut DLManagedTensor;
-        if !ptr.is_null() {
-            // SAFETY: we created this capsule, so its pointer is a boxed `Export`.
-            unsafe {
-                if let Some(deleter) = (*ptr).deleter {
-                    deleter(ptr);
-                }
-            }
-        }
+        // SAFETY: we created this capsule, so its pointer is a boxed `Export`.
+        unsafe { call_legacy_deleter(ptr) };
     }
     // Looking up a name that no longer matches can set a Python error; a
     // destructor must not leave one pending.
     unsafe { ffi::PyErr_Clear() };
+}
+
+/// Calls a producer's deleter, if any, on a non-null managed tensor.
+unsafe fn call_legacy_deleter(ptr: *mut DLManagedTensor) {
+    // SAFETY: the caller only passes pointers from capsules we created.
+    if !ptr.is_null() && let Some(deleter) = unsafe { (*ptr).deleter } {
+        unsafe { deleter(ptr) };
+    }
+}
+
+unsafe fn call_versioned_deleter(ptr: *mut DLManagedTensorVersioned) {
+    // SAFETY: the caller only passes pointers from capsules we created.
+    if !ptr.is_null() && let Some(deleter) = unsafe { (*ptr).deleter } {
+        unsafe { deleter(ptr) };
+    }
 }
 
 fn dl_dtype(dt: &DataType) -> PyResult<DLDataType> {
@@ -177,10 +237,18 @@ fn arrow_dtype(dt: DLDataType) -> PyResult<(DataType, usize)> {
     Ok(dtype)
 }
 
-/// A `dltensor` capsule over the tensor's own buffer, with no copy.
-pub fn export<'py>(py: Python<'py>, tensor: &Tensor) -> PyResult<Bound<'py, PyCapsule>> {
-    let shape: Vec<i64> = tensor.inner.shape.iter().map(|&d| d as i64).collect();
-    let n: usize = tensor.inner.shape.iter().product();
+/// A DLPack capsule over the tensor's own buffer, with no copy unless the
+/// consumer asked for one. Versioned capsules are the default because legacy
+/// `dltensor` capsules cannot carry a writable flag.
+pub fn export<'py>(py: Python<'py>, tensor: &Tensor, versioned: bool, copy: bool) -> PyResult<Bound<'py, PyCapsule>> {
+    let owner = if copy {
+        let array = owned_copy(&tensor.inner.array);
+        Arc::new(TensorVal::from_array(tensor.inner.shape.clone(), array).map_err(runtime_err)?)
+    } else {
+        tensor.inner.clone()
+    };
+    let shape: Vec<i64> = owner.shape.iter().map(|&d| d as i64).collect();
+    let n: usize = owner.shape.iter().product();
     let mut strides = Vec::with_capacity(shape.len());
     let mut stride = 1i64;
     for &dim in shape.iter().rev() {
@@ -191,49 +259,78 @@ pub fn export<'py>(py: Python<'py>, tensor: &Tensor) -> PyResult<Bound<'py, PyCa
     let data = if n == 0 {
         std::ptr::null_mut()
     } else {
-        data_pointer(&tensor.inner.array)? as *mut c_void
+        data_pointer(&owner.array)? as *mut c_void
     };
-    let mut export = Box::new(Export {
-        managed: DLManagedTensor {
-            dl_tensor: DLTensor {
-                data,
-                device: DLDevice { device_type: K_DL_CPU, device_id: 0 },
-                ndim: shape.len() as c_int,
-                dtype: dl_dtype(tensor.inner.array.data_type())?,
-                shape: std::ptr::null_mut(),
-                strides: std::ptr::null_mut(),
-                byte_offset: 0,
+    let dl_tensor = DLTensor {
+        data,
+        device: DLDevice { device_type: K_DL_CPU, device_id: 0 },
+        ndim: shape.len() as c_int,
+        dtype: dl_dtype(owner.array.data_type())?,
+        shape: std::ptr::null_mut(),
+        strides: std::ptr::null_mut(),
+        byte_offset: 0,
+    };
+    if versioned {
+        let mut export = Box::new(ExportVersioned {
+            managed: DLManagedTensorVersioned {
+                version: DLPackVersion { major: 1, minor: 0 },
+                manager_ctx: std::ptr::null_mut(),
+                deleter: Some(export_deleter_versioned),
+                // No read-only bit: the exported buffer is writable.
+                flags: if copy { DLPACK_FLAG_IS_COPIED } else { 0 },
+                dl_tensor,
             },
-            manager_ctx: std::ptr::null_mut(),
-            deleter: Some(export_deleter),
-        },
-        _owner: tensor.inner.clone(),
-        shape,
-        strides,
-    });
-    export.managed.dl_tensor.shape = export.shape.as_mut_ptr();
-    export.managed.dl_tensor.strides = export.strides.as_mut_ptr();
-    let raw = Box::into_raw(export);
-    // SAFETY: `raw` is a live, aligned boxed `Export`; its first field is the
-    // `DLManagedTensor` the capsule advertises, and its destructor frees it.
-    unsafe {
-        let managed = std::ptr::addr_of_mut!((*raw).managed).cast::<c_void>();
-        PyCapsule::new_with_pointer_and_destructor(
-            py,
-            NonNull::new(managed).expect("boxed Export is non-null"),
-            c"dltensor",
-            Some(capsule_destructor),
-        )
+            _owner: owner,
+            shape,
+            strides,
+        });
+        export.managed.dl_tensor.shape = export.shape.as_mut_ptr();
+        export.managed.dl_tensor.strides = export.strides.as_mut_ptr();
+        let raw = Box::into_raw(export);
+        // SAFETY: `raw` is a live, aligned boxed `ExportVersioned`; its first
+        // field is the C struct the capsule advertises and its destructor frees it.
+        unsafe {
+            let managed = std::ptr::addr_of_mut!((*raw).managed).cast::<c_void>();
+            PyCapsule::new_with_pointer_and_destructor(
+                py,
+                NonNull::new(managed).expect("boxed ExportVersioned is non-null"),
+                c"dltensor_versioned",
+                Some(capsule_destructor),
+            )
+        }
+    } else {
+        let mut export = Box::new(Export {
+            managed: DLManagedTensor {
+                dl_tensor,
+                manager_ctx: std::ptr::null_mut(),
+                deleter: Some(export_deleter),
+            },
+            _owner: owner,
+            shape,
+            strides,
+        });
+        export.managed.dl_tensor.shape = export.shape.as_mut_ptr();
+        export.managed.dl_tensor.strides = export.strides.as_mut_ptr();
+        let raw = Box::into_raw(export);
+        // SAFETY: `raw` is a live, aligned boxed `Export`; its first field is the
+        // `DLManagedTensor` the capsule advertises, and its destructor frees it.
+        unsafe {
+            let managed = std::ptr::addr_of_mut!((*raw).managed).cast::<c_void>();
+            PyCapsule::new_with_pointer_and_destructor(
+                py,
+                NonNull::new(managed).expect("boxed Export is non-null"),
+                c"dltensor",
+                Some(capsule_destructor),
+            )
+        }
     }
 }
 
 /// The object on the other side of an imported capsule. It owns the producer's
-/// `DLManagedTensor` and calls its deleter when the Arrow buffer is released.
-struct ForeignTensor {
-    managed: *mut DLManagedTensor,
-    // Keep the capsule itself alive. After the rename its destructor is a
-    // no-op, so only `drop` below calls the producer's deleter.
-    _capsule: Py<PyCapsule>,
+/// managed tensor and calls its deleter when the Arrow buffer is released.
+enum ForeignTensor {
+    Legacy { managed: *mut DLManagedTensor, _capsule: Py<PyCapsule> },
+    Versioned { managed: *mut DLManagedTensorVersioned, _capsule: Py<PyCapsule> },
 }
 
 // SAFETY: the pointer is only dereferenced inside `Drop`, under the GIL, and
@@ -243,16 +340,22 @@ unsafe impl Sync for ForeignTensor {}
 
 impl Drop for ForeignTensor {
     fn drop(&mut self) {
+        // A producer's deleter often decrefs Python objects. During interpreter
+        // teardown that is impossible, and NumPy's own deleter simply leaks in
+        // that case; do the same instead of panicking in a `Drop`.
+        if unsafe { ffi::Py_IsInitialized() } == 0 {
+            return;
+        }
         // The producer's deleter may touch Python objects, so it needs the GIL
         // even when the last Arrow reference is released off-thread.
         Python::attach(|_| {
-            if !self.managed.is_null() {
-                // SAFETY: the DLPack consumer owns this tensor until it calls
-                // the deleter, which happens exactly once here.
-                unsafe {
-                    if let Some(deleter) = (*self.managed).deleter {
-                        deleter(self.managed);
-                    }
+            // SAFETY: the DLPack consumer owns the managed tensor until it
+            // calls the deleter, which happens exactly once here. The capsule
+            // was renamed, so the producer's own destructor will not do it.
+            unsafe {
+                match *self {
+                    Self::Legacy { managed: ptr, .. } => call_legacy_deleter(ptr),
+                    Self::Versioned { managed: ptr, .. } => call_versioned_deleter(ptr),
                 }
             }
         });
@@ -299,18 +402,35 @@ pub fn import(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: bool) -> PyResult<Te
             .map_err(|_| TelvaxError::new_err("__dlpack__() did not return a PyCapsule"))?
             .clone(),
     };
-    if !capsule.is_valid_checked(Some(c"dltensor")) {
-        return Err(TelvaxError::new_err("expected a DLPack capsule named `dltensor`"));
+    let versioned = capsule.is_valid_checked(Some(c"dltensor_versioned"));
+    let legacy = capsule.is_valid_checked(Some(c"dltensor"));
+    if !versioned && !legacy {
+        return Err(TelvaxError::new_err(
+            "expected a DLPack capsule named `dltensor` or `dltensor_versioned`",
+        ));
     }
-    let ptr = capsule.pointer_checked(Some(c"dltensor"))?.as_ptr() as *mut DLManagedTensor;
-    if ptr.is_null() {
+    let managed_ptr = capsule
+        .pointer_checked(if versioned { Some(c"dltensor_versioned") } else { Some(c"dltensor") })?
+        .as_ptr();
+    if managed_ptr.is_null() {
         return Err(TelvaxError::new_err("null DLPack tensor"));
     }
 
     // Read and validate everything before taking ownership of the tensor.
     // `strides` are in elements, as the DLPack spec requires.
     let (shape, dtype, width, address, n) = unsafe {
-        let t = &(*ptr).dl_tensor;
+        let t: &DLTensor = if versioned {
+            let managed = managed_ptr as *mut DLManagedTensorVersioned;
+            if (*managed).version.major != 1 {
+                return Err(TelvaxError::new_err(format!(
+                    "unsupported DLPack version {}.{} (expected major 1)",
+                    (*managed).version.major, (*managed).version.minor
+                )));
+            }
+            &(*managed).dl_tensor
+        } else {
+            &(*(managed_ptr as *mut DLManagedTensor)).dl_tensor
+        };
         if t.device.device_type != K_DL_CPU {
             return Err(TelvaxError::new_err(format!(
                 "DLPack device type {} is not CPU; Telvax imports CPU DLPack capsules only (no implicit host copy)",
@@ -347,15 +467,25 @@ pub fn import(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: bool) -> PyResult<Te
         (shape, dtype, width, address, n)
     };
 
-    // Ownership of the `DLManagedTensor` moves from the capsule (which the
+    // Ownership of the managed tensor moves from the capsule (which the
     // producer will no longer free) to `ForeignTensor` (which calls deleter).
-    // If the rename fails we leave the capsule untouched and it frees itself.
-    if unsafe { ffi::PyCapsule_SetName(capsule.as_ptr(), c"used_dltensor".as_ptr()) } != 0 {
+    // The exact `used_` name matters: producers only skip their own destructor
+    // when the capsule was renamed to the name they recognise. If the rename
+    // fails we leave the capsule untouched and it frees itself.
+    let used_name = if versioned { c"used_dltensor_versioned" } else { c"used_dltensor" };
+    if unsafe { ffi::PyCapsule_SetName(capsule.as_ptr(), used_name.as_ptr()) } != 0 {
         return Err(PyErr::fetch(py));
     }
-    let owner = Arc::new(AssertUnwindSafe(ForeignTensor {
-        managed: ptr,
-        _capsule: capsule.unbind(),
+    let owner = Arc::new(AssertUnwindSafe(if versioned {
+        ForeignTensor::Versioned {
+            managed: managed_ptr as *mut DLManagedTensorVersioned,
+            _capsule: capsule.unbind(),
+        }
+    } else {
+        ForeignTensor::Legacy {
+            managed: managed_ptr as *mut DLManagedTensor,
+            _capsule: capsule.unbind(),
+        }
     }));
 
     let array: ArrayRef = if n == 0 {

@@ -90,13 +90,18 @@ assert z.data_ptr == src.data_ptr()
 **Lifetime and mutability.** Both directions are zero-copy: there is one buffer,
 so a write from either side is immediately visible on the other (a Telvax tensor
 has no read-only flag; do not write into an imported capsule that the producer
-marks read-only). An exported capsule owns the buffer: if nobody adopts it, the
-capsule's destructor frees it; when a consumer adopts it, the consumer renames
-the capsule to `used_dltensor` and calls our deleter instead — exactly one free.
-On import we rename the producer's capsule and keep a reference to it, then call
-the producer's deleter when the last Telvax reference to the buffer goes away.
-If the producer throws away its capsule or its array right after the import,
-the data is still valid until the Telvax tensor is done with it.
+marks read-only). By default `__dlpack__` exports a versioned
+`dltensor_versioned` capsule (DLPack 1.0, flags 0 = writable); a consumer asking
+for `max_version=(0, x)` gets a legacy `dltensor` capsule, which NumPy imports
+as read-only because the old struct has no writability flag. An exported
+capsule owns the buffer: if nobody adopts it, the capsule's destructor frees
+it; when a consumer adopts it, the consumer renames it to
+`used_dltensor_versioned` / `used_dltensor` and calls our deleter instead —
+exactly one free. On import we rename the producer's capsule and keep a
+reference to it, then call the producer's deleter when the last Telvax
+reference to the buffer goes away. If the producer throws away its capsule or
+its array right after the import, the data is still valid until the Telvax
+tensor is done with it.
 
 Only CPU (`kDLCPU`) capsules are imported and C-contiguous data is required;
 non-CPU devices raise a clear error rather than being copied to the host.

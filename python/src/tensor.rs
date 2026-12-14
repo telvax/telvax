@@ -12,6 +12,7 @@ use arrow::buffer::{Buffer, ScalarBuffer};
 use arrow::datatypes::DataType;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
 use telvax_runtime::TensorVal;
+use pyo3::exceptions::PyBufferError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyCapsule, PyDict, PyList, PyTuple};
 
@@ -266,14 +267,30 @@ impl Tensor {
     /// DLPack capsule over this tensor's buffer (`numpy.from_dlpack`,
     /// `torch.from_dlpack`, `jax.dlpack.from_dlpack` all adopt it without copying).
     ///
-    /// The capsule owns the buffer until it is consumed: a consumer renames it
-    /// to `used_dltensor` and calls the deleter, otherwise our destructor does.
-    /// Writes through either side are visible to both. CPU tensors only: a
-    /// non-`None` `stream` raises `BufferError`.
-    #[pyo3(signature = (stream = None))]
-    fn __dlpack__<'py>(&self, py: Python<'py>, stream: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyCapsule>> {
+    /// A versioned `dltensor_versioned` capsule is exported by default so
+    /// consumers know the buffer is writable; a producer asking for
+    /// `max_version=(0, x)` gets a legacy `dltensor` capsule instead. The
+    /// capsule owns the buffer until it is consumed: a consumer renames it to
+    /// `used_dltensor_versioned` / `used_dltensor` and calls the deleter,
+    /// otherwise our destructor does. Writes through either side are visible
+    /// to both. CPU tensors only: a non-`None` `stream` raises `BufferError`.
+    #[pyo3(signature = (stream = None, *, max_version = None, dl_device = None, copy = None))]
+    fn __dlpack__<'py>(
+        &self,
+        py: Python<'py>,
+        stream: Option<Bound<'py, PyAny>>,
+        max_version: Option<(u32, u32)>,
+        dl_device: Option<(i32, i32)>,
+        copy: Option<bool>,
+    ) -> PyResult<Bound<'py, PyCapsule>> {
         dlpack::check_stream(stream.as_ref())?;
-        dlpack::export(py, self)
+        if let Some((device_type, device_id)) = dl_device
+            && (device_type, device_id) != (dlpack::K_DL_CPU, 0)
+        {
+            return Err(PyBufferError::new_err("a Telvax tensor is on the CPU device (1, 0)"));
+        }
+        let versioned = max_version.map(|(major, _)| major >= 1).unwrap_or(true);
+        dlpack::export(py, self, versioned, copy.unwrap_or(false))
     }
 
     /// `(1, 0)`: `kDLCPU`, device 0. Consumers use this before `__dlpack__`.

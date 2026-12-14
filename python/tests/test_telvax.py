@@ -19,11 +19,24 @@ _CAPI.PyCapsule_GetPointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
 
 
 def capsule_data_ptr(capsule):
-    """`DLTensor::data` (its first field), to check that no copy happened."""
-    assert _CAPI.PyCapsule_GetName(capsule) == b"dltensor"
-    ptr = _CAPI.PyCapsule_GetPointer(capsule, b"dltensor")
+    """`DLTensor::data`, to check that no copy happened.
+
+    A versioned capsule stores `DLTensor` after version/ctx/deleter/flags (32
+    bytes); a legacy one stores it first.
+    """
+    name = _CAPI.PyCapsule_GetName(capsule)
+    assert name in (b"dltensor", b"dltensor_versioned")
+    ptr = _CAPI.PyCapsule_GetPointer(capsule, name)
     assert ptr, "the capsule has no tensor"
+    if name == b"dltensor_versioned":
+        ptr += 32
     return ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value
+
+
+def torch_data_ptr(tensor):
+    """PyTorch exposes `data_ptr` as a method on some builds, a field on others."""
+    ptr = tensor.data_ptr
+    return ptr() if callable(ptr) else ptr
 
 
 PROGRAM = """
@@ -269,11 +282,11 @@ def test_dlpack_round_trip_with_torch(prog):
     torch = pytest.importorskip("torch")
     x = torch.tensor([1.0, 2.0, 3.0, 4.0])
     t = telvax.from_dlpack(x)
-    assert t.data_ptr == x.data_ptr(), "torch -> Telvax without going through NumPy"
+    assert t.data_ptr == torch_data_ptr(x), "torch -> Telvax without going through NumPy"
     assert t.shape == (4,) and t.dtype == "float32"
     assert prog.call("tsum", x) == 10.0, "a torch tensor is a first-class function argument"
     y = torch.from_dlpack(t)
-    assert y.data_ptr() == t.data_ptr(), "Telvax -> torch without copying"
+    assert torch_data_ptr(y) == t.data_ptr, "Telvax -> torch without copying"
     assert y.tolist() == [1.0, 2.0, 3.0, 4.0]
     y[0] = 5.0
     assert t.tolist()[0] == 5.0 and x[0].item() == 5.0

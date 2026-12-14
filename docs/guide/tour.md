@@ -157,10 +157,12 @@ object that exports one. Going out, `np.asarray(t)` uses `__array_interface__` w
 `torch.from_dlpack(t)` and `jax.dlpack.from_dlpack(t)` use the tensor's `__dlpack__` capsule. There
 is one buffer, not two, so a write on either side is immediately visible on the other.
 
-An exported capsule keeps the buffer alive: if nobody adopts it, its destructor frees it; a
-consumer that adopts it renames it to `used_dltensor` and calls the deleter itself, so the buffer
-is freed exactly once. An imported capsule keeps the producer's buffer alive until the last Telvax
-reference is gone, even if the producer drops its own array or capsule right after the import.
+An exported capsule keeps the buffer alive: it is a writable `dltensor_versioned` capsule by
+default (a legacy `dltensor` one on request, which NumPy imports read-only); if nobody adopts it,
+its destructor frees it, while a consumer that adopts it renames it to `used_dltensor_versioned` /
+`used_dltensor` and calls the deleter itself, so the buffer is freed exactly once. An imported
+capsule keeps the producer's buffer alive until the last Telvax reference is gone, even if the
+producer drops its own array or capsule right after the import.
 Only CPU, C-contiguous tensors are exchanged: a device capsule raises instead of being copied to
 the host, and `__dlpack__(stream=...)` is not supported on the CPU.
 
