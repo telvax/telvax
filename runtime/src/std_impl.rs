@@ -863,6 +863,9 @@ pub(crate) fn call_function(
     if path.starts_with("std::sparse::") {
         return crate::sparse::call(path, &args);
     }
+    if path.starts_with("std::vecstore::") {
+        return crate::vecstore::call(interp, path, &args, result);
+    }
     if path.starts_with("std::tensor::") {
         return crate::tensor::call(path, &args, result, interp.quantization(), interp.device());
     }

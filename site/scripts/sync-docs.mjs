@@ -67,6 +67,18 @@ for (const locale of available) {
     fs.writeFileSync(out, pageText);
     console.log(`${locale.repo}/${page.src} -> site/src/content/docs/${page.out}${ext}`);
   }
+  // A page the language does not have: keep the English body, but say so in the language.
+  for (const page of localePages(locale).filter(
+    (p) => !p.text && !p.reference && !p.whatsNew && !pages.some((own) => own.src === p.src)
+  )) {
+    const english = fs.readFileSync(path.join(root, page.src), 'utf8');
+    const out = path.join(content, `${page.out}.md`);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, convert(page, english, PAGES, lastChange(page.src), null, fill(locale.texts.fallback, {})));
+    console.warn(`${locale.repo}/${page.src} is not there; the English page is shown with a notice`);
+    console.log(`${page.src} -> site/src/content/docs/${page.out}.md (English with notice)`);
+  }
+
   // The licenses, in English under a note in the language.
   for (const page of PAGES.filter((p) => p.text)) {
     const out = path.join(content, locale.code, `${page.out}.md`);
