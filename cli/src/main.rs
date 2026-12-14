@@ -20,7 +20,7 @@ const USAGE: &str = "\
 usage:
   telvax check [--json] [--deny-warnings] [file.tvx...]     no file: the package in this directory
   telvax lint <file.tvx> [--allow|--warn|--deny rule]... [--deny-warnings] [--list-rules]
-                                                            unused variables and functions, unreachable cases
+                                                            lint rules; `--list-rules` shows them all
   telvax fmt [--check] [--diff] [file.tvx|dir]...             format in place (`-` reads stdin; no path: this directory)
   telvax migrate [--check] [file.tvx|dir]...                rewrite a program to the next edition (2027-preview)
   telvax schema <file.csv|.parquet|.arrow> [--name Row]      the `type` for the columns of a data file
@@ -1289,9 +1289,31 @@ fn run_program(
     Ok(())
 }
 
+/// The `[fmt]` settings of the project that owns `path`, or the defaults. Each file is formatted
+/// with the settings of its own package, as `telvax lint` does for `[lint]`.
+fn fmt_options_for(path: &str) -> Result<telvax_fmt::Options, CliError> {
+    let project = match telvax_pkg::Project::discover(Path::new(path)) {
+        Ok(p) => p,
+        Err(e) => return failed(e),
+    };
+    let mut options = telvax_fmt::Options::default();
+    if let Some(settings) = project.and_then(|p| p.manifest.fmt) {
+        if let Some(width) = settings.max_width {
+            options.max_width = width;
+        }
+        if let Some(quote) = settings.quote.as_deref() {
+            options.quote = telvax_fmt::QuoteStyle::parse(quote)
+                .map_err(|e| format!("telvax.toml [fmt] quote: {e}"))
+                .or_else(failed)?;
+        }
+    }
+    options.validate().or_else(failed)?;
+    Ok(options)
+}
+
 /// `telvax fmt [--check] [--diff] [path...]`: rewrites files in place, or only reports with
 /// `--check`, or shows what would change with `--diff`. A directory means every `.tvx` file under it;
-/// no path means this directory.
+/// no path means this directory. Line width and quote style come from `[fmt]` in `telvax.toml`.
 fn fmt(args: &[&str]) -> Result<(), CliError> {
     let check = args.contains(&"--check");
     let diff = args.contains(&"--diff");
@@ -1326,12 +1348,18 @@ fn fmt(args: &[&str]) -> Result<(), CliError> {
             let mut src = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut src)
                 .or_else(|e| failed(format!("cannot read stdin: {e}")))?;
-            print!("{}", telvax_fmt::format(&src).or_else(failed)?);
+            let options = fmt_options_for(".")?;
+            print!(
+                "{}",
+                telvax_fmt::format_with(&src, &options).or_else(failed)?
+            );
             continue;
         }
         let src = std::fs::read_to_string(&file)
             .or_else(|e| failed(format!("cannot read `{file}`: {e}")))?;
-        let formatted = telvax_fmt::format(&src).or_else(|e| failed(format!("`{file}`: {e}")))?;
+        let options = fmt_options_for(&file)?;
+        let formatted = telvax_fmt::format_with(&src, &options)
+            .or_else(|e| failed(format!("`{file}`: {e}")))?;
         if formatted == src {
             continue;
         }

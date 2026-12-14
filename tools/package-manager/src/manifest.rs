@@ -13,6 +13,10 @@
 //! [lint]                               # what `telvax lint` does for each rule
 //! unused-variable = "deny"             # allow, warn or deny
 //! unused-function = "allow"
+//!
+//! [fmt]                                # what `telvax fmt` does
+//! max-width = 88                       # wrap past this column (default 200)
+//! quote = "double"                     # preserve, double or single (default preserve)
 //! ```
 
 use std::collections::BTreeMap;
@@ -38,6 +42,18 @@ pub struct Manifest {
     /// The level (`allow`, `warn`, `deny`) of each lint rule, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lint: BTreeMap<String, String>,
+    /// Settings for `telvax fmt`. `None` means the defaults, which reformat no existing file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fmt: Option<FmtSettings>,
+}
+
+/// `[fmt]` in `telvax.toml`. Both fields are optional: an absent one keeps the default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FmtSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,6 +142,20 @@ impl Manifest {
         let m: Manifest = toml::from_str(text)
             .map_err(|e| ManifestError(format!("invalid {MANIFEST}: {}", e.message())))?;
         validate_name(&m.package.name)?;
+        if let Some(fmt) = &m.fmt {
+            if fmt.max_width.is_some_and(|w| w < 20) {
+                return Err(ManifestError(
+                    "invalid telvax.toml [fmt]: max-width must be at least 20".into(),
+                ));
+            }
+            if let Some(q) = &fmt.quote
+                && !matches!(q.as_str(), "preserve" | "double" | "single")
+            {
+                return Err(ManifestError(format!(
+                    "invalid telvax.toml [fmt]: `{q}` is not a quote style; write preserve, double or single"
+                )));
+            }
+        }
         if let Some(edition) = &m.package.edition
             && !EDITIONS.contains(&edition.as_str())
         {

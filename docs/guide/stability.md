@@ -21,6 +21,12 @@ edition 2026 is accepted by every later Telvax that reads edition 2026.
 * **Error messages are not part of it.** The text of a diagnostic, the lint warnings and the output of
   `telvax fmt` for code the formatter used to reject may change. The formatter does not change the
   layout of a program that is already formatted.
+* **Formatting is idempotent, and settings are local to a package.** `telvax fmt` may wrap a line past
+  `[fmt] max-width` in `telvax.toml`, at a comma inside `()`, `[]` or `{}` where a line break is not
+  syntax, and may write text literals with the configured `quote`. Neither changes what a program
+  means, and formatting an already formatted file changes nothing: `fmt --check` on a frozen program
+  still passes with the defaults. Changing a `[fmt]` setting reformats source deliberately, so a
+  package that wants a narrower width runs `telvax fmt` once and commits the result.
 
 ## What is not promised
 

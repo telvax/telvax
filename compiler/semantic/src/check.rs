@@ -715,6 +715,7 @@ impl Checker {
                         }
                         this.imports.insert(local.node.clone(), full.clone());
                         out.imports.push(full);
+                        out.import_spans.push(local.span.clone());
                     };
                 if i.group.is_empty() {
                     if let Some(last) = i.path.last() {
