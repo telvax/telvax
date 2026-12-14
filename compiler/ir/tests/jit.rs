@@ -332,13 +332,6 @@ fn f(s: Text) -> Text:
         ),
         (
             r#"
-fn f(s: Text) -> Bool:
-    s < "a"
-"#,
-            "operator",
-        ),
-        (
-            r#"
 fn f(s: Text) -> Text:
     s.to_uppercase()
 "#,
@@ -1364,6 +1357,55 @@ fn g() -> i32:
             .any(|m| m.contains("`continue` outside of a loop")),
         "{msgs:?}"
     );
+}
+
+/// The native backend now lowers `Text` ordering: it must agree with the interpreter's bytewise
+/// comparison, including the prefix and equal-prefix cases.
+#[test]
+fn text_ordering_matches_the_interpreter() {
+    let src = r#"
+fn lt() -> Bool:
+    "abc" < "abd"
+
+fn le_eq() -> Bool:
+    "abc" <= "abc"
+
+fn le_prefix() -> Bool:
+    "ab" <= "abc"
+
+fn gt() -> Bool:
+    "b" > "a"
+
+fn ge_eq() -> Bool:
+    "bb" >= "bb"
+
+fn not_lt() -> Bool:
+    "z" < "a"
+
+fn unicode() -> Bool:
+    "é" < "ê"
+"#;
+    let h = hir(src);
+    let interp = telvax_runtime::Interp::new(h.clone()).unwrap();
+    for name in [
+        "lt",
+        "le_eq",
+        "le_prefix",
+        "gt",
+        "ge_eq",
+        "not_lt",
+        "unicode",
+    ] {
+        let got = jit_call(&h, name, &[]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let want = interp.call(name, vec![]).unwrap();
+        let expected = match want {
+            telvax_runtime::Value::Bool(b) => JitValue::Bool(b),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(got, expected, "{name}");
+    }
+    assert_eq!(jit(src, "lt", &[]), JitValue::Bool(true));
+    assert_eq!(jit(src, "not_lt", &[]), JitValue::Bool(false));
 }
 
 #[test]
