@@ -1098,7 +1098,7 @@ fn pivot_columns(
     let converter =
         RowConverter::new(vec![SortField::new(idx.data_type().clone())]).map_err(io("pivoting"))?;
     let rows = converter
-        .convert_columns(&[idx.clone()])
+        .convert_columns(std::slice::from_ref(&idx))
         .map_err(io("pivoting"))?;
     let mut groups: HashMap<Vec<u8>, usize> = HashMap::new();
     let mut firsts: Vec<u32> = Vec::new();
