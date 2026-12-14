@@ -47,6 +47,7 @@ prog.call("best", pa.table({"id": [1, 2], "score": pa.array([1.0, 2.0], pa.float
 | Interface | Telvax type | Python side | Cost |
 |---|---|---|---|
 | Arrow PyCapsule (`__arrow_c_array__`, `__arrow_c_stream__`) | `Tensor`, `Table` | PyArrow, Polars, pandas (via Arrow) | zero-copy |
+| DLPack (`__dlpack__`, `telvax.from_dlpack`) | `Tensor` | NumPy, PyTorch, JAX (no NumPy detour) | zero-copy (CPU, C-contiguous) |
 | NumPy array interface (`__array_interface__`) | `Tensor` | NumPy, PyTorch (`torch.from_numpy`) | zero-copy (C-contiguous) |
 | CUDA array interface (`__cuda_array_interface__`) | `DeviceTensor` | PyTorch, CuPy, Numba | GPU pointer passing |
 | PyO3 value conversion | scalars, strings, types you define, `List` | `int`, `float`, `str`, `dict`, `list` | sub-microsecond |
@@ -65,6 +66,47 @@ prog.call("best", pa.table({"id": [1, 2], "score": pa.array([1.0, 2.0], pa.float
   `__cuda_array_interface__` again so the next framework adopts it as is. Telvax has no GPU
   kernels yet, so device tensors cannot be passed to Telvax functions (they raise a clear error).
   The CUDA interface is tested with stand-in objects; it has not run against a physical GPU.
+
+### DLPack: one buffer, no detour through NumPy
+
+`Tensor.__dlpack__` hands out a capsule over the tensor's own Arrow buffer, and
+`telvax.from_dlpack` adopts a capsule from NumPy, PyTorch or JAX the same way.
+`telvax.tensor` also recognises `__dlpack__` directly, so a PyTorch or JAX array
+can be passed to a function without calling `.numpy()` first.
+
+```python
+import numpy as np, torch, jax.numpy as jnp, telvax
+
+t = telvax.tensor(jnp.array([1, 2, 3, 4], dtype=jnp.float32))
+x = torch.from_dlpack(t)                         # shares t's memory
+y = np.from_dlpack(t)                            # shares the same buffer
+src = torch.ones(4)
+z = telvax.from_dlpack(src)                      # shares src's buffer
+
+assert x.data_ptr() == t.data_ptr == y.__array_interface__["data"][0]
+assert z.data_ptr == src.data_ptr()
+```
+
+**Lifetime and mutability.** Both directions are zero-copy: there is one buffer,
+so a write from either side is immediately visible on the other (a Telvax tensor
+has no read-only flag; do not write into an imported capsule that the producer
+marks read-only). By default `__dlpack__` exports a versioned
+`dltensor_versioned` capsule (DLPack 1.0, flags 0 = writable); a consumer asking
+for `max_version=(0, x)` gets a legacy `dltensor` capsule, which NumPy imports
+as read-only because the old struct has no writability flag. An exported
+capsule owns the buffer: if nobody adopts it, the capsule's destructor frees
+it; when a consumer adopts it, the consumer renames it to
+`used_dltensor_versioned` / `used_dltensor` and calls our deleter instead —
+exactly one free. On import we rename the producer's capsule and keep a
+reference to it, then call the producer's deleter when the last Telvax
+reference to the buffer goes away. If the producer throws away its capsule or
+its array right after the import, the data is still valid until the Telvax
+tensor is done with it.
+
+Only CPU (`kDLCPU`) capsules are imported and C-contiguous data is required;
+non-CPU devices raise a clear error rather than being copied to the host.
+`__dlpack__(stream=...)` is refused on CPU tensors (`BufferError`). CUDA capsules
+with the device kept on the Telvax side are not implemented yet.
 
 ## Notebooks
 
