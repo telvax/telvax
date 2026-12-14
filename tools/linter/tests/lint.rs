@@ -168,3 +168,79 @@ fn unknown_rules_and_levels_say_what_to_write() {
     let e = telvax_lint::Level::parse("error").unwrap_err();
     assert!(e.contains("allow, warn or deny"), "{e}");
 }
+
+/// Enables exactly `rules` so the original rules cannot colour a test.
+fn only(src: &str, rules: &[telvax_lint::Rule]) -> Vec<String> {
+    let (ast, _) = telvax_parser::parse(src);
+    let (hir, _) = lower(&ast.unwrap());
+    let mut config = telvax_lint::Config::default();
+    for r in telvax_lint::Rule::ALL {
+        config.set(r, telvax_lint::Level::Allow);
+    }
+    for r in rules {
+        config.set(*r, telvax_lint::Level::Warn);
+    }
+    telvax_lint::lint_with(&hir, &config)
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn every_new_rule_has_a_name_a_description_and_a_default() {
+    assert_eq!(telvax_lint::Rule::ALL.len(), 8);
+    for rule in telvax_lint::Rule::ALL {
+        assert!(!rule.name().is_empty());
+        assert!(!rule.describe().is_empty());
+        assert_eq!(telvax_lint::Rule::parse(rule.name()), Ok(rule));
+    }
+}
+
+#[test]
+fn shadowed_names_are_reported_only_when_enabled() {
+    let src =
+        "fn main() -> Int:\n    let x = 1\n    if True:\n        let x = 2\n        x\n    x\n";
+    assert!(warnings(src).is_empty());
+    assert_eq!(
+        only(src, &[telvax_lint::Rule::ShadowedName]),
+        ["this name shadows a name from an outer scope"]
+    );
+}
+
+#[test]
+fn unused_imports_are_reported_only_when_enabled() {
+    let src = "from std.text import trim, repeat\n\nfn main() -> Text:\n    trim(\" a \")\n";
+    assert_eq!(
+        only(src, &[telvax_lint::Rule::UnusedImport]),
+        ["unused import `std.text.repeat`"]
+    );
+}
+
+#[test]
+fn discarded_results_are_reported_only_when_enabled() {
+    let src =
+        "fn maybe() -> Result[Int, Text]:\n    Ok(1)\n\nfn main() -> Int:\n    maybe()\n    0\n";
+    assert_eq!(
+        only(src, &[telvax_lint::Rule::UnusedResult]),
+        ["the `Result` returned here is never checked"]
+    );
+}
+
+#[test]
+fn constant_comparisons_are_reported_only_when_enabled() {
+    let src = "fn f(x: Int) -> Bool:\n    x == x\n";
+    assert_eq!(
+        only(src, &[telvax_lint::Rule::AlwaysTrueComparison]),
+        ["this comparison is always true"]
+    );
+}
+
+#[test]
+fn unnecessary_vars_are_reported_only_when_enabled() {
+    let src = "fn main() -> Int:\n    var x = 1\n    x\n";
+    let found = only(src, &[telvax_lint::Rule::UnnecessaryVar]);
+    assert_eq!(found, ["`x` is a `var` but is never reassigned"]);
+    let found = with_level(src, "unnecessary-var", "deny");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].is_error());
+}

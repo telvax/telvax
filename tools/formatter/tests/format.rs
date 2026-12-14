@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use telvax_fmt::{format, is_formatted};
+use telvax_fmt::{Options, QuoteStyle, format, format_with, is_formatted, is_formatted_with};
 
 fn examples() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -186,4 +186,74 @@ fn the_unit_value_keeps_its_parentheses_together() {
         fmt("fn f() -> Result[(), Text]:\n    Ok( () )\n"),
         "fn f() -> Result[(), Text]:\n    Ok(())\n"
     );
+}
+
+fn narrow(src: &str) -> String {
+    format_with(
+        src,
+        &Options {
+            max_width: 50,
+            quote: QuoteStyle::Preserve,
+        },
+    )
+    .unwrap_or_else(|e| panic!("cannot format {src:?}: {e}"))
+}
+
+#[test]
+fn the_default_width_leaves_the_bundled_programs_as_they_are() {
+    // The formatter now wraps, but the default is wide enough that nothing in the repository
+    // changes: that is the edition promise in docs/guide/stability.md.
+    assert_eq!(telvax_fmt::DEFAULT_MAX_WIDTH, 200);
+    for path in examples() {
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert!(is_formatted(&src).unwrap(), "{} changed", path.display());
+    }
+}
+
+#[test]
+fn a_narrow_width_wraps_and_is_idempotent() {
+    for src in [
+        "let xs = [100000, 200000, 300000, 400000, 500000]\n",
+        "fn long_name(first: Int, second: Int, third: Int, fourth: Int) -> Int:\n    first\n",
+        "let v = calculate(first, second, third, fourth, fifth, sixth)\n",
+        "type R:\n    a: Int\n    b: Int\n\nfn f() -> R:\n    R(a: 1111111111, b: 2222222222)\n",
+    ] {
+        let once = narrow(src);
+        assert!(once.lines().any(|l| l.len() <= 50), "{once}");
+        let twice = narrow(&once);
+        assert_eq!(once, twice, "not idempotent for {src:?}");
+        let opts = Options {
+            max_width: 50,
+            quote: QuoteStyle::Preserve,
+        };
+        assert!(is_formatted_with(&once, &opts).unwrap());
+    }
+}
+
+#[test]
+fn wrapping_never_adds_or_drops_tokens() {
+    let src =
+        "fn f() -> Int:\n    let xs = [111111, 222222, 333333, 444444, 555555]\n    xs.len()\n";
+    let out = narrow(src);
+    let (a, ea) = telvax_lexer::tokenize(src);
+    let (b, eb) = telvax_lexer::tokenize(&out);
+    assert!(ea.is_empty() && eb.is_empty());
+    assert_eq!(a.len(), b.len());
+    for ((x, _), (y, _)) in a.iter().zip(&b) {
+        assert_eq!(x, y);
+    }
+}
+
+#[test]
+fn quote_style_is_a_setting_not_a_change_of_meaning() {
+    let src = "let a = \"hello\"\nlet b = 'world'\n";
+    let opts = Options {
+        max_width: 200,
+        quote: QuoteStyle::Single,
+    };
+    let once = format_with(src, &opts).unwrap();
+    assert_eq!(once, "let a = 'hello'\nlet b = 'world'\n");
+    assert_eq!(format_with(&once, &opts).unwrap(), once);
+    // With the default (preserve) setting the single quotes stay as they are.
+    assert_eq!(fmt(&once), once);
 }
