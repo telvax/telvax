@@ -100,7 +100,7 @@ pub struct EndpointError {
     pub log: Option<String>,
 }
 
-enum Ctrl {
+pub(crate) enum Ctrl {
     Return(Value),
     Break,
     Continue,
@@ -189,7 +189,7 @@ impl fmt::Debug for Interp {
     }
 }
 
-struct Ctx {
+pub(crate) struct Ctx {
     env: Env,
     depth: usize,
 }
@@ -225,7 +225,7 @@ enum SetLoopOp {
 
 /// A `while` loop over an integer range whose body is only Set operations and counter increments.
 #[derive(Debug)]
-struct SetLoop {
+pub(crate) struct SetLoop {
     var: hir::LocalId,
     bound: hir::LocalId,
     inclusive: bool,
@@ -236,7 +236,7 @@ struct SetLoop {
 /// Recognises the simple membership loops a data program writes. Anything outside this small
 /// grammar (break, other locals, calls with side effects, a closing `else`, ...) is left to the
 /// ordinary evaluator, so the fast path cannot change what a program means.
-fn set_loop(e: &hir::Expr) -> Option<SetLoop> {
+pub(super) fn set_loop(e: &hir::Expr) -> Option<SetLoop> {
     let hir::ExprKind::While { cond, body } = &e.kind else {
         return None;
     };
@@ -265,13 +265,26 @@ fn set_loop(e: &hir::Expr) -> Option<SetLoop> {
         hir::ExprKind::Lit(Lit::Int(i)) => Some(LoopKey::Int(*i as i64)),
         _ => None,
     };
-    fn call(e: &hir::Expr) -> Option<(hir::LocalId, &str, &[hir::Expr])> {
+    // The checker lowers a `Set` method either to a field call or (for `std.set`) to an extern,
+    // with the set as the first argument. Return the receiver, the method and the key expression.
+    fn call(e: &hir::Expr) -> Option<(hir::LocalId, &str, &hir::Expr)> {
         match &e.kind {
             hir::ExprKind::Call { callee, args } => match &callee.kind {
-                hir::ExprKind::Field { base, name } => match &base.kind {
-                    hir::ExprKind::Local(id) => Some((*id, name.as_str(), args.as_slice())),
+                hir::ExprKind::Field { base, name } => match (&base.kind, args.as_slice()) {
+                    (hir::ExprKind::Local(id), [key]) => Some((*id, name.as_str(), key)),
                     _ => None,
                 },
+                hir::ExprKind::Extern(path) => {
+                    let name = match path.joined() {
+                        "std::set::insert" => "insert",
+                        "std::set::contains" => "contains",
+                        _ => return None,
+                    };
+                    match (&args[0].kind, args.as_slice()) {
+                        (hir::ExprKind::Local(id), [_, key]) => Some((*id, name, key)),
+                        _ => None,
+                    }
+                }
                 _ => None,
             },
             _ => None,
@@ -316,10 +329,9 @@ fn set_loop(e: &hir::Expr) -> Option<SetLoop> {
             ops.push(SetLoopOp::Increment);
             continue;
         }
-        if let Some((set, name, args)) = call(expr) {
+        if let Some((set, name, operand)) = call(expr) {
             if name == "insert"
-                && args.len() == 1
-                && let Some(k) = key(&args[0])
+                && let Some(k) = key(operand)
             {
                 ops.push(SetLoopOp::Insert {
                     set: slot(&mut sets, set),
@@ -341,10 +353,9 @@ fn set_loop(e: &hir::Expr) -> Option<SetLoop> {
             return None;
         }
         // `if set.contains(i): found += 1`.
-        if let Some((set, name, args)) = call(cond)
+        if let Some((set, name, operand)) = call(cond)
             && name == "contains"
-            && args.len() == 1
-            && let Some(k) = key(&args[0])
+            && let Some(k) = key(operand)
             && let [hir::Stmt::Expr(count)] = then.stmts.as_slice()
             && let hir::ExprKind::Assign { place, .. } = &count.kind
             && increment(count, place.local)
@@ -390,8 +401,8 @@ fn set_loop(e: &hir::Expr) -> Option<SetLoop> {
         let [hir::Stmt::Expr(insert)] = then.stmts.as_slice() else {
             return None;
         };
-        let (set, name, args) = call(insert)?;
-        if name != "insert" || args.len() != 1 || !matches!(key(&args[0]), Some(LoopKey::Var)) {
+        let (set, name, operand) = call(insert)?;
+        if name != "insert" || !matches!(key(operand), Some(LoopKey::Var)) {
             return None;
         }
         ops.push(SetLoopOp::InsertIfMod {
@@ -1459,7 +1470,7 @@ impl Interp {
 
     /// Runs a recognised Set membership loop in one call, without per-statement dispatch. Returns
     /// `None` when the fast path is not usable, leaving `ctx` untouched for the ordinary evaluator.
-    fn run_set_loop(&self, plan: &SetLoop, ctx: &mut Ctx) -> Option<Result<(), Ctrl>> {
+    pub(super) fn run_set_loop(&self, plan: &SetLoop, ctx: &mut Ctx) -> Option<Result<(), Ctrl>> {
         use std::sync::atomic::Ordering::Relaxed;
         // Instruments and step limits need to see every statement.
         if self.covering.load(Relaxed)
