@@ -14,6 +14,7 @@ const REPO = 'https://github.com/telvax/telvax';
  * `text: true` is a plain text file (a license) shown as it is.
  */
 export const PAGES = [
+  { src: 'docs/guide/install.md', out: 'guide/install', order: 0 },
   { src: 'docs/guide/tour.md', out: 'guide/tour', order: 1 },
   { src: 'docs/guide/use-cases.md', out: 'guide/use-cases', order: 2 },
   { src: 'docs/guide/stability.md', out: 'guide/stability', order: 3 },

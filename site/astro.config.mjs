@@ -59,6 +59,7 @@ export default defineConfig({
       },
       sidebar: [
         // The sections of a language manual: tutorial, library reference, how-tos, language rules.
+        entry('install', 'Install', { slug: 'guide/install' }),
         entry('tutorial', 'Tutorial', { slug: 'guide/tour' }),
         entry('library', 'Library reference', { slug: 'reference/std' }),
         entry('cli', 'Command line', { slug: 'reference/cli' }),

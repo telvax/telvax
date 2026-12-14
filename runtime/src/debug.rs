@@ -186,6 +186,11 @@ pub fn children(v: &Value) -> Vec<(String, Value)> {
             .into_iter()
             .map(|(k, x)| (key_text(&k), x))
             .collect(),
+        Value::Set(s) => s
+            .items()
+            .into_iter()
+            .map(|k| (key_text(&k), k.to_value()))
+            .collect(),
         Value::Struct(s) => s.fields.clone(),
         Value::Enum(e) => e
             .fields

@@ -185,6 +185,7 @@ pub(super) fn expr(it: &Interp, e: &hir::Expr) -> Code {
             Box::new(move |it, ctx| match (op, inner(it, ctx)?) {
                 (UnOp::Neg, Value::Int(i)) => i.checked_neg().map(Value::Int).ok_or_else(overflow),
                 (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
+                (UnOp::BitNot, Value::Int(i)) => Ok(Value::Int(!i)),
                 (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                 (op, v) => fail(format!("cannot apply {op:?} to {}", v.type_name())),
             })

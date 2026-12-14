@@ -16,6 +16,7 @@ A statically typed, compiled language for data, ML pipelines and AI serving.
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-D7FF3F)](#license)
 
 [Documentation](https://telvax.github.io/telvax/) ·
+[Install](docs/guide/install.md) ·
 [Tour](docs/guide/tour.md) ·
 [Standard library](docs/reference/std.md) ·
 [Command line](docs/reference/cli.md) ·
@@ -88,19 +89,10 @@ Each one comes with the commands to run it in [`docs/guide/use-cases.md`](docs/g
 curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.sh | sh
 ```
 
-Nothing opens when it finishes: Telvax is a command-line tool, with no window and no app. The script
-prints one line and puts two programs, `telvax` and `tvpm` (the package manager), in `~/.telvax/bin`.
-On macOS and Linux it does not change your `PATH`, so add the folder yourself (put the line in `~/.zshrc` or `~/.bashrc`
-to keep it) and check:
-
-```sh
-export PATH="$HOME/.telvax/bin:$PATH"
-telvax --version        # prints: telvax, then the version you installed
-```
-
-If the shell answers `command not found: telvax`, the `PATH` line is missing. If there is no binary
-for your system, the script builds from source (needs [Rust](https://rustup.rs)) and `cargo` puts the
-programs in `~/.cargo/bin`. To build by hand: `cargo install --locked --path cli`.
+Then open a new terminal and run `telvax --version`. Telvax is a command-line tool, with no window and no app:
+the script puts `telvax` and `tvpm` (the package manager) in `~/.telvax/bin` and adds that folder to your `PATH`.
+`telvax self update` updates them and `telvax self uninstall` removes them. Options, requirements and other ways
+to install are in [Installing Telvax](docs/guide/install.md).
 
 Two builds are published for each system: the full `telvax` (about 50 MB, with SQL and Parquet)
 and `telvax-lite` (about 10 MB). The lite build has everything else, in-memory tables and CSV

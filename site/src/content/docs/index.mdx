@@ -58,15 +58,9 @@ fn handle(payload: QueryPayload) -> Result[Tensor[f32, 768], Status]:
 curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.sh | sh
 ```
 
-Nothing opens when it finishes: Telvax is a command-line tool, with no window and no app. The script puts
-`telvax` and `tvpm` in `~/.telvax/bin` and, on macOS and Linux, does not change your `PATH`, so add the folder and check:
+Then open a new terminal and run `telvax --version`. Telvax is a command-line tool: no window opens. Requirements,
+options, updating and removing are in [Install](guide/install/).
 
-```sh
-export PATH="$HOME/.telvax/bin:$PATH"
-telvax --version
-```
-
-If there is no binary for your system, the script builds from source (it needs [Rust](https://rustup.rs)).
 On Windows, use PowerShell:
 
 ```powershell
