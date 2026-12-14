@@ -130,6 +130,12 @@ pub enum Ty {
     Map(Box<Ty>, Box<Ty>),
     /// `Set[T]`: unique values with the types a `Map` key has.
     Set(Box<Ty>),
+    /// `VecStore[D, Row]`: a local vector store of `f32` vectors of dimension `D`, with metadata rows
+    /// of `Row`. `D` may be a literal or a type parameter; `Row` is a struct of scalar fields.
+    VecStore {
+        dim: Dim,
+        meta: Box<Ty>,
+    },
     /// `Task[T]`: what an `async fn` returns; `await` runs it and gives the `T`.
     Task(Box<Ty>),
     /// `Cache[Text, V]`: a `std.cache` whose values are `V` (keys are always `Text`).
@@ -206,6 +212,12 @@ impl Ty {
             }
             (Map(k1, v1), Map(k2, v2)) => k1.accepts(k2) && v1.accepts(v2),
             (Set(a), Set(b)) => a.accepts(b),
+            (VecStore { dim: d1, meta: m1 }, VecStore { dim: d2, meta: m2 }) => {
+                (match (d1, d2) {
+                    (Dim::Lit(x), Dim::Lit(y)) => x == y,
+                    _ => true,
+                }) && m1.accepts(m2)
+            }
             (Fn(p1, r1), Fn(p2, r2)) => {
                 p1.len() == p2.len()
                     && p1.iter().zip(p2).all(|(a, b)| a.accepts(b))
@@ -250,6 +262,7 @@ impl fmt::Display for Ty {
             }
             Ty::Map(k, v) => write!(f, "Map[{k}, {v}]"),
             Ty::Set(t) => write!(f, "Set[{t}]"),
+            Ty::VecStore { dim, meta } => write!(f, "VecStore[{dim}, {meta}]"),
             Ty::Fn(params, ret) => {
                 let ps: Vec<_> = params.iter().map(|p| p.to_string()).collect();
                 write!(f, "({}) -> {ret}", ps.join(", "))

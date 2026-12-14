@@ -911,6 +911,8 @@ pub enum Native {
     Bytes(Arc<Vec<u8>>),
     /// A matrix in compressed sparse row form (`std.sparse`).
     Sparse(Arc<crate::sparse::SparseVal>),
+    /// A typed vector store of `f32` vectors with metadata rows (`std.vecstore`).
+    VecStore(Arc<crate::vecstore::VecStoreVal>),
     /// A tensor for or from a model of `std.onnx`.
     OnnxValue(Arc<crate::onnx::OnnxValue>),
     /// A model loaded by ONNX Runtime (`std.onnx.load`, in the telvax-onnx build).

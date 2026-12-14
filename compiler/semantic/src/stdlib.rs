@@ -766,6 +766,204 @@ fn connect(args: &[Ty]) -> Result<Ty, String> {
     Ok(named("PgVectorClient"))
 }
 
+// ---- VecStore: a typed, local vector store ------------------------------------------------
+
+fn vecstore_of(t: &Ty) -> Option<(Dim, Ty)> {
+    match t {
+        Ty::VecStore { dim, meta } => Some((dim.clone(), (**meta).clone())),
+        _ => None,
+    }
+}
+
+/// The receiver of a `VecStore` method, or the open type when the checker cannot know it yet.
+fn want_vecstore(args: &[Ty], i: usize) -> Result<(Dim, Ty), String> {
+    if is_dynamic(&args[i]) {
+        return Ok((Dim::Named("D".into()), Ty::Unknown));
+    }
+    vecstore_of(&args[i]).ok_or_else(|| {
+        format!(
+            "argument {} must be a `VecStore[D, Row]`, found `{}`",
+            i + 1,
+            args[i]
+        )
+    })
+}
+
+/// `Tensor[f32, D]` for a vector of the store's dimension. One of the two may be symbolic.
+fn want_vector(args: &[Ty], i: usize, dim: &Dim) -> Result<(), String> {
+    match want_tensor(args, i)? {
+        None => Ok(()),
+        Some((elem, shape)) => {
+            if !Ty::Prim(Prim::F32).accepts(&elem) {
+                return Err(format!(
+                    "argument {} must be a `Tensor[f32, D]`, found `Tensor[{elem}, ..]`",
+                    i + 1
+                ));
+            }
+            if shape.len() != 1 || !dims_match(dim, &shape[0]) {
+                return Err(format!(
+                    "argument {} must have dimension `{dim}`, found `Tensor[f32, {}]`",
+                    i + 1,
+                    shape
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn vecstore_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::VecStore {
+        dim: Dim::Named("D".into()),
+        meta: Box::new(Ty::Unknown),
+    })
+}
+
+/// `new(dim, metric)` is typed by the annotation: `let s: VecStore[768, Doc] = std.vecstore.new(768, "cosine")`.
+fn vecstore_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    match expected {
+        Ty::VecStore { .. } => Ok(expected.clone()),
+        Ty::Unknown => Ok(Ty::Unknown),
+        _ => Err(
+            "cannot infer the type of `std.vecstore.new`; annotate it, e.g.              `let s: VecStore[768, Doc] = std.vecstore.new(768, \'cosine\')`"
+                .to_string(),
+        ),
+    }
+}
+
+fn vecstore_insert(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let (dim, meta) = want_vecstore(args, 0)?;
+    want_vector(args, 1, &dim)?;
+    if !is_dynamic(&args[2]) && !meta.accepts(&args[2]) {
+        return Err(format!(
+            "argument 3 must be metadata of type `{meta}`, found `{}`",
+            args[2]
+        ));
+    }
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn vecstore_remove(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_vecstore(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::bool())
+}
+
+fn vecstore_len(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_vecstore(args, 0)?;
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn vecstore_metric(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_vecstore(args, 0)?;
+    Ok(s())
+}
+
+fn vecstore_dimension(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_vecstore(args, 0)?;
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn vecstore_search_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    match (i, prev.first()) {
+        (3, Some(Ty::VecStore { meta, .. })) => {
+            Some(Ty::Fn(vec![(**meta).clone()], Box::new(Ty::bool())))
+        }
+        _ => None,
+    }
+}
+
+fn vecstore_search(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() != 3 && args.len() != 4 {
+        return Err(format!("expected 3 or 4 argument(s), found {}", args.len()));
+    }
+    let (dim, meta) = want_vecstore(args, 0)?;
+    want_vector(args, 1, &dim)?;
+    want_int(args, 2)?;
+    if args.len() == 4 {
+        match &args[3] {
+            Ty::Fn(ps, r)
+                if ps.len() == 1
+                    && Ty::bool().accepts(r)
+                    && (is_dynamic(&ps[0]) || meta.accepts(&ps[0])) => {}
+            Ty::Unknown => {}
+            other => {
+                return Err(format!(
+                    "argument 4 must be a filter `(metadata) -> Bool`, found `{other}`"
+                ));
+            }
+        }
+    }
+    Ok(vec_of(Ty::Tuple(vec![Ty::Prim(Prim::F32), meta])))
+}
+
+fn vecstore_save(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_vecstore(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Unit), Box::new(s())))
+}
+
+fn vecstore_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+/// `std.vecstore.load(path)` gives the `Result[VecStore[D, Row], Text]` the context asks for.
+fn vecstore_load_result(args: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    match expected {
+        Ty::Result(inner, e) if matches!(&**inner, Ty::VecStore { .. }) && e.accepts(&s()) => {
+            Ok(expected.clone())
+        }
+        Ty::Unknown => Ok(Ty::Unknown),
+        _ => Err(
+            "cannot infer what the vector store file holds; annotate the result, e.g.              `let s: Result[VecStore[768, Doc], Text] = std.vecstore.load(path)`"
+                .to_string(),
+        ),
+    }
+}
+
+fn vecstore_similarity(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let (a, sa) = want_tensor(args, 0)?.unwrap_or((Ty::Unknown, Vec::new()));
+    let (b, sb) = want_tensor(args, 1)?.unwrap_or((Ty::Unknown, Vec::new()));
+    for elem in [&a, &b] {
+        if !is_dynamic(elem) && !Ty::Prim(Prim::F32).accepts(elem) {
+            return Err(format!(
+                "a similarity needs `Tensor[f32, D]`, found `Tensor[{elem}, ..]`"
+            ));
+        }
+    }
+    if (!sa.is_empty() && !sb.is_empty() && sa.len() != sb.len())
+        || sa.iter().zip(&sb).any(|(x, y)| !dims_match(x, y))
+    {
+        return Err("a similarity needs two vectors of the same dimension".into());
+    }
+    Ok(Ty::Prim(Prim::F32))
+}
+
+/// The deterministic stand-in embedder, the same hashed bag of words the RAG tests use. No capability.
+fn vecstore_embed(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(embedding())
+}
+
 /// Dimension produced by the embedding models supported in the alpha (`nomic-embed-text`).
 pub const EMBEDDING_DIM: u64 = 768;
 
@@ -4295,6 +4493,32 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::http::Status::Unprocessable", sig(status)),
     ("std::http::Status::Internal", sig(status)),
     (
+        "std::vecstore::new",
+        sig_expected(vecstore_new, vecstore_new_result),
+    ),
+    ("std::vecstore::insert", sig(vecstore_insert)),
+    ("std::vecstore::remove", sig(vecstore_remove)),
+    ("std::vecstore::len", sig(vecstore_len)),
+    ("std::vecstore::metric", sig(vecstore_metric)),
+    ("std::vecstore::dim", sig(vecstore_dimension)),
+    (
+        "std::vecstore::search",
+        Sig {
+            check: vecstore_search,
+            hint: vecstore_search_hint,
+            from_expected: None,
+        },
+    ),
+    ("std::vecstore::save", sig(vecstore_save)),
+    (
+        "std::vecstore::load",
+        sig_expected(vecstore_load, vecstore_load_result),
+    ),
+    ("std::vecstore::cosine", sig(vecstore_similarity)),
+    ("std::vecstore::dot", sig(vecstore_similarity)),
+    ("std::vecstore::l2", sig(vecstore_similarity)),
+    ("std::vecstore::embed", sig(vecstore_embed)),
+    (
         "std::ai::embeddings::OllamaEmbedder::new",
         sig(new_embedder),
     ),
@@ -4474,6 +4698,7 @@ const TYPES: &[&str] = &[
     "std::db::postgres::PostgresClient",
     "std::db::pgvector::PgVectorClient",
     "std::db::pgvector::VectorQuery",
+    "std::vecstore::VecStore",
 ];
 
 pub fn function(path: &str) -> Option<Sig> {

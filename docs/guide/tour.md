@@ -302,6 +302,32 @@ fn total_score(path: Text) -> f32:
 (`cargo install telvax --features flight`); the released binaries do not include it, and without it they report
 that. There is a client only, no Flight server.
 
+## Vector search with a typed store
+
+`VecStore[D, Row]` keeps embeddings next to a typed metadata row, locally and without a service.
+`D` is checked before the program runs, as for a tensor, and so is the row type of what you insert.
+`std.vecstore.embed` is the deterministic stand-in embedder (768 dimensions); a live program can
+pass the vector from `OllamaEmbedder.embed` instead.
+
+```telvax
+type Doc:
+    title: Text
+    topic: Text
+
+fn retrieve(question: Text) -> List[(f32, Doc)]:
+    let store: VecStore[768, Doc] = std.vecstore.new(768, "cosine")
+    store.insert(std.vecstore.embed("Telvax types tensor shapes"), Doc(title: "types", topic: "lang"))
+    store.insert(std.vecstore.embed("A vector store keeps embeddings"), Doc(title: "rag", topic: "rag"))
+    let q: Tensor[f32, 768] = std.vecstore.embed(question)
+    store.search(q, 2, d => d.topic == "rag")
+```
+
+`search` gives `(score, Row)` pairs, closest first, with ties in insertion order, so the answer is
+repeatable. `store.remove(id)` removes the id that `insert` gave; `store.len()`, `store.dim()` and
+`store.metric()` read the store back. `store.save(path)` writes a safetensors file and
+`let s: Result[VecStore[768, Doc], Text] = std.vecstore.load(path)` reads it. `cosine`, `dot` and
+`l2` are also available as plain functions on two `Tensor[f32, D]` values.
+
 ## HTTP endpoints
 
 ```telvax ignore
