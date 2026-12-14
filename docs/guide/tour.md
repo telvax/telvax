@@ -150,6 +150,22 @@ fn mean_score(t: Table[Row]) -> f32:
     std.tensor.mean(t.score)  # a zero-copy column
 ```
 
+From Python these tensors cross the boundary without a copy. `telvax.tensor(x)` accepts a NumPy,
+PyTorch or JAX array through `__dlpack__`, PyArrow and Polars through `__arrow_c_array__`, and
+plain numbers through `__array_interface__`; `telvax.from_dlpack(x)` adopts a DLPack capsule or any
+object that exports one. Going out, `np.asarray(t)` uses `__array_interface__` while
+`torch.from_dlpack(t)` and `jax.dlpack.from_dlpack(t)` use the tensor's `__dlpack__` capsule. There
+is one buffer, not two, so a write on either side is immediately visible on the other.
+
+An exported capsule keeps the buffer alive: it is a writable `dltensor_versioned` capsule by
+default (a legacy `dltensor` one on request, which NumPy imports read-only); if nobody adopts it,
+its destructor frees it, while a consumer that adopts it renames it to `used_dltensor_versioned` /
+`used_dltensor` and calls the deleter itself, so the buffer is freed exactly once. An imported
+capsule keeps the producer's buffer alive until the last Telvax reference is gone, even if the
+producer drops its own array or capsule right after the import.
+Only CPU, C-contiguous tensors are exchanged: a device capsule raises instead of being copied to
+the host, and `__dlpack__(stream=...)` is not supported on the CPU.
+
 `std.table.read_csv(path)`, `read_parquet` and `read_ipc` need the result type to be written down
 (`let t: Table[Row] = ...`), as do `std.tensor.zeros()`, `from_vec` and `reshape`.
 
@@ -211,6 +227,93 @@ The functions are `sum` (an `Int` for an integer column, a `Float` for a decimal
 names, as for `select`. An unknown column or function, a column typed `T?`, a sum or mean of text and a result
 column named twice are compile errors. The same query in SQL still works; `group_by` also runs in `telvax-lite`.
 
+### Joins and reshaping
+
+`t.left_join(u, on: [...])`, `t.inner_join(u, on: [...])` and `t.right_join(u, on: [...])` join two
+tables. `on` is a list of column names written in place, present in both tables and of the same
+primitive type. The result row is worked out from both schemas while the program is checked: the
+key appears once, then the other columns of the first table and of the second, in order. A column
+of the second table is `T?` after a left join, and a column of the first one is `T?` after a right
+join, because a row may have no match. A null key never matches, as in SQL.
+
+```telvax
+type Order:
+    id: Int
+    region: Text
+    units: Int
+
+type Region:
+    region: Text
+    manager: Text
+
+fn with_manager(t: Table[Order], u: Table[Region]) -> Table[{id: Int, region: Text, units: Int, manager: Text?}]:
+    t.left_join(u, on: ["region"])
+
+fn only_matched(t: Table[Order], u: Table[Region]) -> u64:
+    t.inner_join(u, on: ["region"]).len()
+```
+
+When a name other than the key is in both tables, pass a suffix (a text written in place) or
+rename the column first: `t.left_join(u, on: ["region"], "_right")` calls the right-hand `units`
+`units_right`. Without one, it is a compile error that names the column. The joins compose with
+`select`, `group_by`, `filter` and the other table methods, and need no SQL string.
+
+`t.pivot(index, column, values, categories)` turns a long table into a wide one: one row per
+index value and one `category_value` column for each category and value column, all of them `T?`
+because an index value need not have every category. `t.melt(ids, values, variable, value_name)`
+does the opposite, one row per input row and value column. Every name is written in place, so the
+result row needs no annotation beyond the one shown here:
+
+```telvax
+type Sale:
+    quarter: Text
+    region: Text
+    units: Int
+
+type Wide:
+    quarter: Text
+    north: Int?
+    south: Int?
+
+fn wide(t: Table[Sale]) -> Table[{quarter: Text, north_units: Int?, south_units: Int?}]:
+    t.pivot("quarter", "region", ["units"], ["north", "south"])
+
+fn long(t: Table[Wide]) -> Table[{quarter: Text, region: Text, units: Int?}]:
+    t.melt(["quarter"], ["north", "south"], "region", "units")
+```
+
+Two rows with the same index and category, an unknown category, mixed value types and a result
+name that is already taken are errors, as they are for `select`.
+
+Time-series work stays typed: `rolling`, `rolling_by` and `resample` pass a list of the rows in a window to a reducer
+and put its result in a named column. The column's type is worked out from the reducer, and a row without a full
+window is null, so the result column is `V?`:
+
+```telvax
+type Reading:
+    at: Timestamp
+    temp: f64?
+
+fn rolling_total(t: Table[Reading]) -> Table[{at: Timestamp, temp: f64?, total: f64?}]:
+    t.rolling("total", 7, ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
+
+fn daily(t: Table[Reading]) -> Table[{at: Timestamp, total: f64}]:
+    t.resample_in_zone("at", "1d", "total", "America/New_York", ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
+```
+
+`rolling_by("total", "at", std.time.duration(86400.0), f)` instead takes the rows in `(t - duration, t]`. `resample`
+reads a `Date` or `Timestamp` column, which must be sorted (otherwise the call is an error naming the column and the
+`sort_by` to use). Its interval is a number and a unit: `s`, `m`, `h`, `d`, `w`, `mo` (`M` also means months).
+`resample_in_zone` takes an IANA zone: its buckets follow the wall clock there, so a day over a DST change is 23 or
+25 hours; an ambiguous wall time takes its first occurrence and a nonexistent one is an error, as in `std.time`.
+The result has the bucket start and the reduced value.
+
+`shift("temp", 1)` moves the column one row down and `diff("temp", 1)` subtracts the value one row back; both leave
+nulls at the start, so the column must be `f64?` to hold them. A null on either side of a `diff` gives null.
+`cum_sum` keeps a null null and does not add it to the running total; `rank` gives the 1-based position of the value
+among the non-null ones, ties taking the smallest rank (pandas' `method="min"`). The DST resample and the row
+operations were checked against pandas 3.1.2 on the same input.
+
 A column typed `T?` may hold empty values: `temp: f64?` reads CSV cells that are empty, Parquet nulls and
 `None` from `from_rows` as `None`, and `t.temp` is then a `List[f64?]` (not a tensor). A column without `?`
 that finds an empty value is an error that names the column and says to write `?`.
@@ -271,6 +374,32 @@ fn total_score(path: Text) -> f32:
 `grpc+tls://host:port` for TLS. Both need the `net` permission and a build with the `flight` feature
 (`cargo install telvax --features flight`); the released binaries do not include it, and without it they report
 that. There is a client only, no Flight server.
+
+## Vector search with a typed store
+
+`VecStore[D, Row]` keeps embeddings next to a typed metadata row, locally and without a service.
+`D` is checked before the program runs, as for a tensor, and so is the row type of what you insert.
+`std.vecstore.embed` is the deterministic stand-in embedder (768 dimensions); a live program can
+pass the vector from `OllamaEmbedder.embed` instead.
+
+```telvax
+type Doc:
+    title: Text
+    topic: Text
+
+fn retrieve(question: Text) -> List[(f32, Doc)]:
+    let store: VecStore[768, Doc] = std.vecstore.new(768, "cosine")
+    store.insert(std.vecstore.embed("Telvax types tensor shapes"), Doc(title: "types", topic: "lang"))
+    store.insert(std.vecstore.embed("A vector store keeps embeddings"), Doc(title: "rag", topic: "rag"))
+    let q: Tensor[f32, 768] = std.vecstore.embed(question)
+    store.search(q, 2, d => d.topic == "rag")
+```
+
+`search` gives `(score, Row)` pairs, closest first, with ties in insertion order, so the answer is
+repeatable. `store.remove(id)` removes the id that `insert` gave; `store.len()`, `store.dim()` and
+`store.metric()` read the store back. `store.save(path)` writes a safetensors file and
+`let s: Result[VecStore[768, Doc], Text] = std.vecstore.load(path)` reads it. `cosine`, `dot` and
+`l2` are also available as plain functions on two `Tensor[f32, D]` values.
 
 ## HTTP endpoints
 

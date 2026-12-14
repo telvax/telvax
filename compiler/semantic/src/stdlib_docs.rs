@@ -90,6 +90,10 @@ pub const MODULES: &[(&str, &str)] = &[
         "`Sparse`, a matrix of `f32` where only the values that are not zero are stored (compressed sparse rows), for text features and other wide data.",
     ),
     (
+        "vecstore",
+        "`VecStore[D, Row]`, a local store of `f32` vectors of dimension `D` with a struct of scalar fields as metadata. Insert, search top-k with an optional metadata filter, remove by id, and save to / load from a safetensors file. It needs no remote service and no capability to be built or queried.",
+    ),
+    (
         "io",
         "Writing to the standard output and the standard error, and reading the standard input.",
     ),
@@ -1082,7 +1086,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::table::from_json",
         "std.table.from_json(values: List[Value]) -> Table[Row]",
-        "A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `\"12.5\"` becomes a `Float`, `12` a `Text`, `\"true\"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and pivot it with `sql`.",
+        "A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `\"12.5\"` becomes a `Float`, `12` a `Text`, `\"true\"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and use `pivot` when the categories are known, or `sql` when they are not.",
     ),
     f(
         "std::table::to_rows",
@@ -1163,6 +1167,31 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::table::group_by",
         "std.table.group_by(t: Table[Row], keys: List[Text], aggregations: List[Text]) -> Table[{...}]",
         "One row per distinct value of the key columns, in order of first appearance, then one column `<column>_<function>` for each aggregation written `column:function`: `sum` (`Int` for an integer column, `Float` for a decimal one), `mean` (`Float`), `min` and `max` (the column type) and `count` (`Int`, any column). Everything is written as text in lists in place, so the result row is worked out from them and needs no annotation. An unknown column or function, a column typed `T?` and a result column named twice are errors.",
+    ),
+    f(
+        "std::table::left_join",
+        "std.table.left_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]\nstd.table.left_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]",
+        "The rows of `t` in order, each with the matching rows of `u`; a row without a match appears once with empty values in every column that came from `u`. `on` is a list of column names written in place, present in both tables and of the same primitive type; a null key never matches, as in SQL. The result row is worked out from the two schemas: the key columns once, from `t`, then the other columns of `t` and of `u`. Columns of `u` are `T?` (even when the source column was required), because a row may have no match. If a name appears in both tables and is not a key, pass a suffix (`t.left_join(u, on: [\"id\"], \"_u\")`) or rename the column first; otherwise it is an error. The methods compose with `select`, `group_by` and the other table methods.",
+    ),
+    f(
+        "std::table::inner_join",
+        "std.table.inner_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]\nstd.table.inner_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]",
+        "Like `left_join`, but a row without a match is dropped and no column becomes optional. Duplicate non-key names still need a suffix or a rename.",
+    ),
+    f(
+        "std::table::right_join",
+        "std.table.right_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]\nstd.table.right_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]",
+        "Like `left_join` with the tables exchanged: the rows of `u` are kept in order, the key comes from `u`, and columns of `t` become `T?`. A suffix applies to columns of `t` that clash with a name in `u`.",
+    ),
+    f(
+        "std::table::pivot",
+        "std.table.pivot(t: Table[Row], index: Text, column: Text, values: List[Text], categories: List[Text]) -> Table[{...}]",
+        "Turns a long table into a wide one: one output row per distinct value of `index` (in order of first appearance), and one column `<category>_<value>` for each category in `categories` and each name in `values`. All four names are written as text in lists in place so the checker can write down the result row. Every generated column is optional, because an index value need not have a row for that category; a pair with two rows is an error (aggregate first with `group_by`), and so is an unknown category at run time or a value column that is not a primitive. The `column` of categories has to be `Text`.",
+    ),
+    f(
+        "std::table::melt",
+        "std.table.melt(t: Table[Row], id: List[Text], value: List[Text], variable: Text, value_name: Text) -> Table[{...}]",
+        "Turns a wide table into a long one: one output row per input row and per name in `value`, in the order the value columns are given. The `id` columns keep their types and values; `variable` is a new `Text` column holding the name of the value column, and `value_name` holds its value (`T?` when any value column can be empty). Every name is written in place, all value columns must hold the same primitive type, and a result name that clashes with an `id` column is an error.",
     ),
     f(
         "std::table::split",
@@ -1664,6 +1693,46 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Learns, from the training rows only, how a row becomes the input of a model: each `numeric` column standardized with its training mean and deviation (a `Date` or `Timestamp` as seconds since 1970, a `Bool` as 1 or 0), then each `categorical` column one-hot with its training classes. `target` names the column the model predicts; giving it as a feature is an error, since the model would read its answer. A column with missing values is an error.",
     ),
     f(
+        "std::table::rolling",
+        "std.table.rolling(t: Table[Row], name: Text, n: Int, f: (window: List[Row]) -> V) -> Table",
+        "A row window of the last `n` rows, ending at the current row. `f` reduces the window; the named column holds its result. The first `n - 1` rows have no full window and are null, so the result column is `V?` (or `V?` when `f` already gives `V?`). The table is already in the order to window by; no time column is read.",
+    ),
+    f(
+        "std::table::rolling_by",
+        "std.table.rolling_by(t: Table[Row], name: Text, time: Text, duration: Duration, f: (window: List[Row]) -> V) -> Table",
+        "A time window of the rows in `(t - duration, t]`, where `t` is the value of the `time` column at the current row. `time` must be a `Date` or `Timestamp` and the table must be sorted by it, or the call is an error naming the column and the `sort_by` to use. `duration` is a `std.time.duration` of seconds; a window always includes the current row. The result column is `V?`.",
+    ),
+    f(
+        "std::table::resample",
+        "std.table.resample(t: Table[Row], time: Text, interval: Text, name: Text, f: (window: List[Row]) -> V) -> Table",
+        "Groups consecutive rows into UTC buckets of `interval` and reduces each bucket with `f`. The interval is a number and a unit: `s`, `m`, `h`, `d`, `w`, `mo` (`M` also means months). The result has two columns: the bucket start, of the same `Date` or `Timestamp` type as `time`, and `name`, of the type `f` gives. Rows with no time are an error, and so is a table not sorted by `time`.",
+    ),
+    f(
+        "std::table::resample_in_zone",
+        "std.table.resample_in_zone(t: Table[Row], time: Text, interval: Text, name: Text, zone: Text, f: (window: List[Row]) -> V) -> Table",
+        "As `std.table.resample`, but the buckets follow the wall clock in the IANA `zone`, so a day at a DST change is 23 or 25 hours, the rule `std.time` uses. An ambiguous wall time takes its first occurrence and a nonexistent one is an error.",
+    ),
+    f(
+        "std::table::shift",
+        "std.table.shift(t: Table[Row], name: Text, n: Int) -> Table",
+        "Moves the named column `n` rows down for a positive `n` (up for a negative one); the cells left empty are null. A column that cannot hold nulls is an error: declare it `V?` first, as pandas' `NaN` is a null here.",
+    ),
+    f(
+        "std::table::diff",
+        "std.table.diff(t: Table[Row], name: Text, n: Int) -> Table",
+        "Replaces the named numeric column with `value - value.shift(n)`. A null on either side gives null; the first `n` rows are null. The column must be able to hold nulls (`Float?` or `Int?`).",
+    ),
+    f(
+        "std::table::cum_sum",
+        "std.table.cum_sum(t: Table[Row], name: Text) -> Table",
+        "The running total of the named numeric column, in row order. A null input stays null and does not add to the total; an Int column gives an Int and a Float one a Float.",
+    ),
+    f(
+        "std::table::rank",
+        "std.table.rank(t: Table[Row], name: Text) -> Table",
+        "Replaces the named column with the rank of its value among the non-null values, from 1, ties taking the smallest rank (pandas' `method=\"min\"`). Nulls stay null.",
+    ),
+    f(
         "std::table::take",
         "std.table.take(t: Table[Row], rows: List[Int]) -> Table[Row]",
         "The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error.",
@@ -2019,6 +2088,72 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.db.pgvector.PgVectorClient.connect(url: Text) -> PgVectorClient",
         "A vector store. With `--live` and a `postgres://` address it uses PostgreSQL with pgvector (needs `net`); otherwise it is a store in memory.",
     ),
+    // ---- vecstore
+    f(
+        "std::vecstore::new",
+        "std.vecstore.new(dim: Int, metric: Text) -> VecStore[D, Row]",
+        "An empty local store of `f32` vectors of dimension `dim`. `metric` is `cosine`, `dot` or `l2`. The dimension and the metadata row type come from the annotation: `let store: VecStore[768, Doc] = std.vecstore.new(768, \"cosine\")`. Both `store.dim()` and `store.metric()` can be read back. Needs no capability.",
+    ),
+    f(
+        "std::vecstore::insert",
+        "std.vecstore.insert(store: VecStore[D, Row], vector: Tensor[f32, D], metadata: Row) -> u64",
+        "Adds one vector and its metadata, and gives the id to `remove`. The vector must have the store's dimension and the metadata must be the row type of the annotation, checked before the program runs. Insertion order breaks ties in a search.",
+    ),
+    f(
+        "std::vecstore::remove",
+        "std.vecstore.remove(store: VecStore[D, Row], id: u64) -> Bool",
+        "Removes the row with this id, if it is there, and says whether one was removed.",
+    ),
+    f(
+        "std::vecstore::len",
+        "std.vecstore.len(store: VecStore[D, Row]) -> u64",
+        "How many vectors the store holds.",
+    ),
+    f(
+        "std::vecstore::metric",
+        "std.vecstore.metric(store: VecStore[D, Row]) -> Text",
+        "The similarity of the store: `cosine`, `dot` or `l2`.",
+    ),
+    f(
+        "std::vecstore::dim",
+        "std.vecstore.dim(store: VecStore[D, Row]) -> u64",
+        "The declared dimension of the vectors.",
+    ),
+    f(
+        "std::vecstore::search",
+        "std.vecstore.search(store: VecStore[D, Row], query: Tensor[f32, D], k: Int) -> List[(f32, Row)]\nstd.vecstore.search(store: VecStore[D, Row], query: Tensor[f32, D], k: Int, filter: (Row) -> Bool) -> List[(f32, Row)]",
+        "The `k` most similar rows, highest score first, as `(score, metadata)` pairs. `filter` keeps only the rows for which it is true. Scores use the store's similarity: cosine and dot are larger when closer, `l2` is the negative distance so it is larger when closer too. Equal scores keep insertion order, so the result is deterministic. Needs no capability.",
+    ),
+    f(
+        "std::vecstore::save",
+        "std.vecstore.save(store: VecStore[D, Row], path: Text) -> Result[(), Text]",
+        "Writes the vectors as an `F32` tensor named `vectors` in a safetensors file; the dimension, similarity, row type and metadata rows are in its `__metadata__`. Needs `fs.write`.",
+    ),
+    f(
+        "std::vecstore::load",
+        "std.vecstore.load(path: Text) -> Result[VecStore[D, Row], Text]",
+        "Reads a file written by `save` as the type in the annotation: `let s: Result[VecStore[768, Doc], Text] = std.vecstore.load(path)`. A file of another format, a newer version or a bad shape is an `Err` that says why. The file holds data only: nothing in it is run. Needs `fs.read`.",
+    ),
+    f(
+        "std::vecstore::cosine",
+        "std.vecstore.cosine(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32",
+        "Cosine similarity of two vectors, from -1 to 1. A zero vector has similarity 0 with everything. The two dimensions must agree.",
+    ),
+    f(
+        "std::vecstore::dot",
+        "std.vecstore.dot(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32",
+        "Dot product of two vectors of the same dimension. The two dimensions must agree.",
+    ),
+    f(
+        "std::vecstore::l2",
+        "std.vecstore.l2(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32",
+        "Negative Euclidean distance, so a larger value means the vectors are closer and the result sorts like `cosine` and `dot`. The two dimensions must agree.",
+    ),
+    f(
+        "std::vecstore::embed",
+        "std.vecstore.embed(text: Text) -> Tensor[f32, 768]",
+        "The offline stand-in embedder: a deterministic, L2-normalised bag of hashed lowercase words from the same function the RAG tests use. Texts that share words get a higher cosine similarity. With a real model, call `OllamaEmbedder.embed(text)` instead and pass its vector to the store. Needs no capability.",
+    ),
 ];
 
 /// What a type of `std` is.
@@ -2130,6 +2265,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::db::pgvector::VectorQuery",
         "A search being built: the value of `search_collection`, `with_vector` and `limit`, and the argument of `execute`.",
+    ),
+    (
+        "std::vecstore::VecStore",
+        "Made by `std.vecstore.new(dim, metric)` with the annotation `VecStore[D, Row]`, or read from a safetensors file by `std.vecstore.load`. `D` is a literal dimension (or a type parameter in a generic function) and `Row` is a struct whose fields are numbers, bools or texts. `insert` takes a `Tensor[f32, D]` and a `Row` and gives an id; `search` gives `(score, Row)` pairs in a deterministic order; `remove`, `len`, `dim` and `metric` read or change it; `save` writes it. Every method works in the interpreter and needs no remote service. The native backend diagnoses a vector store as unsupported.",
     ),
 ];
 
@@ -3217,6 +3356,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("Table", "sample", "See `std.table.sample`."),
     ("Table", "with_column", "See `std.table.with_column`."),
     ("Table", "group_by", "See `std.table.group_by`."),
+    ("Table", "left_join", "See `std.table.left_join`."),
+    ("Table", "inner_join", "See `std.table.inner_join`."),
+    ("Table", "right_join", "See `std.table.right_join`."),
+    ("Table", "pivot", "See `std.table.pivot`."),
+    ("Table", "melt", "See `std.table.melt`."),
+    ("Table", "rolling", "See `std.table.rolling`."),
+    ("Table", "rolling_by", "See `std.table.rolling_by`."),
+    ("Table", "resample", "See `std.table.resample`."),
+    (
+        "Table",
+        "resample_in_zone",
+        "See `std.table.resample_in_zone`.",
+    ),
+    ("Table", "shift", "See `std.table.shift`."),
+    ("Table", "diff", "See `std.table.diff`."),
+    ("Table", "cum_sum", "See `std.table.cum_sum`."),
+    ("Table", "rank", "See `std.table.rank`."),
     ("Tensor", "add", "See `std.tensor.add`."),
     ("Tensor", "sub", "See `std.tensor.sub`."),
     ("Tensor", "mul", "See `std.tensor.mul`."),

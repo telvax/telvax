@@ -379,6 +379,19 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "dropna"
                     | "sample"
                     | "with_column"
+                    | "left_join"
+                    | "inner_join"
+                    | "right_join"
+                    | "pivot"
+                    | "melt"
+                    | "rolling"
+                    | "rolling_by"
+                    | "resample"
+                    | "resample_in_zone"
+                    | "shift"
+                    | "diff"
+                    | "cum_sum"
+                    | "rank"
             ) =>
         {
             Some("table")
@@ -441,6 +454,16 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
             ) =>
         {
             Some("set")
+        }
+        // `VecStore[D, Row]` methods are functions in `std.vecstore`; the receiver is their
+        // first argument, so `store.search(q, k)` is `std.vecstore.search(store, q, k)`.
+        Ty::VecStore { .. }
+            if matches!(
+                name,
+                "insert" | "remove" | "len" | "is_empty" | "search" | "save" | "metric" | "dim"
+            ) =>
+        {
+            Some("vecstore")
         }
         Ty::Vec(_) if name == "join" => Some("string"),
         Ty::Vec(_) if name == "slice" => Some("iter"),
@@ -715,6 +738,7 @@ impl Checker {
                         }
                         this.imports.insert(local.node.clone(), full.clone());
                         out.imports.push(full);
+                        out.import_spans.push(local.span.clone());
                     };
                 if i.group.is_empty() {
                     if let Some(last) = i.path.last() {
@@ -1565,6 +1589,54 @@ impl Checker {
                     Ty::Unknown
                 }
             },
+            // `VecStore[D, Row]`: a local store of f32 vectors of dimension D with metadata rows.
+            // The dimension comes first, written like a tensor shape; `VecStore[D]` leaves the row
+            // type open (it is then checked when values are inserted).
+            "VecStore" => {
+                let dim = match t.args.first() {
+                    Some(ast::TypeArg::Shape(shape)) if shape.len() == 1 => match &shape[0] {
+                        ast::Dim::Lit(0) => {
+                            self.err(
+                                t.span.clone(),
+                                "vector dimensions must be greater than zero",
+                            );
+                            Dim::Lit(0)
+                        }
+                        ast::Dim::Lit(n) => Dim::Lit(*n),
+                        ast::Dim::Named(n) => Dim::Named(n.node.clone()),
+                    },
+                    _ => {
+                        self.err(
+                            t.span.clone(),
+                            "`VecStore` needs a dimension: `VecStore[D, Row]`",
+                        );
+                        Dim::Lit(1)
+                    }
+                };
+                let meta = match t.args.get(1) {
+                    Some(ast::TypeArg::Type(row)) => self.resolve_type(row),
+                    None if t.args.len() == 1 => Ty::Unknown,
+                    _ => {
+                        self.err(
+                            t.span.clone(),
+                            "`VecStore` takes a dimension and a row type: `VecStore[D, Row]`",
+                        );
+                        Ty::Unknown
+                    }
+                };
+                if meta != Ty::Unknown && !matches!(meta, Ty::Struct(_) | Ty::Unknown) {
+                    self.err(
+                        t.span.clone(),
+                        format!(
+                            "a vector store's metadata must be a type with fields, found `{meta}`"
+                        ),
+                    );
+                }
+                Ty::VecStore {
+                    dim,
+                    meta: Box::new(meta),
+                }
+            }
             "Vec" | "Vector" => match type_args.as_slice() {
                 [] if t.args.is_empty() => Ty::Vec(Box::new(Ty::Unknown)),
                 [inner] if t.args.len() == 1 => Ty::Vec(Box::new(self.resolve_type(inner))),
@@ -1855,6 +1927,136 @@ impl Checker {
         Some(out)
     }
 
+    /// A single text written in place (`with_column("name", ..)`, `pivot("quarter", ..)`).
+    fn literal_text(&mut self, e: &hir::Expr, what: &str, example: &str) -> Option<String> {
+        if let hir::ExprKind::Lit(hir::Lit::Str(text)) = &e.kind {
+            Some(text.clone())
+        } else {
+            self.err(
+                e.span.clone(),
+                format!("write {what} as text in place, e.g. `{example}`"),
+            );
+            None
+        }
+    }
+
+    /// The row type of a join, pivot or melt, worked out from the names written in the call and
+    /// the schemas of the tables. The runtime builds the columns from those same rules.
+    fn reshape_type(&mut self, path: &str, args: &[hir::Expr], span: &Span) -> Ty {
+        let Some(first) = args.first() else {
+            return Ty::Unknown;
+        };
+        let Ty::Table(schema) = &first.ty else {
+            return Ty::Unknown;
+        };
+        let Some(fields) = self.struct_fields.get(schema).cloned() else {
+            return Ty::Unknown;
+        };
+        let op = path.rsplit("::").next().unwrap_or(path);
+        let columns = match op {
+            "left_join" | "inner_join" | "right_join" => {
+                let (Some(Ty::Table(other_schema)), Some(keys_expr)) =
+                    (args.get(1).map(|a| &a.ty), args.get(2))
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(other) = self.struct_fields.get(other_schema).cloned() else {
+                    return Ty::Unknown;
+                };
+                let example = format!("t.{op}(u, on: [\"id\"])");
+                let Some(keys) = self.literal_names(keys_expr, "the join keys", &example) else {
+                    return Ty::Unknown;
+                };
+                let names: Vec<String> = keys.into_iter().map(|(name, _)| name).collect();
+                let suffix = match args.get(3) {
+                    Some(e) => match self.literal_text(
+                        e,
+                        "the suffix",
+                        "t.left_join(u, on: [\"id\"], \"_u\")",
+                    ) {
+                        Some(s) => Some(s),
+                        None => return Ty::Unknown,
+                    },
+                    None => None,
+                };
+                let kind = match op {
+                    "left_join" => crate::table_ops::JoinKind::Left,
+                    "right_join" => crate::table_ops::JoinKind::Right,
+                    _ => crate::table_ops::JoinKind::Inner,
+                };
+                crate::table_ops::join(kind, &fields, &other, &names, suffix.as_deref())
+                    .map(|plan| plan.fields)
+            }
+            "pivot" => {
+                let (Some(index_expr), Some(category_expr), Some(values_expr), Some(cats_expr)) =
+                    (args.get(1), args.get(2), args.get(3), args.get(4))
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(index) =
+                    self.literal_text(index_expr, "the index column", "t.pivot(\"quarter\", ..)")
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(category) = self.literal_text(
+                    category_expr,
+                    "the category column",
+                    "t.pivot(\"quarter\", \"region\", ..)",
+                ) else {
+                    return Ty::Unknown;
+                };
+                let example = "t.pivot(\"quarter\", \"region\", [\"units\"], [\"north\"])";
+                let Some(values) = self.literal_names(values_expr, "the value columns", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(categories) = self.literal_names(cats_expr, "the categories", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let values: Vec<String> = values.into_iter().map(|(name, _)| name).collect();
+                let categories: Vec<String> =
+                    categories.into_iter().map(|(name, _)| name).collect();
+                crate::table_ops::pivot(&fields, &index, &category, &values, &categories)
+            }
+            "melt" => {
+                let (Some(id_expr), Some(value_expr), Some(variable_expr), Some(name_expr)) =
+                    (args.get(1), args.get(2), args.get(3), args.get(4))
+                else {
+                    return Ty::Unknown;
+                };
+                let example = "t.melt([\"id\"], [\"north\", \"south\"], \"region\", \"units\")";
+                let Some(ids) = self.literal_names(id_expr, "the id columns", example) else {
+                    return Ty::Unknown;
+                };
+                let Some(values) = self.literal_names(value_expr, "the value columns", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(variable) =
+                    self.literal_text(variable_expr, "the variable column", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let Some(value_name) = self.literal_text(name_expr, "the value column", example)
+                else {
+                    return Ty::Unknown;
+                };
+                let ids: Vec<String> = ids.into_iter().map(|(name, _)| name).collect();
+                let values: Vec<String> = values.into_iter().map(|(name, _)| name).collect();
+                crate::table_ops::melt(&fields, &ids, &values, &variable, &value_name)
+            }
+            _ => return Ty::Unknown,
+        };
+        match columns {
+            Ok(columns) => self.anon_table(columns, span),
+            Err(msg) => {
+                self.err(span.clone(), msg);
+                Ty::Unknown
+            }
+        }
+    }
+
     /// `t.group_by(["region"], ["units:sum", "price:mean"])`: one row per distinct value of the
     /// key columns, then one column `<column>_<function>` for each aggregation. `sum` of an
     /// integer column is an `Int`, of a decimal one a `Float`; `mean` is a `Float`; `min` and
@@ -2076,6 +2278,91 @@ impl Checker {
         self.anon_table(fields, span)
     }
 
+    /// A column name written as text in place, or `None` with a diagnostic.
+    fn literal_column(&mut self, e: &hir::Expr, what: &str) -> Option<String> {
+        let hir::ExprKind::Lit(hir::Lit::Str(name)) = &e.kind else {
+            self.err(
+                e.span.clone(),
+                format!("write the column name as text in place in `{what}`"),
+            );
+            return None;
+        };
+        Some(name.clone())
+    }
+
+    /// The type a window reducer gives back, resolved before it is put in a result row.
+    fn reducer_type(&mut self, e: &hir::Expr) -> Ty {
+        let Ty::Fn(_, ret) = self.resolve(&e.ty) else {
+            return Ty::Unknown;
+        };
+        self.resolve(ret.as_ref())
+    }
+
+    /// `t.rolling("name", n, f)`: the same table, with `name` holding the value `f` gives for
+    /// each window. The first `n - 1` rows have no full window, so the column is `V?` unless `f`
+    /// already gives an `Option`.
+    fn rolling_type(&mut self, args: &[hir::Expr], span: &Span) -> Ty {
+        let (table, name, f) = match args.len() {
+            4 => (&args[0], &args[1], &args[3]),
+            5 => (&args[0], &args[1], &args[4]),
+            _ => return Ty::Unknown,
+        };
+        let Ty::Table(schema) = &table.ty else {
+            return Ty::Unknown;
+        };
+        let Some(mut fields) = self.struct_fields.get(schema).cloned() else {
+            return Ty::Unknown;
+        };
+        let Some(column) = self.literal_column(name, "rolling") else {
+            return Ty::Unknown;
+        };
+        let ret = self.reducer_type(f);
+        let ty = match ret {
+            Ty::Option(_) | Ty::Unknown => ret,
+            other => Ty::Option(Box::new(other)),
+        };
+        if let Some((_, t)) = fields.iter_mut().find(|(n, _)| n == &column) {
+            *t = ty;
+        } else {
+            fields.push((column, ty));
+        }
+        self.anon_table(fields, span)
+    }
+
+    /// `t.resample("time", "1d", "name", f[, zone])`: one row per bucket, with the bucket start
+    /// in a column of the same type as `time` and the reduced value in a column named by `name`.
+    fn resample_type(&mut self, args: &[hir::Expr], span: &Span) -> Ty {
+        let (table, time, name, f) = match args.len() {
+            5 => (&args[0], &args[1], &args[3], &args[4]),
+            6 => (&args[0], &args[1], &args[3], &args[5]),
+            _ => return Ty::Unknown,
+        };
+        let Ty::Table(schema) = &table.ty else {
+            return Ty::Unknown;
+        };
+        let Some(fields) = self.struct_fields.get(schema).cloned() else {
+            return Ty::Unknown;
+        };
+        let Some(time_column) = self.literal_column(time, "resample") else {
+            return Ty::Unknown;
+        };
+        let Some(value_column) = self.literal_column(name, "resample") else {
+            return Ty::Unknown;
+        };
+        let Some((_, time_ty)) = fields.iter().find(|(n, _)| n == &time_column) else {
+            self.err(
+                time.span.clone(),
+                format!("`Table[{schema}]` has no column `{time_column}`"),
+            );
+            return Ty::Unknown;
+        };
+        let value_ty = self.reducer_type(f);
+        self.anon_table(
+            vec![(time_column, time_ty.clone()), (value_column, value_ty)],
+            span,
+        )
+    }
+
     /// Every column of a table must be a primitive (number, bool or string).
     fn check_table_schema(&mut self, sname: &str, span: &Span) {
         let Some(fields) = self.struct_fields.get(sname).cloned() else {
@@ -2174,6 +2461,10 @@ impl Checker {
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| self.resolve(t)).collect()),
             Ty::Map(k, v) => Ty::Map(Box::new(self.resolve(k)), Box::new(self.resolve(v))),
             Ty::Set(t) => Ty::Set(Box::new(self.resolve(t))),
+            Ty::VecStore { dim, meta } => Ty::VecStore {
+                dim: dim.clone(),
+                meta: Box::new(self.resolve(meta)),
+            },
             Ty::Fn(ps, r) => Ty::Fn(
                 ps.iter().map(|p| self.resolve(p)).collect(),
                 Box::new(self.resolve(r)),
@@ -2232,6 +2523,10 @@ impl Checker {
                 Box::new(self.finalize_ty(&v)),
             ),
             Ty::Set(t) => Ty::Set(Box::new(self.finalize_ty(&t))),
+            Ty::VecStore { dim, meta } => Ty::VecStore {
+                dim: dim.clone(),
+                meta: Box::new(self.finalize_ty(&meta)),
+            },
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.finalize_ty(&a)),
                 Box::new(self.finalize_ty(&b)),
@@ -2282,6 +2577,7 @@ impl Checker {
                 self.unify(v1, v2) && ok
             }
             (Ty::Set(a), Ty::Set(b)) => self.unify(a, b),
+            (Ty::VecStore { meta: m1, .. }, Ty::VecStore { meta: m2, .. }) => self.unify(m1, m2),
             (Ty::Result(a1, b1), Ty::Result(a2, b2)) => {
                 let ok = self.unify(a1, a2);
                 self.unify(b1, b2) && ok
@@ -3558,6 +3854,7 @@ impl Checker {
             Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
                 self.has_param(t)
             }
+            Ty::VecStore { meta, .. } => self.has_param(meta),
             Ty::Result(a, b) | Ty::Map(a, b) => self.has_param(a) || self.has_param(b),
             Ty::Tuple(items) => items.iter().any(|t| self.has_param(t)),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_param(p)) || self.has_param(r),
@@ -3579,6 +3876,10 @@ impl Checker {
             Ty::Task(t) => Ty::Task(Box::new(self.subst_params(t, bind))),
             Ty::Cache(t) => Ty::Cache(Box::new(self.subst_params(t, bind))),
             Ty::Set(t) => Ty::Set(Box::new(self.subst_params(t, bind))),
+            Ty::VecStore { dim, meta } => Ty::VecStore {
+                dim: dim.clone(),
+                meta: Box::new(self.subst_params(meta, bind)),
+            },
             Ty::Result(a, b) => Ty::Result(
                 Box::new(self.subst_params(a, bind)),
                 Box::new(self.subst_params(b, bind)),
@@ -4295,6 +4596,7 @@ impl Checker {
             Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
                 self.has_literal_var(&t)
             }
+            Ty::VecStore { meta, .. } => self.has_literal_var(&meta),
             Ty::Result(a, b) | Ty::Map(a, b) => {
                 self.has_literal_var(&a) || self.has_literal_var(&b)
             }
@@ -4313,6 +4615,7 @@ impl Checker {
                 self.type_size(t)
             }
             Ty::Tensor { elem, .. } => self.type_size(elem),
+            Ty::VecStore { meta, .. } => self.type_size(meta),
             Ty::Result(a, b) | Ty::Map(a, b) => sum(&[a, b]),
             Ty::Tuple(items) => items.iter().map(|t| self.type_size(t)).sum(),
             Ty::Fn(params, ret) => {
@@ -5881,7 +6184,9 @@ impl Checker {
                 // A method call: `call` turns it into `std::table::sql(table, ..)`.
                 "sql" | "filter" | "head" | "tail" | "sort_by" | "sort_by_desc" | "concat"
                 | "split" | "select" | "group_by" | "to_rows" | "dropna" | "sample"
-                | "with_column" => Ty::Unknown,
+                | "with_column" | "left_join" | "inner_join" | "right_join" | "pivot" | "melt"
+                | "rolling" | "rolling_by" | "resample" | "resample_in_zone" | "shift" | "diff"
+                | "cum_sum" | "rank" => Ty::Unknown,
                 "is_empty" => Ty::Fn(vec![], Box::new(Ty::bool())),
                 "len" => Ty::Fn(vec![], Box::new(Ty::Prim(Prim::U64))),
                 _ => {
@@ -6451,6 +6756,37 @@ impl Checker {
             && matches!(ty, Ty::Table(_))
         {
             ty = self.with_column_type(&checked, span);
+        }
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && matches!(
+                path.join("::").as_str(),
+                "std::table::left_join"
+                    | "std::table::inner_join"
+                    | "std::table::right_join"
+                    | "std::table::pivot"
+                    | "std::table::melt"
+            )
+            && matches!(ty, Ty::Table(_))
+        {
+            ty = self.reshape_type(&path.join("::"), &checked, span);
+        }
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && matches!(
+                path.join("::").as_str(),
+                "std::table::rolling" | "std::table::rolling_by"
+            )
+            && matches!(ty, Ty::Table(_))
+        {
+            ty = self.rolling_type(&checked, span);
+        }
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && matches!(
+                path.join("::").as_str(),
+                "std::table::resample" | "std::table::resample_in_zone"
+            )
+            && matches!(ty, Ty::Table(_))
+        {
+            ty = self.resample_type(&checked, span);
         }
         // `str(x)` is `f"{x}"`, so a value is written the same way in both.
         if let hir::ExprKind::Extern(path) = &callee.kind

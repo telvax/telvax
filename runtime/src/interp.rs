@@ -100,7 +100,7 @@ pub struct EndpointError {
     pub log: Option<String>,
 }
 
-enum Ctrl {
+pub(crate) enum Ctrl {
     Return(Value),
     Break,
     Continue,
@@ -146,6 +146,8 @@ pub struct Interp {
     caps: std::sync::atomic::AtomicU8,
     /// Remaining evaluation steps; `u64::MAX` means unlimited.
     fuel: std::sync::atomic::AtomicU64,
+    /// The fused Set membership loop fast path, on by default (tests turn it off to compare).
+    set_fastpath: std::sync::atomic::AtomicBool,
     /// How deep calls may go before the interpreter reports a stack overflow.
     max_depth: std::sync::atomic::AtomicUsize,
     quantization: std::sync::atomic::AtomicU8,
@@ -187,9 +189,238 @@ impl fmt::Debug for Interp {
     }
 }
 
-struct Ctx {
+pub(crate) struct Ctx {
     env: Env,
     depth: usize,
+}
+
+/// An int operand of a fused Set loop: the loop variable or a literal.
+#[derive(Debug, Clone, Copy)]
+enum LoopKey {
+    Var,
+    Int(i64),
+}
+
+/// One operation of a fused Set loop. The set receivers are resolved to slots once, before the
+/// loop starts, so the loop body does no name or AST walking.
+#[derive(Debug)]
+enum SetLoopOp {
+    /// `set.insert(key)`.
+    Insert { set: usize, key: LoopKey },
+    /// `if set.contains(key): counter += 1`.
+    CountIfContains {
+        set: usize,
+        key: LoopKey,
+        counter: hir::LocalId,
+    },
+    /// `if var % modulus == remainder: set.insert(var)`.
+    InsertIfMod {
+        set: usize,
+        modulus: i64,
+        remainder: i64,
+    },
+    /// `i += 1`, the loop counter.
+    Increment,
+}
+
+/// A `while` loop over an integer range whose body is only Set operations and counter increments.
+#[derive(Debug)]
+pub(crate) struct SetLoop {
+    var: hir::LocalId,
+    bound: hir::LocalId,
+    inclusive: bool,
+    sets: Vec<hir::LocalId>,
+    ops: Vec<SetLoopOp>,
+}
+
+/// Recognises the simple membership loops a data program writes. Anything outside this small
+/// grammar (break, other locals, calls with side effects, a closing `else`, ...) is left to the
+/// ordinary evaluator, so the fast path cannot change what a program means.
+pub(super) fn set_loop(e: &hir::Expr) -> Option<SetLoop> {
+    let hir::ExprKind::While { cond, body } = &e.kind else {
+        return None;
+    };
+    let (var, bound, inclusive) = match &cond.kind {
+        hir::ExprKind::Binary { op, lhs, rhs } => {
+            let op = match op {
+                BinOp::Lt => false,
+                BinOp::LtEq => true,
+                _ => return None,
+            };
+            let hir::ExprKind::Local(var) = lhs.kind else {
+                return None;
+            };
+            let hir::ExprKind::Local(bound) = rhs.kind else {
+                return None;
+            };
+            (var, bound, op)
+        }
+        _ => return None,
+    };
+    if body.tail.is_some() {
+        return None;
+    }
+    let key = |e: &hir::Expr| match &e.kind {
+        hir::ExprKind::Local(id) if *id == var => Some(LoopKey::Var),
+        hir::ExprKind::Lit(Lit::Int(i)) => Some(LoopKey::Int(*i as i64)),
+        _ => None,
+    };
+    // The checker lowers a `Set` method either to a field call or (for `std.set`) to an extern,
+    // with the set as the first argument. Return the receiver, the method and the key expression.
+    fn call(e: &hir::Expr) -> Option<(hir::LocalId, &str, &hir::Expr)> {
+        match &e.kind {
+            hir::ExprKind::Call { callee, args } => match &callee.kind {
+                hir::ExprKind::Field { base, name } => match (&base.kind, args.as_slice()) {
+                    (hir::ExprKind::Local(id), [key]) => Some((*id, name.as_str(), key)),
+                    _ => None,
+                },
+                hir::ExprKind::Extern(path) => {
+                    let name = match path.joined() {
+                        "std::set::insert" => "insert",
+                        "std::set::contains" => "contains",
+                        _ => return None,
+                    };
+                    match (&args[0].kind, args.as_slice()) {
+                        (hir::ExprKind::Local(id), [_, key]) => Some((*id, name, key)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let increment = |e: &hir::Expr, local: hir::LocalId| match &e.kind {
+        hir::ExprKind::Assign { place, value } => {
+            if !place.projs.is_empty() || place.local != local {
+                return false;
+            }
+            match &value.kind {
+                hir::ExprKind::Binary {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                } => {
+                    matches!(lhs.kind, hir::ExprKind::Local(id) if id == local)
+                        && matches!(rhs.kind, hir::ExprKind::Lit(Lit::Int(1)))
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    let mut sets: Vec<hir::LocalId> = Vec::new();
+    let slot = |sets: &mut Vec<hir::LocalId>, id: hir::LocalId| {
+        if let Some(i) = sets.iter().position(|s| *s == id) {
+            i
+        } else {
+            sets.push(id);
+            sets.len() - 1
+        }
+    };
+    let mut ops = Vec::new();
+    let mut increments = 0;
+    for stmt in &body.stmts {
+        let hir::Stmt::Expr(expr) = stmt else {
+            return None;
+        };
+        if increment(expr, var) {
+            increments += 1;
+            ops.push(SetLoopOp::Increment);
+            continue;
+        }
+        if let Some((set, name, operand)) = call(expr) {
+            if name == "insert"
+                && let Some(k) = key(operand)
+            {
+                ops.push(SetLoopOp::Insert {
+                    set: slot(&mut sets, set),
+                    key: k,
+                });
+                continue;
+            }
+            return None;
+        }
+        let hir::ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        if otherwise.is_some() || then.tail.is_some() {
+            return None;
+        }
+        // `if set.contains(i): found += 1`.
+        if let Some((set, name, operand)) = call(cond)
+            && name == "contains"
+            && let Some(k) = key(operand)
+            && let [hir::Stmt::Expr(count)] = then.stmts.as_slice()
+            && let hir::ExprKind::Assign { place, .. } = &count.kind
+            && increment(count, place.local)
+            && place.local != var
+            && place.local != bound
+        {
+            ops.push(SetLoopOp::CountIfContains {
+                set: slot(&mut sets, set),
+                key: k,
+                counter: place.local,
+            });
+            continue;
+        }
+        // `if i % m == r: set.insert(i)`.
+        let hir::ExprKind::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } = &cond.kind
+        else {
+            return None;
+        };
+        let hir::ExprKind::Binary {
+            op: BinOp::Rem,
+            lhs: left,
+            rhs: modulus,
+        } = &lhs.kind
+        else {
+            return None;
+        };
+        if !matches!(left.kind, hir::ExprKind::Local(id) if id == var) {
+            return None;
+        }
+        let (hir::ExprKind::Lit(Lit::Int(m)), hir::ExprKind::Lit(Lit::Int(r))) =
+            (&modulus.kind, &rhs.kind)
+        else {
+            return None;
+        };
+        let (m, r) = (*m as i64, *r as i64);
+        if m <= 0 || !(0..m).contains(&r) {
+            return None;
+        }
+        let [hir::Stmt::Expr(insert)] = then.stmts.as_slice() else {
+            return None;
+        };
+        let (set, name, operand) = call(insert)?;
+        if name != "insert" || !matches!(key(operand), Some(LoopKey::Var)) {
+            return None;
+        }
+        ops.push(SetLoopOp::InsertIfMod {
+            set: slot(&mut sets, set),
+            modulus: m,
+            remainder: r,
+        });
+    }
+    if increments != 1 {
+        return None;
+    }
+    Some(SetLoop {
+        var,
+        bound,
+        inclusive,
+        sets,
+        ops,
+    })
 }
 
 impl Interp {
@@ -244,6 +475,7 @@ impl Interp {
             live: std::sync::atomic::AtomicBool::new(live),
             caps: std::sync::atomic::AtomicU8::new(caps.bits()),
             fuel: std::sync::atomic::AtomicU64::new(u64::MAX),
+            set_fastpath: std::sync::atomic::AtomicBool::new(true),
             max_depth: std::sync::atomic::AtomicUsize::new(
                 std::env::var("TELVAX_MAX_DEPTH")
                     .ok()
@@ -331,6 +563,13 @@ impl Interp {
     /// a web playground). Unlimited by default.
     pub fn set_step_limit(&self, steps: u64) {
         self.fuel.store(steps, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Turns the fused Set membership loop fast path on or off. Both paths run the same program;
+    /// turning it off is useful to check that a change did not alter the result.
+    pub fn set_set_fastpath(&self, enabled: bool) {
+        self.set_fastpath
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The call depth limit, 2000 by default. Raising it is safe: the native stack grows on demand
@@ -1229,6 +1468,89 @@ impl Interp {
         }
     }
 
+    /// Runs a recognised Set membership loop in one call, without per-statement dispatch. Returns
+    /// `None` when the fast path is not usable, leaving `ctx` untouched for the ordinary evaluator.
+    pub(super) fn run_set_loop(&self, plan: &SetLoop, ctx: &mut Ctx) -> Option<Result<(), Ctrl>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        // Instruments and step limits need to see every statement.
+        if self.covering.load(Relaxed)
+            || self.profiling.load(Relaxed)
+            || self.debugging.load(Relaxed)
+            || self.mocked.load(Relaxed)
+            || self.fuel.load(Relaxed) != u64::MAX
+            || !self.set_fastpath.load(Relaxed)
+        {
+            return None;
+        }
+        let &Value::Int(bound) = ctx.env.get(&plan.bound)? else {
+            return None;
+        };
+        let &Value::Int(mut i) = ctx.env.get(&plan.var)? else {
+            return None;
+        };
+        // Resolve every set once. Every operand is an int, so the operations below cannot fail.
+        let mut sets = Vec::with_capacity(plan.sets.len());
+        for id in &plan.sets {
+            match ctx.env.get(id)? {
+                Value::Set(s) => sets.push(s.clone()),
+                _ => return None,
+            }
+        }
+        let mut counters: Vec<(hir::LocalId, i64)> = Vec::new();
+        for op in &plan.ops {
+            if let SetLoopOp::CountIfContains { counter, .. } = op
+                && *counter != plan.var
+                && *counter != plan.bound
+                && !counters.iter().any(|(c, _)| c == counter)
+            {
+                let Value::Int(v) = ctx.env.get(counter)? else {
+                    return None;
+                };
+                counters.push((*counter, *v));
+            }
+        }
+        let int = |k: LoopKey, i: i64| {
+            Value::Int(match k {
+                LoopKey::Var => i,
+                LoopKey::Int(n) => n,
+            })
+        };
+        loop {
+            if i > bound || (!plan.inclusive && i == bound) {
+                break;
+            }
+            for op in &plan.ops {
+                match *op {
+                    SetLoopOp::Insert { set, key } => {
+                        let _ = sets[set].insert_value(&int(key, i));
+                    }
+                    SetLoopOp::CountIfContains { set, key, counter } => {
+                        if sets[set].contains_value(&int(key, i)).unwrap_or(false)
+                            && let Some((_, v)) = counters.iter_mut().find(|(c, _)| *c == counter)
+                        {
+                            *v += 1;
+                        }
+                    }
+                    SetLoopOp::InsertIfMod {
+                        set,
+                        modulus,
+                        remainder,
+                    } => {
+                        if i % modulus == remainder {
+                            let _ = sets[set].insert_value(&Value::Int(i));
+                        }
+                    }
+                    SetLoopOp::Increment => i += 1,
+                }
+            }
+        }
+        ctx.env.insert(plan.var, Value::Int(i));
+        for (id, value) in counters {
+            ctx.env.insert(id, Value::Int(value));
+        }
+        Some(Ok(()))
+    }
+
     /// Assignment, loops and arrays. Kept out of `eval` so its stack frame stays small: the
     /// evaluator recurses once per Telvax call, and debug-build frames add up quickly.
     #[inline(never)]
@@ -1261,6 +1583,11 @@ impl Interp {
                 Ok(Value::Unit)
             }
             ExprKind::While { cond, body } => {
+                if let Some(plan) = set_loop(e)
+                    && let Some(result) = self.run_set_loop(&plan, ctx)
+                {
+                    return result.map(|()| Value::Unit);
+                }
                 loop {
                     match self.eval(cond, ctx)? {
                         Value::Bool(true) => {

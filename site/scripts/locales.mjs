@@ -43,6 +43,7 @@ export const LOCALES = [
       license: 'Esta é a licença em inglês. Só o texto em inglês tem valor legal; uma tradução seria apenas informativa.',
       olderReleases: 'As versões anteriores à {version} estão na [página em inglês]({link}).',
       reference: '{n} de {total} textos traduzidos; os demais aparecem em inglês.',
+      fallback: 'Esta página ainda não foi traduzida; o conteúdo em inglês aparece abaixo.',
     },
   },
   {
@@ -72,6 +73,7 @@ export const LOCALES = [
       license: 'Esta es la licencia en inglés. Solo el texto en inglés tiene valor legal; una traducción sería solo informativa.',
       olderReleases: 'Las versiones anteriores a la {version} están en la [página en inglés]({link}).',
       reference: '{n} de {total} textos traducidos; el resto aparece en inglés.',
+      fallback: 'Esta página aún no está traducida; el contenido en inglés aparece abajo.',
     },
   },
   {
@@ -101,6 +103,7 @@ export const LOCALES = [
       license: '以下为英文许可证原文。只有英文文本具有法律效力，任何译文仅供参考。',
       olderReleases: '{version} 之前的版本见[英文页面]({link})。',
       reference: '已翻译 {total} 段中的 {n} 段，其余显示英文。',
+      fallback: '此页面尚未翻译，下方显示英文内容。',
     },
   },
 ].map((l) => ({ ...l, url: `https://github.com/telvax/${l.repo}` }));

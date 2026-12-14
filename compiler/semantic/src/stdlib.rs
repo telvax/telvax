@@ -766,6 +766,204 @@ fn connect(args: &[Ty]) -> Result<Ty, String> {
     Ok(named("PgVectorClient"))
 }
 
+// ---- VecStore: a typed, local vector store ------------------------------------------------
+
+fn vecstore_of(t: &Ty) -> Option<(Dim, Ty)> {
+    match t {
+        Ty::VecStore { dim, meta } => Some((dim.clone(), (**meta).clone())),
+        _ => None,
+    }
+}
+
+/// The receiver of a `VecStore` method, or the open type when the checker cannot know it yet.
+fn want_vecstore(args: &[Ty], i: usize) -> Result<(Dim, Ty), String> {
+    if is_dynamic(&args[i]) {
+        return Ok((Dim::Named("D".into()), Ty::Unknown));
+    }
+    vecstore_of(&args[i]).ok_or_else(|| {
+        format!(
+            "argument {} must be a `VecStore[D, Row]`, found `{}`",
+            i + 1,
+            args[i]
+        )
+    })
+}
+
+/// `Tensor[f32, D]` for a vector of the store's dimension. One of the two may be symbolic.
+fn want_vector(args: &[Ty], i: usize, dim: &Dim) -> Result<(), String> {
+    match want_tensor(args, i)? {
+        None => Ok(()),
+        Some((elem, shape)) => {
+            if !Ty::Prim(Prim::F32).accepts(&elem) {
+                return Err(format!(
+                    "argument {} must be a `Tensor[f32, D]`, found `Tensor[{elem}, ..]`",
+                    i + 1
+                ));
+            }
+            if shape.len() != 1 || !dims_match(dim, &shape[0]) {
+                return Err(format!(
+                    "argument {} must have dimension `{dim}`, found `Tensor[f32, {}]`",
+                    i + 1,
+                    shape
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn vecstore_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::VecStore {
+        dim: Dim::Named("D".into()),
+        meta: Box::new(Ty::Unknown),
+    })
+}
+
+/// `new(dim, metric)` is typed by the annotation: `let s: VecStore[768, Doc] = std.vecstore.new(768, "cosine")`.
+fn vecstore_new_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    match expected {
+        Ty::VecStore { .. } => Ok(expected.clone()),
+        Ty::Unknown => Ok(Ty::Unknown),
+        _ => Err(
+            "cannot infer the type of `std.vecstore.new`; annotate it, e.g.              `let s: VecStore[768, Doc] = std.vecstore.new(768, \'cosine\')`"
+                .to_string(),
+        ),
+    }
+}
+
+fn vecstore_insert(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let (dim, meta) = want_vecstore(args, 0)?;
+    want_vector(args, 1, &dim)?;
+    if !is_dynamic(&args[2]) && !meta.accepts(&args[2]) {
+        return Err(format!(
+            "argument 3 must be metadata of type `{meta}`, found `{}`",
+            args[2]
+        ));
+    }
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn vecstore_remove(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_vecstore(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::bool())
+}
+
+fn vecstore_len(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_vecstore(args, 0)?;
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn vecstore_metric(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_vecstore(args, 0)?;
+    Ok(s())
+}
+
+fn vecstore_dimension(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_vecstore(args, 0)?;
+    Ok(Ty::Prim(Prim::U64))
+}
+
+fn vecstore_search_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    match (i, prev.first()) {
+        (3, Some(Ty::VecStore { meta, .. })) => {
+            Some(Ty::Fn(vec![(**meta).clone()], Box::new(Ty::bool())))
+        }
+        _ => None,
+    }
+}
+
+fn vecstore_search(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() != 3 && args.len() != 4 {
+        return Err(format!("expected 3 or 4 argument(s), found {}", args.len()));
+    }
+    let (dim, meta) = want_vecstore(args, 0)?;
+    want_vector(args, 1, &dim)?;
+    want_int(args, 2)?;
+    if args.len() == 4 {
+        match &args[3] {
+            Ty::Fn(ps, r)
+                if ps.len() == 1
+                    && Ty::bool().accepts(r)
+                    && (is_dynamic(&ps[0]) || meta.accepts(&ps[0])) => {}
+            Ty::Unknown => {}
+            other => {
+                return Err(format!(
+                    "argument 4 must be a filter `(metadata) -> Bool`, found `{other}`"
+                ));
+            }
+        }
+    }
+    Ok(vec_of(Ty::Tuple(vec![Ty::Prim(Prim::F32), meta])))
+}
+
+fn vecstore_save(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_vecstore(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Unit), Box::new(s())))
+}
+
+fn vecstore_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+/// `std.vecstore.load(path)` gives the `Result[VecStore[D, Row], Text]` the context asks for.
+fn vecstore_load_result(args: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    match expected {
+        Ty::Result(inner, e) if matches!(&**inner, Ty::VecStore { .. }) && e.accepts(&s()) => {
+            Ok(expected.clone())
+        }
+        Ty::Unknown => Ok(Ty::Unknown),
+        _ => Err(
+            "cannot infer what the vector store file holds; annotate the result, e.g.              `let s: Result[VecStore[768, Doc], Text] = std.vecstore.load(path)`"
+                .to_string(),
+        ),
+    }
+}
+
+fn vecstore_similarity(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let (a, sa) = want_tensor(args, 0)?.unwrap_or((Ty::Unknown, Vec::new()));
+    let (b, sb) = want_tensor(args, 1)?.unwrap_or((Ty::Unknown, Vec::new()));
+    for elem in [&a, &b] {
+        if !is_dynamic(elem) && !Ty::Prim(Prim::F32).accepts(elem) {
+            return Err(format!(
+                "a similarity needs `Tensor[f32, D]`, found `Tensor[{elem}, ..]`"
+            ));
+        }
+    }
+    if (!sa.is_empty() && !sb.is_empty() && sa.len() != sb.len())
+        || sa.iter().zip(&sb).any(|(x, y)| !dims_match(x, y))
+    {
+        return Err("a similarity needs two vectors of the same dimension".into());
+    }
+    Ok(Ty::Prim(Prim::F32))
+}
+
+/// The deterministic stand-in embedder, the same hashed bag of words the RAG tests use. No capability.
+fn vecstore_embed(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(embedding())
+}
+
 /// Dimension produced by the embedding models supported in the alpha (`nomic-embed-text`).
 pub const EMBEDDING_DIM: u64 = 768;
 
@@ -3335,6 +3533,48 @@ fn table_group_by(args: &[Ty]) -> Result<Ty, String> {
     want(args, 2, &vec_of(s()))?;
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
+
+/// `t.left_join(u, on: [...])`: the checker works out the result row from the names of the keys
+/// and the two schemas; the optional fourth argument is a suffix for duplicate names.
+fn table_join_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(format!(
+            "expected 3 or 4 arguments (two tables, the keys and an optional suffix), found {}",
+            args.len()
+        ));
+    }
+    let schema = want_table(args, 0)?;
+    want_table(args, 1)?;
+    want(args, 2, &vec_of(s()))?;
+    if args.len() == 4 {
+        want(args, 3, &s())?;
+    }
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.pivot(index, column, values, categories)`: all four names are written in place, so the
+/// checker can write down the `<category>_<value>` columns of the result.
+fn table_pivot_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want(args, 3, &vec_of(s()))?;
+    want(args, 4, &vec_of(s()))?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.melt(ids, values, variable, value)`: the row of the result comes from the named columns.
+fn table_melt_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &vec_of(s()))?;
+    want(args, 2, &vec_of(s()))?;
+    want(args, 3, &s())?;
+    want(args, 4, &s())?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
 /// `a.concat(read_csv(..))`: the second table has the rows of the first, so a reader needs no
 /// annotation there.
 fn concat_hint(i: usize, previous: &[Ty]) -> Option<Ty> {
@@ -3410,6 +3650,122 @@ fn filter_rows(args: &[Ty]) -> Result<Ty, String> {
         }
     }
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+// ---- Time-series operations on tables ----------------------------------------------------
+
+/// The reducer of a window method takes the rows of the window as a `List[Row]`.
+fn want_window_fn(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Fn(p, _) if p.len() == 1 => Ok(()),
+        t if is_dynamic(t) => Ok(()),
+        other => Err(format!(
+            "argument {} must be `(window: List[Row]) -> value`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn window_hint_at(i: usize, prev: &[Ty], at: usize) -> Option<Ty> {
+    if i != at {
+        return None;
+    }
+    match prev.first() {
+        Some(Ty::Table(s)) => Some(Ty::Fn(
+            vec![Ty::Vec(Box::new(Ty::Struct(s.clone())))],
+            Box::new(Ty::Unknown),
+        )),
+        _ => None,
+    }
+}
+
+fn rolling_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 3)
+}
+
+fn rolling_by_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 4)
+}
+
+fn resample_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 4)
+}
+
+fn resample_in_zone_hint(i: usize, prev: &[Ty]) -> Option<Ty> {
+    window_hint_at(i, prev, 5)
+}
+
+/// `t.rolling("name", n, f)`: the rows of a table keep their schema, and the named column is
+/// replaced by the value `f` gives for each window (see `rolling_type`).
+fn table_rolling(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want_int(args, 2)?;
+    want_window_fn(args, 3)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.rolling_by("name", "time", duration, f)`: a window of the rows of the last `duration`.
+fn table_rolling_by(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want_duration_ty(args, 3)?;
+    want_window_fn(args, 4)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `t.resample("time", "1d", "name", f)` buckets by UTC time and reduces each bucket.
+fn table_resample(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want(args, 3, &s())?;
+    want_window_fn(args, 4)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// With a zone, buckets follow the wall clock there, so a day across a DST change is 23 or 25
+/// hours, the same rules as `std.time`.
+fn table_resample_in_zone(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 6)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want(args, 3, &s())?;
+    want(args, 4, &s())?;
+    want_window_fn(args, 5)?;
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `shift`, `diff`, `cum_sum` and `rank` keep the schema; only the named column changes.
+fn table_one_column(args: &[Ty], n: usize) -> Result<Ty, String> {
+    arity(args, n)?;
+    let schema = want_table(args, 0)?;
+    want(args, 1, &s())?;
+    if n == 3 {
+        want_int(args, 2)?;
+    }
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+fn table_shift(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 3)
+}
+
+fn table_diff(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 3)
+}
+
+fn table_cum_sum(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 2)
+}
+
+fn table_rank(args: &[Ty]) -> Result<Ty, String> {
+    table_one_column(args, 2)
 }
 
 // ---- Option and Result -------------------------------------------------------------------
@@ -4127,6 +4483,28 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         },
     ),
     ("std::table::group_by", sig(table_group_by)),
+    ("std::table::left_join", sig(table_join_check)),
+    ("std::table::inner_join", sig(table_join_check)),
+    ("std::table::right_join", sig(table_join_check)),
+    ("std::table::pivot", sig(table_pivot_check)),
+    ("std::table::melt", sig(table_melt_check)),
+    ("std::table::rolling", hinted(table_rolling, rolling_hint)),
+    (
+        "std::table::rolling_by",
+        hinted(table_rolling_by, rolling_by_hint),
+    ),
+    (
+        "std::table::resample",
+        hinted(table_resample, resample_hint),
+    ),
+    (
+        "std::table::resample_in_zone",
+        hinted(table_resample_in_zone, resample_in_zone_hint),
+    ),
+    ("std::table::shift", sig(table_shift)),
+    ("std::table::diff", sig(table_diff)),
+    ("std::table::cum_sum", sig(table_cum_sum)),
+    ("std::table::rank", sig(table_rank)),
     ("std::table::split", sig(table_split)),
     (
         "std::table::filter",
@@ -4161,6 +4539,32 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::http::Status::NotFound", sig(status)),
     ("std::http::Status::Unprocessable", sig(status)),
     ("std::http::Status::Internal", sig(status)),
+    (
+        "std::vecstore::new",
+        sig_expected(vecstore_new, vecstore_new_result),
+    ),
+    ("std::vecstore::insert", sig(vecstore_insert)),
+    ("std::vecstore::remove", sig(vecstore_remove)),
+    ("std::vecstore::len", sig(vecstore_len)),
+    ("std::vecstore::metric", sig(vecstore_metric)),
+    ("std::vecstore::dim", sig(vecstore_dimension)),
+    (
+        "std::vecstore::search",
+        Sig {
+            check: vecstore_search,
+            hint: vecstore_search_hint,
+            from_expected: None,
+        },
+    ),
+    ("std::vecstore::save", sig(vecstore_save)),
+    (
+        "std::vecstore::load",
+        sig_expected(vecstore_load, vecstore_load_result),
+    ),
+    ("std::vecstore::cosine", sig(vecstore_similarity)),
+    ("std::vecstore::dot", sig(vecstore_similarity)),
+    ("std::vecstore::l2", sig(vecstore_similarity)),
+    ("std::vecstore::embed", sig(vecstore_embed)),
     (
         "std::ai::embeddings::OllamaEmbedder::new",
         sig(new_embedder),
@@ -4341,6 +4745,7 @@ const TYPES: &[&str] = &[
     "std::db::postgres::PostgresClient",
     "std::db::pgvector::PgVectorClient",
     "std::db::pgvector::VectorQuery",
+    "std::vecstore::VecStore",
 ];
 
 pub fn function(path: &str) -> Option<Sig> {
@@ -4588,6 +4993,46 @@ const TABLE_METHODS: &[BuiltinMethod] = &[
         "group_by",
         "(keys: List[Text], aggregations: List[Text]) -> Table",
     ),
+    (
+        "left_join",
+        "(u: Table, on: List[Text], suffix: Text) -> Table",
+    ),
+    (
+        "inner_join",
+        "(u: Table, on: List[Text], suffix: Text) -> Table",
+    ),
+    (
+        "right_join",
+        "(u: Table, on: List[Text], suffix: Text) -> Table",
+    ),
+    (
+        "pivot",
+        "(index: Text, column: Text, values: List[Text], categories: List[Text]) -> Table",
+    ),
+    (
+        "melt",
+        "(id: List[Text], value: List[Text], variable: Text, value_name: Text) -> Table",
+    ),
+    (
+        "rolling",
+        "(name: Text, n: Int, f: (window: List[row]) -> V) -> Table",
+    ),
+    (
+        "rolling_by",
+        "(name: Text, time: Text, duration: Duration, f: (window: List[row]) -> V) -> Table",
+    ),
+    (
+        "resample",
+        "(time: Text, interval: Text, name: Text, f: (window: List[row]) -> V) -> Table",
+    ),
+    (
+        "resample_in_zone",
+        "(time: Text, interval: Text, name: Text, zone: Text, f: (window: List[row]) -> V) -> Table",
+    ),
+    ("shift", "(name: Text, n: Int) -> Table"),
+    ("diff", "(name: Text, n: Int) -> Table"),
+    ("cum_sum", "(name: Text) -> Table"),
+    ("rank", "(name: Text) -> Table"),
 ];
 
 const TENSOR_METHODS: &[BuiltinMethod] = &[

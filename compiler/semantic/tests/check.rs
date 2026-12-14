@@ -4819,3 +4819,172 @@ fn a_typed_cache_checks_its_values() {
         "let c = std.cache.new(10, 1.0)\n\nfn f() -> Int:\n    c.set(\"a\", 1)\n    c.len()\n",
     );
 }
+
+const JOIN_ROWS: &str = r#"
+type Order:
+    id: Int
+    region: Text
+    units: Int
+
+type Region:
+    region: Text
+    manager: Text
+
+type RegionUnits:
+    region: Text
+    units: Int
+    manager: Text
+"#;
+
+#[test]
+fn typed_joins_infer_the_result_row_from_both_schemas() {
+    assert_clean(&format!(
+        r#"{JOIN_ROWS}
+fn left(t: Table[Order], u: Table[Region]) -> Table[{{id: Int, region: Text, units: Int, manager: Text?}}]:
+    t.left_join(u, on: ["region"])
+
+fn inner(t: Table[Order], u: Table[Region]) -> Table[{{id: Int, region: Text, units: Int, manager: Text}}]:
+    t.inner_join(u, on: ["region"])
+
+fn right(t: Table[Order], u: Table[Region]) -> Table[{{region: Text, manager: Text, id: Int?, units: Int?}}]:
+    t.right_join(u, on: ["region"])
+
+fn suffixed(t: Table[Order], u: Table[RegionUnits]) -> Table[{{id: Int, region: Text, units: Int, units_right: Int?, manager: Text?}}]:
+    t.left_join(u, on: ["region"], "_right")
+
+fn composes(t: Table[Order], u: Table[Region]) -> u64:
+    t.left_join(u, on: ["region"]).select(["id", "manager"]).filter(r => r.manager.is_some()).len()
+
+fn function_form(t: Table[Order], u: Table[Region]) -> u64:
+    std.table.left_join(t, u, ["region"]).len()
+"#
+    ));
+}
+
+#[test]
+fn typed_joins_diagnose_keys_duplicates_and_names_that_are_not_written_in_place() {
+    let run = |body: &str, needle: &str| {
+        assert_err(
+            &format!("{JOIN_ROWS}\nfn f(t: Table[Order], u: Table[RegionUnits]):\n    {body}\n"),
+            needle,
+        )
+    };
+    run(
+        "let j = t.left_join(u, on: [\"regio\"])",
+        "has no column `regio`",
+    );
+    run("let j = t.left_join(u, on: [])", "at least one key column");
+    run(
+        "let j = t.left_join(u, on: [\"region\", \"region\"])",
+        "key column `region` is named twice",
+    );
+    run(
+        "let keys = [\"region\"]\n    let j = t.left_join(u, on: keys)",
+        "as a list in place",
+    );
+    run(
+        "let j = t.left_join(u, on: [\"region\"], suffix)",
+        "write the suffix as text in place",
+    );
+    run(
+        "let j = t.left_join(u, on: [\"region\"], \"\")",
+        "suffix of `left_join` cannot be empty",
+    );
+    run(
+        "let j = t.left_join(u, on: [\"region\"])",
+        "column `units` is in both tables",
+    );
+
+    // A key whose type differs on the two sides is an error, not a silent cast.
+    assert_err(
+        r#"
+type L:
+    id: Int
+
+type R:
+    id: Text
+
+fn f(a: Table[L], b: Table[R]):
+    a.inner_join(b, on: ["id"])
+"#,
+        "key column `id` is `Int` in the left table and `Text` in the right one",
+    );
+}
+
+const RESHAPE_ROWS: &str = r#"
+type Sale:
+    quarter: Text
+    region: Text
+    units: Int
+
+type Optional:
+    quarter: Text
+    north: Int?
+    south: Int?
+"#;
+
+#[test]
+fn pivot_and_melt_infer_their_result_rows() {
+    assert_clean(&format!(
+        r#"{RESHAPE_ROWS}
+fn wide(t: Table[Sale]) -> Table[{{quarter: Text, north_units: Int?, south_units: Int?}}]:
+    t.pivot("quarter", "region", ["units"], ["north", "south"])
+
+fn long(t: Table[Optional]) -> Table[{{quarter: Text, region: Text, units: Int?}}]:
+    t.melt(["quarter"], ["north", "south"], "region", "units")
+
+fn chained(t: Table[Sale]) -> u64:
+    t.pivot("quarter", "region", ["units"], ["north", "south"]).melt([], ["north_units"], "region", "units").len()
+"#
+    ));
+}
+
+#[test]
+fn pivot_and_melt_diagnose_names_and_types_that_cannot_be_typed() {
+    let run = |body: &str, needle: &str| {
+        assert_err(
+            &format!("{RESHAPE_ROWS}\nfn f(t: Table[Sale]):\n    {body}\n"),
+            needle,
+        )
+    };
+    run(
+        "let w = t.pivot(\"quarter\", \"region\", [\"units\"], [])",
+        "at least one value column and one category",
+    );
+    run(
+        "let w = t.pivot(\"quarter\", \"units\", [\"units\"], [\"north\"])",
+        "needs a `Text` column of categories",
+    );
+    run(
+        "let w = t.pivot(\"quarter\", \"region\", [\"unit\"], [\"north\"])",
+        "has no column `unit`",
+    );
+    run(
+        "let w = t.pivot(\"quarter\", \"region\", [\"units\"], [\"north\", \"north\"])",
+        "category `north` is named twice",
+    );
+    run(
+        "let w = t.pivot(\"quarter\", \"region\", [\"units\"], [\"north west\"])",
+        "would make a column named `north west_units`",
+    );
+    run(
+        "let l = t.melt([\"quarter\"], [\"units\"], \"quarter\", \"value\")",
+        "would have column `quarter` twice",
+    );
+    run(
+        "let l = t.melt([\"quarter\"], [\"units\", \"quarter\"], \"src\", \"value\")",
+        "found `Int` and `Text`",
+    );
+    run(
+        "let l = t.melt([\"quarte\"], [\"units\"], \"src\", \"value\")",
+        "has no column `quarte`",
+    );
+    run(
+        "let cols = [\"units\"]\n    let l = t.melt([], cols, \"src\", \"value\")",
+        "as a list in place",
+    );
+    run(
+        "let src = \"region\"\n    let l = t.melt([], [\"units\"], src, \"value\")",
+        "write the variable column as text in place",
+    );
+}

@@ -16,8 +16,8 @@ use arrow::array::{
 };
 use arrow::buffer::NullBuffer;
 use arrow::compute::{
-    SortColumn, SortOptions, cast, concat_batches, filter_record_batch, lexsort_to_indices, take,
-    take_record_batch,
+    SortColumn, SortOptions, cast, concat, concat_batches, filter_record_batch, lexsort_to_indices,
+    take, take_record_batch,
 };
 use arrow::datatypes::{
     DataType, Date32Type, Date64Type, Field, Schema, TimeUnit, TimestampMicrosecondType,
@@ -26,7 +26,9 @@ use arrow::datatypes::{
 use arrow::record_batch::RecordBatch;
 use arrow::row::{RowConverter, SortField};
 use arrow::temporal_conversions::{as_date, as_datetime};
+use chrono::{Datelike, TimeZone};
 use serde_json::Value as Json;
+use telvax_hir::table_ops::{JoinKind, Side};
 use telvax_hir::{Prim, Ty};
 
 use crate::interp::{Interp, RuntimeError};
@@ -301,7 +303,7 @@ pub(crate) fn rows_to_batch(
             let v = s
                 .fields
                 .iter()
-                .find(|(n, _)| n == name)
+                .find(|(n, _)| n.as_str() == name)
                 .map(|(_, v)| v)
                 .ok_or_else(|| RuntimeError::new(format!("row has no field `{name}`")))?;
             cells.push(v.clone());
@@ -949,6 +951,242 @@ fn column_of(batch: &RecordBatch, name: &str) -> Result<ArrayRef, RuntimeError> 
     Ok(batch.column(i).clone())
 }
 
+/// A schema for a batch being assembled: every column starts nullable, and `conform` checks the
+/// result type afterwards (so unmatched rows of an outer join become nulls in a `T?` column).
+fn staging_schema(fields: &[(String, Ty)]) -> Result<Arc<Schema>, RuntimeError> {
+    let cols = fields
+        .iter()
+        .map(|(n, t)| Ok(Field::new(n, arrow_type(t)?, true)))
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    Ok(Arc::new(Schema::new(cols)))
+}
+
+/// A named column, with the name of the operation in the diagnostic.
+fn named_column(batch: &RecordBatch, name: &str, op: &str) -> Result<ArrayRef, RuntimeError> {
+    let i = batch.schema().index_of(name).map_err(|_| {
+        let names: Vec<_> = batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        RuntimeError::new(format!(
+            "`{op}` has no column `{name}`; the columns are {}",
+            names.join(", ")
+        ))
+    })?;
+    Ok(batch.column(i).clone())
+}
+
+/// A text in a `Utf8` or `LargeUtf8` column, or `None` for a null.
+fn text_at(array: &ArrayRef, i: usize) -> Result<Option<&str>, RuntimeError> {
+    if array.is_null(i) {
+        return Ok(None);
+    }
+    if let Some(a) = array.as_any().downcast_ref::<StringArray>() {
+        return Ok(Some(a.value(i)));
+    }
+    if let Some(a) = array.as_any().downcast_ref::<LargeStringArray>() {
+        return Ok(Some(a.value(i)));
+    }
+    err("expected a Text column")
+}
+
+/// The row indices of a join: `(left row, right row)` for each row of the result. A `None` is a
+/// row of the other table that had no match, so `take` fills its columns with nulls. Keys are
+/// compared as encoded rows, and a null key never matches (as in SQL).
+fn join_indices(
+    a: &RecordBatch,
+    b: &RecordBatch,
+    keys: &[String],
+    kind: JoinKind,
+) -> Result<(UInt32Array, UInt32Array), RuntimeError> {
+    let ak = keys
+        .iter()
+        .map(|k| named_column(a, k, kind.name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let bk = keys
+        .iter()
+        .map(|k| named_column(b, k, kind.name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (x, y) in ak.iter().zip(&bk) {
+        if x.data_type() != y.data_type() {
+            return err(format!(
+                "the key columns have different types: {} and {}",
+                x.data_type(),
+                y.data_type()
+            ));
+        }
+    }
+    let converter = RowConverter::new(
+        ak.iter()
+            .map(|c| SortField::new(c.data_type().clone()))
+            .collect(),
+    )
+    .map_err(io("joining"))?;
+    let arows = converter.convert_columns(&ak).map_err(io("joining"))?;
+    let brows = converter.convert_columns(&bk).map_err(io("joining"))?;
+    let (mut ai, mut bi) = (Vec::new(), Vec::new());
+    match kind {
+        JoinKind::Inner | JoinKind::Left => {
+            let mut index: HashMap<Vec<u8>, Vec<u32>> = HashMap::new();
+            for (j, row) in brows.iter().enumerate() {
+                if !bk.iter().any(|c| c.is_null(j)) {
+                    index
+                        .entry(row.as_ref().to_vec())
+                        .or_default()
+                        .push(j as u32);
+                }
+            }
+            for (i, row) in arows.iter().enumerate() {
+                let found = (!ak.iter().any(|c| c.is_null(i))).then(|| index.get(row.as_ref()));
+                match found.flatten() {
+                    Some(js) => {
+                        for j in js {
+                            ai.push(Some(i as u32));
+                            bi.push(Some(*j));
+                        }
+                    }
+                    None if kind == JoinKind::Left => {
+                        ai.push(Some(i as u32));
+                        bi.push(None);
+                    }
+                    None => {}
+                }
+            }
+        }
+        JoinKind::Right => {
+            let mut index: HashMap<Vec<u8>, Vec<u32>> = HashMap::new();
+            for (i, row) in arows.iter().enumerate() {
+                if !ak.iter().any(|c| c.is_null(i)) {
+                    index
+                        .entry(row.as_ref().to_vec())
+                        .or_default()
+                        .push(i as u32);
+                }
+            }
+            for (j, row) in brows.iter().enumerate() {
+                let found = (!bk.iter().any(|c| c.is_null(j))).then(|| index.get(row.as_ref()));
+                match found.flatten() {
+                    Some(is) => {
+                        for i in is {
+                            ai.push(Some(*i));
+                            bi.push(Some(j as u32));
+                        }
+                    }
+                    None => {
+                        ai.push(None);
+                        bi.push(Some(j as u32));
+                    }
+                }
+            }
+        }
+    }
+    Ok((UInt32Array::from(ai), UInt32Array::from(bi)))
+}
+
+/// The columns of `t.pivot(index, category, values, categories)`, in the order of the result
+/// fields: the index, then one column per (category, value) pair. A pair with no row is null.
+fn pivot_columns(
+    batch: &RecordBatch,
+    index: &str,
+    category: &str,
+    values: &[String],
+    categories: &[String],
+) -> Result<Vec<ArrayRef>, RuntimeError> {
+    let idx = named_column(batch, index, "pivot")?;
+    let cat = named_column(batch, category, "pivot")?;
+    let converter =
+        RowConverter::new(vec![SortField::new(idx.data_type().clone())]).map_err(io("pivoting"))?;
+    let rows = converter
+        .convert_columns(std::slice::from_ref(&idx))
+        .map_err(io("pivoting"))?;
+    let mut groups: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut firsts: Vec<u32> = Vec::new();
+    // The result has one row per index value and one cell per output column (category, value).
+    // `positions` records which input row supplies each cell; an unrecorded cell is null.
+    let ncols = categories.len() * values.len();
+    let mut positions: Vec<(usize, usize, u32)> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if idx.is_null(i) || cat.is_null(i) {
+            return err("`pivot` needs a value in the index and the category column of every row");
+        }
+        let next = groups.len();
+        let g = *groups.entry(row.as_ref().to_vec()).or_insert_with(|| {
+            firsts.push(i as u32);
+            next
+        });
+        let Some(c) = text_at(&cat, i)? else {
+            return err("`pivot` needs a Text value in the category column of every row");
+        };
+        let Some(at) = categories.iter().position(|x| x == c) else {
+            return err(format!(
+                "`pivot` has no category `{c}`; the categories are {}",
+                categories.join(", ")
+            ));
+        };
+        for (v, _) in values.iter().enumerate() {
+            positions.push((at * values.len() + v, g, i as u32));
+        }
+    }
+    let mut cells: Vec<Vec<Option<u32>>> = (0..ncols).map(|_| vec![None; groups.len()]).collect();
+    for (col, g, i) in positions {
+        if cells[col][g].is_some() {
+            return err(
+                "`pivot` has two rows for the same index value and category; aggregate first with `group_by`",
+            );
+        }
+        cells[col][g] = Some(i);
+    }
+    let mut cols = vec![take(&idx, &UInt32Array::from(firsts), None).map_err(io("pivoting"))?];
+    for (col, cell) in cells.into_iter().enumerate() {
+        let value = &values[col % values.len()];
+        cols.push(
+            take(
+                &named_column(batch, value, "pivot")?,
+                &UInt32Array::from(cell),
+                None,
+            )
+            .map_err(io("pivoting"))?,
+        );
+    }
+    Ok(cols)
+}
+
+/// The columns of `t.melt(ids, values, variable, value_name)`: the id columns, the name of the
+/// source value column, and the values, one output row per input row and value column.
+fn melt_columns(
+    batch: &RecordBatch,
+    ids: &[String],
+    values: &[String],
+) -> Result<Vec<ArrayRef>, RuntimeError> {
+    let rows = batch.num_rows();
+    let all = UInt32Array::from(
+        (0..values.len())
+            .flat_map(|_| (0..rows as u32).collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+    );
+    let one = UInt32Array::from((0..rows as u32).collect::<Vec<_>>());
+    let mut cols = Vec::new();
+    for id in ids {
+        cols.push(take(&named_column(batch, id, "melt")?, &all, None).map_err(io("melting"))?);
+    }
+    let mut labels = Vec::with_capacity(rows * values.len());
+    for value in values {
+        for _ in 0..rows {
+            labels.push(value.as_str());
+        }
+    }
+    cols.push(Arc::new(StringArray::from(labels)));
+    let mut parts = Vec::new();
+    for value in values {
+        parts.push(take(&named_column(batch, value, "melt")?, &one, None).map_err(io("melting"))?);
+    }
+    let refs: Vec<&dyn Array> = parts.iter().map(|a| a.as_ref()).collect();
+    cols.push(concat(&refs).map_err(io("melting"))?);
+    Ok(cols)
+}
+
 /// `group_by`: one row per distinct key, in order of first appearance, then the aggregations
 /// (`column:function`) as columns named `<column>_<function>`. Sums and means of the same group
 /// are added in row order.
@@ -1054,6 +1292,550 @@ fn group_by(
         out.push((format!("{column}_{func}"), array));
     }
     RecordBatch::try_from_iter(out).map_err(io("grouping"))
+}
+
+// ---- Time-series operations ---------------------------------------------------------------
+
+/// The instant of a `Date` or `Timestamp` cell, in microseconds since 1970; `None` for a null.
+fn time_key(field: &Field, col: &ArrayRef, i: usize) -> Result<Option<i64>, RuntimeError> {
+    if col.is_null(i) {
+        return Ok(None);
+    }
+    let text = match cell(col, i)? {
+        Value::Str(s) => s,
+        other => {
+            return err(format!(
+                "expected a Date or Timestamp, found {}",
+                other.type_name()
+            ));
+        }
+    };
+    match field.data_type() {
+        DataType::Date32 | DataType::Date64 => {
+            Ok(Some(i64::from(parse_date(&text)?) * 86_400_000_000))
+        }
+        DataType::Timestamp(..) => Ok(Some(parse_timestamp(&text)?)),
+        other => err(format!("`{other}` is not a time column")),
+    }
+}
+
+/// The time keys of every row in row order, and an error if the table is not sorted by them.
+fn sorted_keys(
+    field: &Field,
+    col: &ArrayRef,
+    rows: usize,
+    what: &str,
+    name: &str,
+) -> Result<Vec<i64>, RuntimeError> {
+    let mut keys = Vec::with_capacity(rows);
+    for i in 0..rows {
+        match time_key(field, col, i)? {
+            Some(k) => keys.push(k),
+            None => {
+                return err(format!(
+                    "`{what}`: row {i} has no `{name}`, so there is no time to window by"
+                ));
+            }
+        }
+    }
+    if keys.windows(2).any(|w| w[0] > w[1]) {
+        return err(format!(
+            "`{what}` needs the table sorted by `{name}`; call `sort_by(\"{name}\")` first"
+        ));
+    }
+    Ok(keys)
+}
+
+/// Applies a window reducer to one window of rows.
+fn reduce(interp: &Interp, f: &Value, rows: Vec<Value>) -> Result<Value, RuntimeError> {
+    interp.apply(f, vec![Value::vec(rows)])
+}
+
+/// A reducer's value in the form the inferred result column needs: a `V?` column gets `Some(v)`.
+fn as_column_value(v: Value, ty: &Ty) -> Value {
+    if matches!(ty, Ty::Option(_)) && !matches!(&v, Value::Enum(e) if e.name == "Option") {
+        Value::some(v)
+    } else {
+        v
+    }
+}
+
+/// A table with one column replaced by `cells`, in the shape of the inferred result schema.
+fn with_cells(
+    t: &TableVal,
+    schema: String,
+    fields: &[(String, Ty)],
+    name: &str,
+    cells: &[Value],
+) -> Res {
+    let ty = fields
+        .iter()
+        .find(|(n, _)| n.as_str() == name)
+        .map(|(_, t)| t)
+        .ok_or_else(|| RuntimeError::new(format!("no column `{name}` in the result")))?;
+    let array = build_column(ty, cells)?;
+    let mut columns = Vec::with_capacity(fields.len());
+    for (field, _) in fields {
+        if field.as_str() == name {
+            columns.push(array.clone());
+        } else {
+            let i = t
+                .batch
+                .schema()
+                .index_of(field)
+                .map_err(|_| RuntimeError::new(format!("the table has no column `{field}`")))?;
+            columns.push(t.batch.column(i).clone());
+        }
+    }
+    let batch =
+        RecordBatch::try_new(schema_of(fields)?, columns).map_err(io("building the table"))?;
+    table(schema, batch)
+}
+
+/// The field and array of a named column.
+fn field_column(t: &TableVal, name: &str) -> Result<(Field, ArrayRef), RuntimeError> {
+    let schema = t.batch.schema();
+    let i = schema.index_of(name).map_err(|_| {
+        let names: Vec<_> = schema.fields().iter().map(|f| f.name().clone()).collect();
+        RuntimeError::new(format!(
+            "no column `{name}`; the columns are {}",
+            names.join(", ")
+        ))
+    })?;
+    Ok((schema.field(i).clone(), t.batch.column(i).clone()))
+}
+
+fn whole(v: Value, nullable: bool) -> Value {
+    if nullable && !matches!(&v, Value::Enum(e) if e.name == "Option") {
+        Value::some(v)
+    } else {
+        v
+    }
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b;
+    if a < 0 && a % b != 0 { q - 1 } else { q }
+}
+
+/// A bucket of a `resample` interval.
+#[derive(Clone, Copy, Debug)]
+enum Unit {
+    Second,
+    Minute,
+    Hour,
+    Day,
+    Week,
+    Month,
+}
+
+struct Interval {
+    n: i64,
+    unit: Unit,
+}
+
+fn parse_interval(s: &str) -> Result<Interval, RuntimeError> {
+    let at = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(at);
+    let n: i64 = num
+        .parse()
+        .map_err(|_| RuntimeError::new(format!("`{s}` is not an interval; write e.g. `7d`")))?;
+    if n < 1 {
+        return err("a resample interval must be at least one unit");
+    }
+    let unit = if unit == "M" {
+        Unit::Month
+    } else {
+        match unit.to_ascii_lowercase().as_str() {
+            "s" | "sec" | "secs" | "second" | "seconds" => Unit::Second,
+            "m" | "min" | "mins" | "minute" | "minutes" => Unit::Minute,
+            "h" | "hour" | "hours" => Unit::Hour,
+            "d" | "day" | "days" => Unit::Day,
+            "w" | "week" | "weeks" => Unit::Week,
+            "mo" | "month" | "months" => Unit::Month,
+            other => {
+                return err(format!(
+                    "unknown interval unit `{other}`; use s, m, h, d, w or mo"
+                ));
+            }
+        }
+    };
+    Ok(Interval { n, unit })
+}
+
+/// The instant of a wall-clock time in a zone. An ambiguous time takes the first occurrence; a
+/// nonexistent one is an error, the same rule as `std.time.from_local` and `add_days_in_zone`.
+fn local_to_instant(naive: chrono::NaiveDateTime, tz: chrono_tz::Tz) -> Result<i64, RuntimeError> {
+    use chrono::LocalResult;
+    Ok(match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => dt,
+        LocalResult::Ambiguous(first, _) => first,
+        LocalResult::None => {
+            return err(format!(
+                "{} does not exist in this time zone (the clocks go forward there)",
+                naive.format("%Y-%m-%dT%H:%M:%S")
+            ));
+        }
+    }
+    .timestamp_micros())
+}
+
+/// The bucket id and the text of its start for one time. `zone` makes the buckets follow local
+/// wall time, so a day over a DST change is 23 or 25 hours long.
+fn bucket(
+    micros: i64,
+    iv: &Interval,
+    zone: Option<chrono_tz::Tz>,
+    date_column: bool,
+) -> Result<(String, String), RuntimeError> {
+    const DAY: i64 = 86_400_000_000;
+    let moment = chrono::DateTime::from_timestamp_micros(micros)
+        .ok_or_else(|| RuntimeError::new("a time is out of range"))?;
+    let wall = match zone {
+        Some(tz) => moment
+            .with_timezone(&tz)
+            .naive_local()
+            .and_utc()
+            .timestamp_micros(),
+        None => micros,
+    };
+    let (q, start) = match iv.unit {
+        Unit::Second | Unit::Minute | Unit::Hour => {
+            let per = match iv.unit {
+                Unit::Second => 1_000_000,
+                Unit::Minute => 60 * 1_000_000,
+                _ => 3600 * 1_000_000,
+            };
+            let step = iv.n * per;
+            let q = floor_div(wall, step);
+            (q, q * step)
+        }
+        Unit::Day | Unit::Week => {
+            let step = iv.n * if matches!(iv.unit, Unit::Week) { 7 } else { 1 } * DAY;
+            let q = floor_div(wall, step);
+            (q, q * step)
+        }
+        Unit::Month => {
+            let w = chrono::DateTime::from_timestamp_micros(wall)
+                .ok_or_else(|| RuntimeError::new("a time is out of range"))?;
+            let index = i64::from(w.year()) * 12 + i64::from(w.month()) - 1;
+            let epoch = 1970 * 12;
+            let q = floor_div(index - epoch, iv.n);
+            let start = epoch + q * iv.n;
+            let date =
+                chrono::NaiveDate::from_ymd_opt((start / 12) as i32, (start % 12) as u32 + 1, 1)
+                    .ok_or_else(|| RuntimeError::new("a month bucket is out of range"))?;
+            (
+                q,
+                date.and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp_micros(),
+            )
+        }
+    };
+    let key = format!("{:?}:{}", iv.unit, q);
+    let text = if date_column {
+        let d = chrono::DateTime::from_timestamp_micros(start)
+            .ok_or_else(|| RuntimeError::new("a time is out of range"))?
+            .naive_utc()
+            .date();
+        d.format("%Y-%m-%d").to_string()
+    } else {
+        let start = if let Some(tz) = zone {
+            let naive = chrono::DateTime::from_timestamp_micros(start)
+                .ok_or_else(|| RuntimeError::new("a time is out of range"))?
+                .naive_utc();
+            local_to_instant(naive, tz)?
+        } else {
+            start
+        };
+        chrono::DateTime::from_timestamp_micros(start)
+            .ok_or_else(|| RuntimeError::new("a time is out of range"))?
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+    };
+    Ok((key, text))
+}
+
+fn rolling(
+    interp: &Interp,
+    t: &TableVal,
+    schema: String,
+    fields: &[(String, Ty)],
+    name: &str,
+    n: i64,
+    f: &Value,
+) -> Res {
+    if n < 1 {
+        return err("`rolling` needs a window of at least one row");
+    }
+    let n = n as usize;
+    let ty = &fields
+        .iter()
+        .find(|(f, _)| f.as_str() == name)
+        .map(|(_, t)| t)
+        .cloned()
+        .unwrap_or(Ty::Unknown);
+    let mut cells = Vec::with_capacity(t.rows());
+    for i in 0..t.rows() {
+        if i + 1 < n {
+            cells.push(Value::none());
+            continue;
+        }
+        let rows = (i + 1 - n..=i)
+            .map(|j| t.row(j))
+            .collect::<Result<Vec<_>, _>>()?;
+        cells.push(as_column_value(reduce(interp, f, rows)?, ty));
+    }
+    with_cells(t, schema, fields, name, &cells)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rolling_by(
+    interp: &Interp,
+    t: &TableVal,
+    schema: String,
+    fields: &[(String, Ty)],
+    name: &str,
+    time: &str,
+    seconds: f64,
+    f: &Value,
+) -> Res {
+    let (field, col) = field_column(t, time)?;
+    let keys = sorted_keys(&field, &col, t.rows(), "rolling_by", time)?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return err("`rolling_by` needs a duration of zero or more seconds");
+    }
+    let span = (seconds * 1_000_000.0).round() as i64;
+    let ty = &fields
+        .iter()
+        .find(|(f, _)| f.as_str() == name)
+        .map(|(_, t)| t)
+        .cloned()
+        .unwrap_or(Ty::Unknown);
+    let mut cells = Vec::with_capacity(t.rows());
+    for i in 0..t.rows() {
+        let start = (0..=i)
+            .rev()
+            .find(|&j| keys[i] - keys[j] >= span)
+            .map_or(0, |j| j + 1);
+        let rows = (start..=i)
+            .map(|j| t.row(j))
+            .collect::<Result<Vec<_>, _>>()?;
+        cells.push(as_column_value(reduce(interp, f, rows)?, ty));
+    }
+    with_cells(t, schema, fields, name, &cells)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resample(
+    interp: &Interp,
+    t: &TableVal,
+    schema: String,
+    fields: &[(String, Ty)],
+    time: &str,
+    interval: &str,
+    name: &str,
+    zone: Option<&str>,
+    f: &Value,
+) -> Res {
+    let (field, col) = field_column(t, time)?;
+    if !matches!(
+        field.data_type(),
+        DataType::Date32 | DataType::Date64 | DataType::Timestamp(..)
+    ) {
+        return err(format!(
+            "`resample` needs `{time}` to be a Date or a Timestamp"
+        ));
+    }
+    let keys = sorted_keys(&field, &col, t.rows(), "resample", time)?;
+    let iv = parse_interval(interval)?;
+    let tz = zone
+        .map(|z| {
+            z.parse::<chrono_tz::Tz>().map_err(|_| {
+                RuntimeError::new(format!(
+                    "`{z}` is not an IANA time zone (try `America/New_York`)"
+                ))
+            })
+        })
+        .transpose()?;
+    let date_column = matches!(field.data_type(), DataType::Date32 | DataType::Date64);
+    let mut ids: HashMap<String, usize> = HashMap::new();
+    let mut starts: Vec<String> = Vec::new();
+    let mut groups: Vec<Vec<Value>> = Vec::new();
+    for (i, key_value) in keys.iter().enumerate() {
+        let (key, start) = bucket(*key_value, &iv, tz, date_column)?;
+        let at = match ids.get(&key) {
+            Some(&at) => at,
+            None => {
+                let at = starts.len();
+                ids.insert(key, at);
+                starts.push(start);
+                groups.push(Vec::new());
+                at
+            }
+        };
+        groups[at].push(t.row(i)?);
+    }
+    let (mut time_cells, mut value_cells) = (Vec::new(), Vec::new());
+    for (rows, start) in groups.into_iter().zip(starts) {
+        time_cells.push(Value::str(start));
+        value_cells.push(reduce(interp, f, rows)?);
+    }
+    let mut columns = Vec::with_capacity(fields.len());
+    for (field_name, ty) in fields {
+        let cells = if field_name.as_str() == time {
+            &time_cells
+        } else if field_name.as_str() == name {
+            &value_cells
+        } else {
+            return err(format!(
+                "`resample` has no column `{field_name}` in its result"
+            ));
+        };
+        columns.push(build_column(ty, cells)?);
+    }
+    let batch = RecordBatch::try_new(schema_of(fields)?, columns).map_err(io("resampling"))?;
+    table(schema, batch)
+}
+
+#[derive(Clone, Copy)]
+enum Num {
+    Int(i64),
+    Float(f64),
+}
+
+fn num(v: Value) -> Result<Option<Num>, RuntimeError> {
+    let v = match v {
+        Value::Enum(e) if e.name == "Option" => match e.fields.first().cloned() {
+            Some(v) => v,
+            None => return Ok(None),
+        },
+        other => other,
+    };
+    Ok(Some(match v {
+        Value::Int(i) => Num::Int(i),
+        Value::Float(x) => Num::Float(x),
+        other => return err(format!("expected a number, found {}", other.type_name())),
+    }))
+}
+
+fn num_f64(n: Num) -> f64 {
+    match n {
+        Num::Int(i) => i as f64,
+        Num::Float(x) => x,
+    }
+}
+
+fn source(
+    t: &TableVal,
+    field: &Field,
+    col: &ArrayRef,
+    r: usize,
+    n: i64,
+    what: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let at = r as i64 - n;
+    if at < 0 || at >= t.rows() as i64 {
+        if field.is_nullable() {
+            Ok(Some(Value::none()))
+        } else {
+            err(format!(
+                "`{what}` leaves empty cells; declare the column as `V?` so it can hold nulls"
+            ))
+        }
+    } else {
+        Ok(Some(field_cell(field, col, at as usize)?))
+    }
+}
+
+fn shift(t: &TableVal, schema: String, fields: &[(String, Ty)], name: &str, n: i64) -> Res {
+    let (field, col) = field_column(t, name)?;
+    let mut cells = Vec::with_capacity(t.rows());
+    for r in 0..t.rows() {
+        cells.push(source(t, &field, &col, r, n, "shift")?.unwrap());
+    }
+    with_cells(t, schema, fields, name, &cells)
+}
+
+fn diff(t: &TableVal, schema: String, fields: &[(String, Ty)], name: &str, n: i64) -> Res {
+    let (field, col) = field_column(t, name)?;
+    let mut cells = Vec::with_capacity(t.rows());
+    for r in 0..t.rows() {
+        let current = field_cell(&field, &col, r)?;
+        let previous = source(t, &field, &col, r, n, "diff")?.unwrap();
+        let value = match (num(current)?, num(previous)?) {
+            (Some(a), Some(b)) => match (a, b) {
+                (Num::Int(x), Num::Int(y)) => Value::Int(x.checked_sub(y).ok_or_else(|| {
+                    RuntimeError::new("`diff`: the result does not fit in an Int")
+                })?),
+                (a, b) => Value::Float(num_f64(a) - num_f64(b)),
+            },
+            _ => Value::none(),
+        };
+        if !field.is_nullable() && matches!(&value, Value::Enum(e) if e.name == "Option") {
+            return err(
+                "`diff` leaves empty cells; declare the column as `V?` so it can hold nulls",
+            );
+        }
+        cells.push(whole(value, field.is_nullable()));
+    }
+    with_cells(t, schema, fields, name, &cells)
+}
+
+fn cum_sum(t: &TableVal, schema: String, fields: &[(String, Ty)], name: &str) -> Res {
+    let (field, col) = field_column(t, name)?;
+    let mut acc: Option<Num> = None;
+    let mut cells = Vec::with_capacity(t.rows());
+    for r in 0..t.rows() {
+        let Some(v) = num(field_cell(&field, &col, r)?)? else {
+            if !field.is_nullable() {
+                return err("`cum_sum` found a null in a column that cannot hold nulls");
+            }
+            cells.push(Value::none());
+            continue;
+        };
+        acc = Some(match (acc, v) {
+            (None, v) => v,
+            (Some(Num::Int(a)), Num::Int(b)) => Num::Int(a.checked_add(b).ok_or_else(|| {
+                RuntimeError::new("`cum_sum`: the running total does not fit in an Int")
+            })?),
+            (Some(a), b) => Num::Float(num_f64(a) + num_f64(b)),
+        });
+        let value = match acc.unwrap() {
+            Num::Int(i) => Value::Int(i),
+            Num::Float(x) => Value::Float(x),
+        };
+        cells.push(whole(value, field.is_nullable()));
+    }
+    with_cells(t, schema, fields, name, &cells)
+}
+
+fn rank(t: &TableVal, schema: String, fields: &[(String, Ty)], name: &str) -> Res {
+    let (field, col) = field_column(t, name)?;
+    let mut keys: Vec<Option<Num>> = Vec::with_capacity(t.rows());
+    for r in 0..t.rows() {
+        keys.push(num(field_cell(&field, &col, r)?)?);
+    }
+    let mut sorted: Vec<Num> = keys.iter().flatten().copied().collect();
+    sorted.sort_by(|a, b| num_f64(*a).total_cmp(&num_f64(*b)));
+    let mut cells = Vec::with_capacity(t.rows());
+    for key in &keys {
+        let Some(key) = key else {
+            if !field.is_nullable() {
+                return err("`rank` found a null in a column that cannot hold nulls");
+            }
+            cells.push(Value::none());
+            continue;
+        };
+        let place = sorted
+            .iter()
+            .position(|x| num_f64(*x) == num_f64(*key))
+            .unwrap()
+            + 1;
+        cells.push(whole(Value::Int(place as i64), field.is_nullable()));
+    }
+    with_cells(t, schema, fields, name, &cells)
 }
 
 pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> Res {
@@ -1390,6 +2172,170 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let schema = schema_name(result, path)?;
             let out = group_by(&t.batch, &want_names(&args[1])?, &want_names(&args[2])?)?;
             table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
+        }
+        "left_join" | "inner_join" | "right_join" => {
+            if !(3..=4).contains(&args.len()) {
+                return err(format!(
+                    "expected 3 or 4 arguments (two tables, the keys and an optional suffix), found {}",
+                    args.len()
+                ));
+            }
+            let a = want_table(&args[0])?;
+            let b = want_table(&args[1])?;
+            let keys = want_names(&args[2])?;
+            let suffix = args.get(3).map(want_str).transpose()?;
+            let kind = match name {
+                "left_join" => JoinKind::Left,
+                "right_join" => JoinKind::Right,
+                _ => JoinKind::Inner,
+            };
+            let plan = telvax_hir::table_ops::join(
+                kind,
+                fields_of(interp, &a.schema)?,
+                fields_of(interp, &b.schema)?,
+                &keys,
+                suffix.as_deref(),
+            )
+            .map_err(RuntimeError::new)?;
+            let (ai, bi) = join_indices(&a.batch, &b.batch, &keys, kind)?;
+            let mut cols = Vec::with_capacity(plan.sources.len());
+            for (side, column) in &plan.sources {
+                let (batch, indices) = match side {
+                    Side::Left => (&a.batch, &ai),
+                    Side::Right => (&b.batch, &bi),
+                };
+                cols.push(
+                    take(&named_column(batch, column, name)?, indices, None)
+                        .map_err(io("joining"))?,
+                );
+            }
+            let staged =
+                RecordBatch::try_new(staging_schema(&plan.fields)?, cols).map_err(io("joining"))?;
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
+        }
+        "pivot" => {
+            if args.len() != 5 {
+                return err(format!("expected 5 arguments, found {}", args.len()));
+            }
+            let t = want_table(&args[0])?;
+            let index = want_str(&args[1])?;
+            let category = want_str(&args[2])?;
+            let values = want_names(&args[3])?;
+            let categories = want_names(&args[4])?;
+            let input_fields = fields_of(interp, &t.schema)?;
+            let result_fields =
+                telvax_hir::table_ops::pivot(input_fields, &index, &category, &values, &categories)
+                    .map_err(RuntimeError::new)?;
+            let cols = pivot_columns(&t.batch, &index, &category, &values, &categories)?;
+            let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
+                .map_err(io("pivoting"))?;
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
+        }
+        "melt" => {
+            if args.len() != 5 {
+                return err(format!("expected 5 arguments, found {}", args.len()));
+            }
+            let t = want_table(&args[0])?;
+            let ids = want_names(&args[1])?;
+            let values = want_names(&args[2])?;
+            let variable = want_str(&args[3])?;
+            let value_name = want_str(&args[4])?;
+            let input_fields = fields_of(interp, &t.schema)?;
+            let result_fields =
+                telvax_hir::table_ops::melt(input_fields, &ids, &values, &variable, &value_name)
+                    .map_err(RuntimeError::new)?;
+            let cols = melt_columns(&t.batch, &ids, &values)?;
+            let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
+                .map_err(io("melting"))?;
+            let schema = schema_name(result, path)?;
+            table(
+                schema.clone(),
+                conform(&staged, fields_of(interp, &schema)?)?,
+            )
+        }
+        "rolling" => {
+            let t = want_table(&args[0])?;
+            let name = want_str(&args[1])?;
+            let Value::Int(n) = args[2] else {
+                return err("`rolling` needs a whole number of rows");
+            };
+            let schema = schema_name(result, path)?;
+            let fields = fields_of(interp, &schema)?;
+            rolling(interp, t, schema, fields, &name, n, &args[3])
+        }
+        "rolling_by" => {
+            let t = want_table(&args[0])?;
+            let name = want_str(&args[1])?;
+            let time = want_str(&args[2])?;
+            let seconds = match &args[3] {
+                Value::Native(crate::value::Native::Duration(s)) => *s,
+                other => {
+                    return err(format!(
+                        "`rolling_by` needs a Duration, found {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let schema = schema_name(result, path)?;
+            let fields = fields_of(interp, &schema)?;
+            rolling_by(interp, t, schema, fields, &name, &time, seconds, &args[4])
+        }
+        "resample" | "resample_in_zone" => {
+            let t = want_table(&args[0])?;
+            let time = want_str(&args[1])?;
+            let interval = want_str(&args[2])?;
+            let column = want_str(&args[3])?;
+            let zone = if name == "resample_in_zone" {
+                Some(want_str(&args[4])?)
+            } else {
+                None
+            };
+            let schema = schema_name(result, path)?;
+            let fields = fields_of(interp, &schema)?;
+            resample(
+                interp,
+                t,
+                schema,
+                fields,
+                &time,
+                &interval,
+                &column,
+                zone.as_deref(),
+                &args[args.len() - 1],
+            )
+        }
+        "shift" | "diff" => {
+            let t = want_table(&args[0])?;
+            let column = want_str(&args[1])?;
+            let Value::Int(n) = args[2] else {
+                return err(format!("`{name}` needs a whole number of rows"));
+            };
+            let schema = schema_name(result, path)?;
+            let fields = fields_of(interp, &schema)?;
+            if name == "shift" {
+                shift(t, schema, fields, &column, n)
+            } else {
+                diff(t, schema, fields, &column, n)
+            }
+        }
+        "cum_sum" | "rank" => {
+            let t = want_table(&args[0])?;
+            let column = want_str(&args[1])?;
+            let schema = schema_name(result, path)?;
+            let fields = fields_of(interp, &schema)?;
+            if name == "cum_sum" {
+                cum_sum(t, schema, fields, &column)
+            } else {
+                rank(t, schema, fields, &column)
+            }
         }
         "concat" => {
             let (a, b) = (want_table(&args[0])?, want_table(&args[1])?);

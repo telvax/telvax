@@ -1406,7 +1406,7 @@ A table from a list of values of the row type.
 std.table.from_json(values: List[Value]) -> Table[Row]
 ```
 
-A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `"12.5"` becomes a `Float`, `12` a `Text`, `"true"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and pivot it with `sql`.
+A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `"12.5"` becomes a `Float`, `12` a `Text`, `"true"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and use `pivot` when the categories are known, or `sql` when they are not.
 
 #### `std.table.to_rows`
 
@@ -1536,6 +1536,49 @@ std.table.group_by(t: Table[Row], keys: List[Text], aggregations: List[Text]) ->
 
 One row per distinct value of the key columns, in order of first appearance, then one column `<column>_<function>` for each aggregation written `column:function`: `sum` (`Int` for an integer column, `Float` for a decimal one), `mean` (`Float`), `min` and `max` (the column type) and `count` (`Int`, any column). Everything is written as text in lists in place, so the result row is worked out from them and needs no annotation. An unknown column or function, a column typed `T?` and a result column named twice are errors.
 
+#### `std.table.left_join`
+
+```text
+std.table.left_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]
+std.table.left_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]
+```
+
+The rows of `t` in order, each with the matching rows of `u`; a row without a match appears once with empty values in every column that came from `u`. `on` is a list of column names written in place, present in both tables and of the same primitive type; a null key never matches, as in SQL. The result row is worked out from the two schemas: the key columns once, from `t`, then the other columns of `t` and of `u`. Columns of `u` are `T?` (even when the source column was required), because a row may have no match. If a name appears in both tables and is not a key, pass a suffix (`t.left_join(u, on: ["id"], "_u")`) or rename the column first; otherwise it is an error. The methods compose with `select`, `group_by` and the other table methods.
+
+#### `std.table.inner_join`
+
+```text
+std.table.inner_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]
+std.table.inner_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]
+```
+
+Like `left_join`, but a row without a match is dropped and no column becomes optional. Duplicate non-key names still need a suffix or a rename.
+
+#### `std.table.right_join`
+
+```text
+std.table.right_join(t: Table[Row], u: Table[U], on: List[Text]) -> Table[{...}]
+std.table.right_join(t: Table[Row], u: Table[U], on: List[Text], suffix: Text) -> Table[{...}]
+```
+
+Like `left_join` with the tables exchanged: the rows of `u` are kept in order, the key comes from `u`, and columns of `t` become `T?`. A suffix applies to columns of `t` that clash with a name in `u`.
+
+#### `std.table.pivot`
+
+```text
+std.table.pivot(t: Table[Row], index: Text, column: Text, values: List[Text], categories: List[Text]) -> Table[{...}]
+```
+
+Turns a long table into a wide one: one output row per distinct value of `index` (in order of first appearance), and one column `<category>_<value>` for each category in `categories` and each name in `values`. All four names are written as text in lists in place so the checker can write down the result row. Every generated column is optional, because an index value need not have a row for that category; a pair with two rows is an error (aggregate first with `group_by`), and so is an unknown category at run time or a value column that is not a primitive. The `column` of categories has to be `Text`.
+
+#### `std.table.melt`
+
+```text
+std.table.melt(t: Table[Row], id: List[Text], value: List[Text], variable: Text, value_name: Text) -> Table[{...}]
+```
+
+Turns a wide table into a long one: one output row per input row and per name in `value`, in the order the value columns are given. The `id` columns keep their types and values; `variable` is a new `Text` column holding the name of the value column, and `value_name` holds its value (`T?` when any value column can be empty). Every name is written in place, all value columns must hold the same primitive type, and a result name that clashes with an `id` column is an error.
+
 #### `std.table.split`
 
 ```text
@@ -1551,6 +1594,70 @@ std.table.filter(t: Table[Row], keep: (Row) -> Bool) -> Table[Row]
 ```
 
 The rows for which `keep` is true.
+
+#### `std.table.rolling`
+
+```text
+std.table.rolling(t: Table[Row], name: Text, n: Int, f: (window: List[Row]) -> V) -> Table
+```
+
+A row window of the last `n` rows, ending at the current row. `f` reduces the window; the named column holds its result. The first `n - 1` rows have no full window and are null, so the result column is `V?` (or `V?` when `f` already gives `V?`). The table is already in the order to window by; no time column is read.
+
+#### `std.table.rolling_by`
+
+```text
+std.table.rolling_by(t: Table[Row], name: Text, time: Text, duration: Duration, f: (window: List[Row]) -> V) -> Table
+```
+
+A time window of the rows in `(t - duration, t]`, where `t` is the value of the `time` column at the current row. `time` must be a `Date` or `Timestamp` and the table must be sorted by it, or the call is an error naming the column and the `sort_by` to use. `duration` is a `std.time.duration` of seconds; a window always includes the current row. The result column is `V?`.
+
+#### `std.table.resample`
+
+```text
+std.table.resample(t: Table[Row], time: Text, interval: Text, name: Text, f: (window: List[Row]) -> V) -> Table
+```
+
+Groups consecutive rows into UTC buckets of `interval` and reduces each bucket with `f`. The interval is a number and a unit: `s`, `m`, `h`, `d`, `w`, `mo` (`M` also means months). The result has two columns: the bucket start, of the same `Date` or `Timestamp` type as `time`, and `name`, of the type `f` gives. Rows with no time are an error, and so is a table not sorted by `time`.
+
+#### `std.table.resample_in_zone`
+
+```text
+std.table.resample_in_zone(t: Table[Row], time: Text, interval: Text, name: Text, zone: Text, f: (window: List[Row]) -> V) -> Table
+```
+
+As `std.table.resample`, but the buckets follow the wall clock in the IANA `zone`, so a day at a DST change is 23 or 25 hours, the rule `std.time` uses. An ambiguous wall time takes its first occurrence and a nonexistent one is an error.
+
+#### `std.table.shift`
+
+```text
+std.table.shift(t: Table[Row], name: Text, n: Int) -> Table
+```
+
+Moves the named column `n` rows down for a positive `n` (up for a negative one); the cells left empty are null. A column that cannot hold nulls is an error: declare it `V?` first, as pandas' `NaN` is a null here.
+
+#### `std.table.diff`
+
+```text
+std.table.diff(t: Table[Row], name: Text, n: Int) -> Table
+```
+
+Replaces the named numeric column with `value - value.shift(n)`. A null on either side gives null; the first `n` rows are null. The column must be able to hold nulls (`Float?` or `Int?`).
+
+#### `std.table.cum_sum`
+
+```text
+std.table.cum_sum(t: Table[Row], name: Text) -> Table
+```
+
+The running total of the named numeric column, in row order. A null input stays null and does not add to the total; an Int column gives an Int and a Float one a Float.
+
+#### `std.table.rank`
+
+```text
+std.table.rank(t: Table[Row], name: Text) -> Table
+```
+
+Replaces the named column with the rank of its value among the non-null values, from 1, ties taking the smallest rank (pandas' `method="min"`). Nulls stay null.
 
 #### `std.table.take`
 
@@ -2191,6 +2298,115 @@ std.sparse.from_dense(t: Tensor[T, R, C]) -> Sparse
 ```
 
 The values of a tensor of 2 dimensions that are not zero, as `f32`.
+
+### `vecstore`
+
+`VecStore[D, Row]`, a local store of `f32` vectors of dimension `D` with a struct of scalar fields as metadata. Insert, search top-k with an optional metadata filter, remove by id, and save to / load from a safetensors file. It needs no remote service and no capability to be built or queried.
+
+#### `std.vecstore.new`
+
+```text
+std.vecstore.new(dim: Int, metric: Text) -> VecStore[D, Row]
+```
+
+An empty local store of `f32` vectors of dimension `dim`. `metric` is `cosine`, `dot` or `l2`. The dimension and the metadata row type come from the annotation: `let store: VecStore[768, Doc] = std.vecstore.new(768, "cosine")`. Both `store.dim()` and `store.metric()` can be read back. Needs no capability.
+
+#### `std.vecstore.insert`
+
+```text
+std.vecstore.insert(store: VecStore[D, Row], vector: Tensor[f32, D], metadata: Row) -> u64
+```
+
+Adds one vector and its metadata, and gives the id to `remove`. The vector must have the store's dimension and the metadata must be the row type of the annotation, checked before the program runs. Insertion order breaks ties in a search.
+
+#### `std.vecstore.remove`
+
+```text
+std.vecstore.remove(store: VecStore[D, Row], id: u64) -> Bool
+```
+
+Removes the row with this id, if it is there, and says whether one was removed.
+
+#### `std.vecstore.len`
+
+```text
+std.vecstore.len(store: VecStore[D, Row]) -> u64
+```
+
+How many vectors the store holds.
+
+#### `std.vecstore.metric`
+
+```text
+std.vecstore.metric(store: VecStore[D, Row]) -> Text
+```
+
+The similarity of the store: `cosine`, `dot` or `l2`.
+
+#### `std.vecstore.dim`
+
+```text
+std.vecstore.dim(store: VecStore[D, Row]) -> u64
+```
+
+The declared dimension of the vectors.
+
+#### `std.vecstore.search`
+
+```text
+std.vecstore.search(store: VecStore[D, Row], query: Tensor[f32, D], k: Int) -> List[(f32, Row)]
+std.vecstore.search(store: VecStore[D, Row], query: Tensor[f32, D], k: Int, filter: (Row) -> Bool) -> List[(f32, Row)]
+```
+
+The `k` most similar rows, highest score first, as `(score, metadata)` pairs. `filter` keeps only the rows for which it is true. Scores use the store's similarity: cosine and dot are larger when closer, `l2` is the negative distance so it is larger when closer too. Equal scores keep insertion order, so the result is deterministic. Needs no capability.
+
+#### `std.vecstore.save`
+
+```text
+std.vecstore.save(store: VecStore[D, Row], path: Text) -> Result[(), Text]
+```
+
+Writes the vectors as an `F32` tensor named `vectors` in a safetensors file; the dimension, similarity, row type and metadata rows are in its `__metadata__`. Needs `fs.write`.
+
+#### `std.vecstore.load`
+
+```text
+std.vecstore.load(path: Text) -> Result[VecStore[D, Row], Text]
+```
+
+Reads a file written by `save` as the type in the annotation: `let s: Result[VecStore[768, Doc], Text] = std.vecstore.load(path)`. A file of another format, a newer version or a bad shape is an `Err` that says why. The file holds data only: nothing in it is run. Needs `fs.read`.
+
+#### `std.vecstore.cosine`
+
+```text
+std.vecstore.cosine(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32
+```
+
+Cosine similarity of two vectors, from -1 to 1. A zero vector has similarity 0 with everything. The two dimensions must agree.
+
+#### `std.vecstore.dot`
+
+```text
+std.vecstore.dot(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32
+```
+
+Dot product of two vectors of the same dimension. The two dimensions must agree.
+
+#### `std.vecstore.l2`
+
+```text
+std.vecstore.l2(a: Tensor[f32, D], b: Tensor[f32, D]) -> f32
+```
+
+Negative Euclidean distance, so a larger value means the vectors are closer and the result sorts like `cosine` and `dot`. The two dimensions must agree.
+
+#### `std.vecstore.embed`
+
+```text
+std.vecstore.embed(text: Text) -> Tensor[f32, 768]
+```
+
+The offline stand-in embedder: a deterministic, L2-normalised bag of hashed lowercase words from the same function the RAG tests use. Texts that share words get a higher cosine similarity. With a real model, call `OllamaEmbedder.embed(text)` instead and pass its vector to the store. Needs no capability.
 
 ### `io`
 
@@ -3418,6 +3634,10 @@ Made by `PgVectorClient.connect(url)`. Its methods store vectors with `insert` a
 
 A search being built: the value of `search_collection`, `with_vector` and `limit`, and the argument of `execute`.
 
+### `std.vecstore.VecStore`
+
+Made by `std.vecstore.new(dim, metric)` with the annotation `VecStore[D, Row]`, or read from a safetensors file by `std.vecstore.load`. `D` is a literal dimension (or a type parameter in a generic function) and `Row` is a struct whose fields are numbers, bools or texts. `insert` takes a `Tensor[f32, D]` and a `Row` and gives an id; `search` gives `(score, Row)` pairs in a deterministic order; `remove`, `len`, `dim` and `metric` read or change it; `save` writes it. Every method works in the interpreter and needs no remote service. The native backend diagnoses a vector store as unsupported.
+
 ## Methods
 
 The methods the language gives to its own types. `T`, `U`, `E` stand for any type.
@@ -3587,6 +3807,19 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `sample(n: Int, seed: Int) -> Table` | See `std.table.sample`. |
 | `with_column(name: Text, f: (row) -> T) -> Table` | See `std.table.with_column`. |
 | `group_by(keys: List[Text], aggregations: List[Text]) -> Table` | See `std.table.group_by`. |
+| `left_join(u: Table, on: List[Text], suffix: Text) -> Table` | See `std.table.left_join`. |
+| `inner_join(u: Table, on: List[Text], suffix: Text) -> Table` | See `std.table.inner_join`. |
+| `right_join(u: Table, on: List[Text], suffix: Text) -> Table` | See `std.table.right_join`. |
+| `pivot(index: Text, column: Text, values: List[Text], categories: List[Text]) -> Table` | See `std.table.pivot`. |
+| `melt(id: List[Text], value: List[Text], variable: Text, value_name: Text) -> Table` | See `std.table.melt`. |
+| `rolling(name: Text, n: Int, f: (window: List[row]) -> V) -> Table` | See `std.table.rolling`. |
+| `rolling_by(name: Text, time: Text, duration: Duration, f: (window: List[row]) -> V) -> Table` | See `std.table.rolling_by`. |
+| `resample(time: Text, interval: Text, name: Text, f: (window: List[row]) -> V) -> Table` | See `std.table.resample`. |
+| `resample_in_zone(time: Text, interval: Text, name: Text, zone: Text, f: (window: List[row]) -> V) -> Table` | See `std.table.resample_in_zone`. |
+| `shift(name: Text, n: Int) -> Table` | See `std.table.shift`. |
+| `diff(name: Text, n: Int) -> Table` | See `std.table.diff`. |
+| `cum_sum(name: Text) -> Table` | See `std.table.cum_sum`. |
+| `rank(name: Text) -> Table` | See `std.table.rank`. |
 
 ### `Tensor`
 

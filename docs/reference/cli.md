@@ -9,7 +9,7 @@ version and `telvax --help` prints the list below. `telvax doctor` says what the
 usage:
   telvax check [--json] [--deny-warnings] [file.tvx...]     no file: the package in this directory
   telvax lint <file.tvx> [--allow|--warn|--deny rule]... [--deny-warnings] [--list-rules]
-                                                            unused variables and functions, unreachable cases
+                                                            lint rules; `--list-rules` shows them all
   telvax fmt [--check] [--diff] [file.tvx|dir]...             format in place (`-` reads stdin; no path: this directory)
   telvax migrate [--check] [file.tvx|dir]...                rewrite a program to the next edition (2027-preview)
   telvax schema <file.csv|.parquet|.arrow> [--name Row]      the `type` for the columns of a data file
@@ -83,6 +83,11 @@ Checks a file, then reports code that is not used: variables, functions, cases t
 `[lint]` table of `telvax.toml` and then from the flags `--allow rule`, `--warn rule` and `--deny rule`.
 `--deny-warnings` makes a warning fail the command.
 
+The three original rules (`unused-variable`, `unused-function`, `unreachable-case`) warn by default. Five more are
+opt-in, so that installing a newer Telvax cannot make an existing project fail: `shadowed-name`, `unused-import`,
+`unused-result` (a `Result` whose value is thrown away), `always-true-comparison` and `unnecessary-var` (a `var`
+nothing reassigns). Write `rule = "warn"` or `rule = "deny"` in `[lint]` to turn one on.
+
 ### `telvax migrate`
 
 Rewrites a program or a package from edition 2026 to `2027-preview` where that can be done mechanically: today, every
@@ -97,6 +102,12 @@ Rewrites files in the one format Telvax has, and prints `formatted <file>` for e
 every `.tvx` file under it; no path means the current directory; `-` reads the source from the standard input and
 writes the result to the standard output. `--check` changes nothing and fails if a file would change, which is what a
 CI job wants. `--diff` shows what would change.
+
+The `[fmt]` table of `telvax.toml` sets `max-width` (the column past which a call, list or signature is wrapped at
+its commas, default 200) and `quote` (`preserve`, `double` or `single`, default `preserve`). Wrapping only inserts
+line breaks inside `()`, `[]` and `{}`, where layout is not syntax, and the formatter is idempotent: formatting a
+file twice leaves the second pass with nothing to do. A setting is read from the nearest `telvax.toml` above each
+file.
 
 ### `telvax schema`
 
@@ -470,6 +481,11 @@ pinned = { version = "=1.4.2" }        # the same as a string; not together with
 [lint]                                 # what `telvax lint` does for each rule: allow, warn or deny
 unused-variable = "deny"
 unused-function = "allow"
+unused-import = "warn"                # the newer rules are opt-in
+
+[fmt]                                  # what `telvax fmt` does
+max-width = 88                         # wrap long lines past column 88 (default 200)
+quote = "double"                       # preserve, double or single (default preserve)
 ```
 
 A version requirement is the one of Cargo: `1.2` and `^1.2` mean `>=1.2.0, <2.0.0`, `~1.2` means `>=1.2.0, <1.3.0`, `=1.2.3`

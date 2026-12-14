@@ -1,0 +1,24 @@
+# A typed vector store for a small RAG retrieval step. `std.vecstore.embed` is the same
+# deterministic stand-in embedder the tests use; a live program can pass the vector from
+# `OllamaEmbedder.embed` instead. Nothing here needs a remote service or a capability.
+# Run from the repository root: telvax run examples/vecstore-rag.tvx main
+
+type Doc:
+    title: Text
+    topic: Text
+
+fn main():
+    let store: VecStore[768, Doc] = std.vecstore.new(768, "cosine")
+    let passages = [
+        ("Telvax keeps tensor shapes in the type", "language"),
+        ("A vector store keeps embeddings and their metadata", "rag"),
+        ("Postgres answers SQL queries", "database"),
+        ("Top-k search returns the closest documents", "rag"),
+    ]
+    for p in passages:
+        store.insert(std.vecstore.embed(p.0), Doc(title: p.0, topic: p.1))
+
+    let question: Tensor[f32, 768] = std.vecstore.embed("vector search for documents")
+    print(f"stored {store.len()} vectors, similarity {store.metric()}, dimension {store.dim()}")
+    for hit in store.search(question, 2, d => d.topic == "rag"):
+        print(f"{hit.1.title} ({hit.0:.3f})")
