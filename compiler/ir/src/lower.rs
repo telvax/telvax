@@ -25,6 +25,7 @@ use telvax_diagnostics::Diagnostic;
 use telvax_hir::hir::{self, BinOp, ExprKind, Lit, LocalId, UnOp};
 use telvax_hir::{Prim, Quantization, Ty};
 
+mod table;
 mod tensor;
 
 type Span = std::ops::Range<usize>;
@@ -78,6 +79,8 @@ struct ModuleState {
     libc: RefCell<BTreeSet<Libc>>,
     /// Whether the integer-to-text helper is needed.
     itoa: Cell<bool>,
+    /// Whether the native table ABI is needed.
+    table: Cell<bool>,
 }
 
 impl ModuleState {
@@ -94,6 +97,14 @@ impl ModuleState {
 
     fn need(&self, f: Libc) {
         self.libc.borrow_mut().insert(f);
+    }
+
+    fn need_table(&self) {
+        self.table.set(true);
+        // The error path writes the ABI message to stderr before aborting.
+        self.need(Libc::Malloc);
+        self.need(Libc::Write);
+        self.need(Libc::Abort);
     }
 }
 
@@ -152,7 +163,8 @@ impl<'c, 'p> Cx<'c, 'p> {
                 out
             }
             Ty::Tensor { .. } if tensor::tensor_info(ty).is_some() => vec![self.ptr()],
-            Ty::Tensor { .. } if tensor::tensor_info(ty).is_some() => vec![self.ptr()],
+            // A native table is one opaque handle into `telvax_runtime::native_table`.
+            Ty::Table(_) | Ty::Frame => vec![self.ptr()],
             Ty::Vec(elem) if matches!(&**elem, Ty::Prim(p) if !p.is_text()) => {
                 vec![self.ptr(), self.i(64)]
             }
@@ -252,6 +264,35 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
             .build()
             .expect("valid global");
         module.body().append_operation(global);
+    }
+    if cx.state.table.get() {
+        let ptr = cx.ptr();
+        let i64t = cx.i(64);
+        let usz = i64t;
+        let abi = [
+            (
+                "tv_nt_call",
+                vec![ptr, ptr, ptr, usz, ptr, usz, ptr, usz, ptr, usz],
+                vec![ptr],
+            ),
+            ("tv_nt_i64", vec![ptr], vec![i64t]),
+            ("tv_nt_clone", vec![ptr], vec![ptr]),
+            ("tv_nt_drop", vec![ptr], vec![]),
+            ("tv_nt_error", vec![ptr, usz], vec![usz]),
+        ];
+        for (name, params, results) in abi {
+            module.body().append_operation(func::func(
+                ctx,
+                StringAttribute::new(ctx, name),
+                TypeAttribute::new(FunctionType::new(ctx, &params, &results).into()),
+                Region::new(),
+                &[(
+                    Identifier::new(ctx, "sym_visibility"),
+                    StringAttribute::new(ctx, "private").into(),
+                )],
+                loc,
+            ));
+        }
     }
     for f in cx.state.libc.borrow().iter() {
         let (params, ret) = match f {
@@ -442,6 +483,7 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
             func: f,
             loc,
             loops: Vec::new(),
+            tables: Vec::new(),
         };
         for p in f.params.iter().filter(|p| p.mutable) {
             if let Some(Binding::Vals(vals)) = env.get(&p.id).cloned() {
@@ -452,7 +494,8 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
         }
         let (end, flow) = em.block(&f.body, entry, &mut env)?;
         if let Flow::Value(v) = flow {
-            let rets = if ret_tys.is_empty() { vec![] } else { v };
+            let mut rets = if ret_tys.is_empty() { vec![] } else { v };
+            let end = em.drop_tables(end, &mut rets);
             end.append_operation(func::r#return(&rets, loc));
         }
     }
@@ -512,6 +555,8 @@ struct Emitter<'c, 'b, 'p> {
     loc: Location<'c>,
     /// Enclosing loops, innermost last: where `continue` and `break` jump to.
     loops: Vec<(BlockRef<'c, 'b>, BlockRef<'c, 'b>)>,
+    /// Table handles this function created, dropped on every return path.
+    tables: Vec<Value<'c, 'b>>,
 }
 
 impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
@@ -603,6 +648,55 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             self.loc,
         );
         self.push(blk, op)
+    }
+
+    /// Append a call to a declared external function, returning its results.
+    fn extern_call(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        name: &str,
+        args: &[Value<'c, 'b>],
+        results: &[Type<'c>],
+    ) -> Vec<Value<'c, 'b>> {
+        let op = func::call(
+            self.cx.ctx,
+            FlatSymbolRefAttribute::new(self.cx.ctx, name),
+            args,
+            results,
+            self.loc,
+        );
+        let op = blk.append_operation(op);
+        (0..results.len())
+            .map(|i| op.result(i).expect("call result").into())
+            .collect()
+    }
+
+    fn call_libc_typed(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        f: Libc,
+        args: &[Value<'c, 'b>],
+        ret: Type<'c>,
+    ) -> Value<'c, 'b> {
+        self.cx.state.need(f);
+        self.extern_call(blk, f.name(), args, &[ret])[0]
+    }
+
+    /// Drop the function's table handles. A handle that escapes as a result is cloned first, so
+    /// dropping the local copy cannot release the returned buffers.
+    fn drop_tables(&self, blk: BlockRef<'c, 'b>, ret: &mut Vec<Value<'c, 'b>>) -> BlockRef<'c, 'b> {
+        if self.tables.is_empty() {
+            return blk;
+        }
+        let cur = blk;
+        for t in &self.tables {
+            if let Some(escaping) = ret.iter_mut().find(|v| **v == *t) {
+                let clone = self.extern_call(cur, "tv_nt_clone", &[*t], &[self.cx.ptr()])[0];
+                *escaping = clone;
+            }
+            self.extern_call(cur, "tv_nt_drop", &[*t], &[]);
+        }
+        cur
     }
 
     /// `(ptr, len)` of the interned constant string `text`.
@@ -1253,6 +1347,8 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     }
                     None => (blk, vec![]),
                 };
+                let mut vals = vals;
+                let cur = self.drop_tables(cur, &mut vals);
                 cur.append_operation(func::r#return(&vals, self.loc));
                 Ok((cur, Flow::Diverged))
             }
@@ -1292,8 +1388,27 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         blk: BlockRef<'c, 'b>,
         env: &mut Env<'c, 'b>,
     ) -> Out<'c, 'b> {
+        // Table calls are intercepted before arguments are evaluated: their `List[Text]` column
+        // names are encoded as a JSON string constant instead of a native vector.
+        if let ExprKind::Extern(path) = &callee.kind
+            && path.get(1).is_some_and(|m| m == "table" || m == "frame")
+        {
+            return self.table_call(path, e, args, blk, env);
+        }
+
         // Methods on strings: `s.len()` and `s.is_empty()`.
         if let ExprKind::Field { base, name } = &callee.kind {
+            if matches!(base.ty, Ty::Table(_) | Ty::Frame) {
+                let module = if matches!(base.ty, Ty::Frame) {
+                    "frame"
+                } else {
+                    "table"
+                };
+                let path = vec!["std".to_string(), module.to_string(), name.clone()];
+                let mut all = vec![(**base).clone()];
+                all.extend_from_slice(args);
+                return self.table_call(&path, e, &all, blk, env);
+            }
             let is_seq = base.ty == Ty::str() || matches!(base.ty, Ty::Vec(_));
             if is_seq && args.is_empty() && (name == "len" || name == "is_empty") {
                 let (cur, flow) = self.expr(base, blk, env)?;
@@ -1352,6 +1467,9 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 }
                 Ok((cur, Flow::Value(vec![])))
             }
+            ExprKind::Extern(path) if table::is_supported(path) => {
+                self.table_call(path, e, args, cur, env)
+            }
             ExprKind::Extern(path)
                 if path.starts_with(&["std".to_string(), "tensor".to_string()]) =>
             {
@@ -1360,6 +1478,9 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             }
             ExprKind::Extern(path) if path.join("::") == "std::iter::count" => {
                 Ok((cur, Flow::Value(vec![vals[1]])))
+            }
+            ExprKind::Extern(path) if path.get(1).is_some_and(|m| m == "table" || m == "frame") => {
+                Err(self.table_unsupported(&format!("`{}`", path.join("::")), &e.span))
             }
             ExprKind::Extern(path) => {
                 Err(self.unsupported(&format!("the std item `{}`", path.join("::")), &callee.span))
@@ -1842,6 +1963,31 @@ pub fn jit_call_with(
     })?;
     lower_to_llvm_dialect(&ctx, &mut module)?;
     let engine = ExecutionEngine::new(&module, 2, &[], false, false);
+    // The table ABI lives in the runtime crate linked into this process. Register its symbols
+    // explicitly: ORC does not search the host's dynamic symbol table for them.
+    unsafe {
+        let addr = |p: *const ()| p as *mut ();
+        engine.register_symbol(
+            "tv_nt_call",
+            addr(telvax_runtime::native_table::tv_nt_call as *const ()),
+        );
+        engine.register_symbol(
+            "tv_nt_i64",
+            addr(telvax_runtime::native_table::tv_nt_i64 as *const ()),
+        );
+        engine.register_symbol(
+            "tv_nt_clone",
+            addr(telvax_runtime::native_table::tv_nt_clone as *const ()),
+        );
+        engine.register_symbol(
+            "tv_nt_drop",
+            addr(telvax_runtime::native_table::tv_nt_drop as *const ()),
+        );
+        engine.register_symbol(
+            "tv_nt_error",
+            addr(telvax_runtime::native_table::tv_nt_error as *const ()),
+        );
+    }
 
     // Each argument lives in its own correctly sized cell; the engine takes pointers to them.
     enum Cell {

@@ -8,6 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+# The native backend links this library into AOT executables that use table operations.
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [lints]
 workspace = true
 

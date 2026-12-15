@@ -4312,6 +4312,7 @@ name = "telvax_mlir"
 version = "1.0.0"
 dependencies = [
  "melior",
+ "serde_json",
  "telvax_diagnostics",
  "telvax_hir",
  "telvax_parser",
