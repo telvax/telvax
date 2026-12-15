@@ -1557,6 +1557,78 @@ fn onnx_make_floats(args: &[Ty]) -> Result<Ty, String> {
     Ok(onnx_value())
 }
 
+// ---- std.image (#532) ---------------------------------------------------------------
+
+/// The symbolic shape of a decoded image: `Tensor[f32, H, W, 3]`.
+fn image_tensor_ty() -> Ty {
+    f32_tensor(vec![
+        Dim::Named("H".into()),
+        Dim::Named("W".into()),
+        Dim::Lit(3),
+    ])
+}
+
+/// Argument 1 of `resize` and `normalize`: a rank-3 `Tensor[f32, H, W, 3]`.
+fn want_image_tensor(args: &[Ty], i: usize, name: &str) -> Result<(), String> {
+    let Some((elem, shape)) = want_tensor(args, i)? else {
+        return Ok(());
+    };
+    if !matches!(elem, Ty::Prim(Prim::F32)) {
+        return Err(format!(
+            "std.image.{name}: argument {} must be a `Tensor[f32, H, W, 3]`, found `Tensor[{elem}, ..]`",
+            i + 1
+        ));
+    }
+    if shape.len() != 3 || !matches!(shape[2], Dim::Lit(3)) {
+        let dims = shape
+            .iter()
+            .map(Dim::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "std.image.{name}: argument {} must have shape [H, W, 3], found [{dims}]",
+            i + 1
+        ));
+    }
+    Ok(())
+}
+
+/// `std.image.load(path: Text)` / `std.image.decode(bytes: Bytes)`.
+fn image_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(image_tensor_ty(), s()))
+}
+
+fn image_decode(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &bytes())?;
+    Ok(result_of(image_tensor_ty(), s()))
+}
+
+/// `std.image.resize(t, width, height)`: the new dimensions are known when the program runs.
+fn image_resize(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_image_tensor(args, 0, "resize")?;
+    want_int(args, 1)?;
+    want_int(args, 2)?;
+    Ok(f32_tensor(vec![
+        Dim::Named("height".into()),
+        Dim::Named("width".into()),
+        Dim::Lit(3),
+    ]))
+}
+
+/// `std.image.normalize(t, mean, std)`: three finite means and positive standard deviations are
+/// checked when the program runs.
+fn image_normalize(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_image_tensor(args, 0, "normalize")?;
+    want(args, 1, &vec_of(float()))?;
+    want(args, 2, &vec_of(float()))?;
+    Ok(image_tensor_ty())
+}
+
 /// `std.onnx.load(path)`.
 fn onnx_load(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
@@ -4202,6 +4274,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
     ("std::ml::lda_e_step", sig(ml_lda_e_step)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
+    ("std::image::load", sig(image_load)),
+    ("std::image::decode", sig(image_decode)),
+    ("std::image::resize", sig(image_resize)),
+    ("std::image::normalize", sig(image_normalize)),
     ("std::onnx::load", sig(onnx_load)),
     ("std::onnx::ints", sig(onnx_make_ints)),
     ("std::onnx::floats", sig(onnx_make_floats)),
