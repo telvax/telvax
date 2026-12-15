@@ -124,6 +124,20 @@ impl Caps {
         Caps(bits & 31)
     }
 
+    /// The value to write back to `--allow` / `TELVAX_NATIVE_CAPS`.
+    pub fn to_allow_list(self) -> String {
+        let names: Vec<&str> = Capability::ALL
+            .iter()
+            .filter(|c| self.allows(**c))
+            .map(|c| c.name())
+            .collect();
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(",")
+        }
+    }
+
     /// Parses the value of `--allow`: words separated by commas, from `fs.read`, `fs.write`,
     /// `fs` (both), `env`, `net`, `process`, `all` and `none`.
     pub fn parse(list: &str) -> Result<Caps, String> {
