@@ -4,7 +4,7 @@
 //! columns are exposed as tensors that share the batch's buffers, so reading a column copies
 //! nothing. CSV and Parquet files are decoded straight into Arrow arrays.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::sync::Arc;
 
@@ -211,6 +211,34 @@ fn field_cell(field: &Field, col: &ArrayRef, i: usize) -> Result<Value, RuntimeE
         return Ok(Value::none());
     }
     cell(col, i).map(Value::some)
+}
+
+/// A pandas-like profile of a table: one object per column, in file order, with its name, row
+/// count, number of nulls and the distinct non-null values as text, sorted. `Value::to_string`
+/// writes numbers the way Python writes them, which is what pandas' `str(v)` gives.
+pub(crate) fn frame_summary(t: &TableVal) -> Json {
+    let schema = t.batch.schema();
+    let rows = t.rows();
+    let mut columns = Vec::with_capacity(schema.fields().len());
+    for (i, field) in schema.fields().iter().enumerate() {
+        let col = t.batch.column(i);
+        let mut nulls = 0usize;
+        let mut unique = BTreeSet::new();
+        for row in 0..rows {
+            if col.is_null(row) {
+                nulls += 1;
+            } else if let Ok(v) = cell(col, row) {
+                unique.insert(v.to_string());
+            }
+        }
+        columns.push(serde_json::json!({
+            "column": field.name(),
+            "rows": rows,
+            "nulls": nulls,
+            "unique": unique.into_iter().collect::<Vec<String>>(),
+        }));
+    }
+    Json::Array(columns)
 }
 
 impl TableVal {
@@ -1841,6 +1869,13 @@ fn rank(t: &TableVal, schema: String, fields: &[(String, Ty)], name: &str) -> Re
 pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> Res {
     let name = path.rsplit("::").next().unwrap_or(path);
     match name {
+        "describe" => {
+            let t = match &args[0] {
+                Value::Table(t) | Value::Frame(t) => t,
+                other => return err(format!("expected a Table, found {}", other.type_name())),
+            };
+            Ok(Value::Frame(t.clone()))
+        }
         "len" => Ok(Value::Int(want_table(&args[0])?.rows() as i64)),
         "read_csv" | "read_parquet" | "read_ipc" => {
             let schema = schema_name(result, path)?;

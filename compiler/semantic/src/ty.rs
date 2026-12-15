@@ -114,6 +114,8 @@ pub enum Ty {
     Param(String),
     /// Columnar table whose schema is the named struct (one column per field).
     Table(String),
+    /// A dynamic data frame: a table whose columns are known at run time, not in the source.
+    Frame,
     /// An imported type whose definition is not known to the checker.
     Named(String),
     Vec(Box<Ty>),
@@ -184,6 +186,7 @@ impl Ty {
             | (Param(a), Param(b))
             | (Named(a), Named(b))
             | (Table(a), Table(b)) => a == b,
+            (Frame, Frame) => true,
             (Vec(a), Vec(b)) => a.accepts(b),
             (
                 Tensor {
@@ -247,6 +250,7 @@ impl fmt::Display for Ty {
                 f.write_str(n)
             }
             Ty::Table(n) => write!(f, "Table[{n}]"),
+            Ty::Frame => f.write_str("Frame"),
             Ty::Vec(t) => write!(f, "List[{t}]"),
             Ty::Tensor { elem, shape } => {
                 let dims: Vec<_> = shape.iter().map(|d| d.to_string()).collect();

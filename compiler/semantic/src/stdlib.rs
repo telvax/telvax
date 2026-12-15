@@ -2846,6 +2846,37 @@ fn expect_table(expected: &Ty, what: &str) -> Result<Ty, String> {
     }
 }
 
+/// `describe()` on a table gives a dynamic `Frame` backed by the same Arrow batch.
+fn describe_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_table(args, 0)?;
+    Ok(Ty::Frame)
+}
+
+fn want_frame(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Frame => Ok(()),
+        t if is_dynamic(t) => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Frame`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn frame_to_json_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_frame(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unit)
+}
+
+fn frame_columns_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_frame(args, 0)?;
+    Ok(vec_of(s()))
+}
+
 fn read_check(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -4337,6 +4368,9 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         "std::table::read_csv",
         sig_expected(read_check, read_result),
     ),
+    ("std::table::describe", sig(describe_check)),
+    ("std::frame::to_json", sig(frame_to_json_check)),
+    ("std::frame::columns", sig(frame_columns_check)),
     (
         "std::table::read_parquet",
         sig_expected(read_check, read_result),
