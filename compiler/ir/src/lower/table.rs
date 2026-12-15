@@ -9,8 +9,8 @@ use super::*;
 use telvax_hir::Prim;
 use telvax_hir::hir::Lit;
 
-/// The operations lowered in phase 1. `filter`, `with_column` and the other closure-taking methods
-/// are deliberately absent: their argument is a Telvax function, which this ABI cannot carry.
+/// The table operations lowered natively. Closure-taking `filter` and `with_column` are lowered by
+/// serialising a restricted closure grammar into the ABI call; anything else is diagnosed.
 pub(super) fn is_supported(path: &[String]) -> bool {
     let Some(name) = path.last().map(String::as_str) else {
         return false;
@@ -26,6 +26,8 @@ pub(super) fn is_supported(path: &[String]) -> bool {
             | "select"
             | "dropna"
             | "group_by"
+            | "filter"
+            | "with_column"
             | "concat"
             | "describe"
             | "to_json"
@@ -87,6 +89,72 @@ impl<'c, 'p> Cx<'c, 'p> {
 /// runtime allocation is needed to assemble the call.
 fn json_arg(j: &serde_json::Value) -> String {
     serde_json::to_string(j).expect("a JSON value")
+}
+
+/// Serialise the supported closure grammar. The runtime evaluates this AST against Arrow cells
+/// with the interpreter's own value operations. Anything outside the grammar is rejected here with
+/// the exact source span, so an unsupported closure body never falls back silently.
+fn closure_expr(e: &hir::Expr, row: LocalId) -> Result<serde_json::Value, (&'static str, Span)> {
+    let j = match &e.kind {
+        ExprKind::Lit(Lit::Int(n)) => serde_json::json!({ "k": "i", "v": n }),
+        ExprKind::Lit(Lit::Float(x)) => serde_json::json!({ "k": "f", "v": x }),
+        ExprKind::Lit(Lit::Str(s)) => serde_json::json!({ "k": "s", "v": s }),
+        ExprKind::Lit(Lit::Bool(b)) => serde_json::json!({ "k": "b", "v": b }),
+        ExprKind::Field { base, name } if matches!(&base.kind, ExprKind::Local(id) if *id == row) =>
+        {
+            serde_json::json!({ "k": "c", "n": name })
+        }
+        ExprKind::Binary { op, lhs, rhs } => serde_json::json!({
+            "k": "o", "op": format!("{op:?}"),
+            "l": closure_expr(lhs, row)?, "r": closure_expr(rhs, row)?,
+        }),
+        ExprKind::Unary { op, expr } => serde_json::json!({
+            "k": "u", "op": format!("{op:?}"), "e": closure_expr(expr, row)?,
+        }),
+        ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } if then.stmts.is_empty() => {
+            let no = match otherwise.as_deref() {
+                Some(hir::Expr {
+                    kind: ExprKind::Block(b),
+                    ..
+                }) if b.stmts.is_empty() => b
+                    .tail
+                    .as_deref()
+                    .map(|t| closure_expr(t, row))
+                    .transpose()?,
+                Some(other) => Some(closure_expr(other, row)?),
+                None => None,
+            };
+            serde_json::json!({
+                "k": "if", "c": closure_expr(cond, row)?,
+                "t": then.tail.as_deref().map(|t| closure_expr(t, row)).transpose()?,
+                "e": no,
+            })
+        }
+        ExprKind::EnumCtor {
+            enum_name,
+            variant,
+            args,
+        } if enum_name == "Option" && variant == "Some" && args.len() == 1 => {
+            serde_json::json!({ "k": "some", "e": closure_expr(&args[0], row)? })
+        }
+        ExprKind::EnumCtor {
+            enum_name,
+            variant,
+            args,
+        } if enum_name == "Option" && variant == "None" && args.is_empty() => {
+            serde_json::json!({ "k": "none" })
+        }
+        ExprKind::If { .. } => return Err(("a closure `if` with statements", e.span.clone())),
+        other => {
+            let _ = other;
+            return Err(("an unsupported closure expression", e.span.clone()));
+        }
+    };
+    Ok(j)
 }
 
 impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
@@ -174,6 +242,24 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     names.push(serde_json::Value::String(s.clone()));
                 }
                 Ok((blk, Some(serde_json::Value::Array(names))))
+            }
+            Ty::Fn(_, _) | Ty::Unknown => {
+                let ExprKind::Closure { params, body } = &a.kind else {
+                    return Err(self.table_unsupported("a dynamic function argument", &a.span));
+                };
+                if params.len() != 1 {
+                    return Err(self.table_unsupported(
+                        "a closure with other than one row parameter",
+                        &a.span,
+                    ));
+                }
+                let ast = closure_expr(body, params[0].id).map_err(|(what, span)| {
+                    self.table_unsupported(&format!("closure body with {what}"), &span)
+                })?;
+                Ok((
+                    blk,
+                    Some(serde_json::Value::String(format!("@tv_closure:{ast}"))),
+                ))
             }
             other => Err(self.table_unsupported(&format!("arguments of type `{other}`"), &a.span)),
         }

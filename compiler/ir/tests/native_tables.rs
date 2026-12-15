@@ -212,7 +212,7 @@ type Row:
     id: Int
 
 fn f(t: Table[Row]) -> Table[Row]:
-    t.filter(r => r.id > 0)
+    t.sql("SELECT * FROM t")
 "#;
     let program = hir(src);
     let diags = telvax_mlir::emit_mlir(&program, false).unwrap_err();
@@ -220,7 +220,7 @@ fn f(t: Table[Row]) -> Table[Row]:
         .iter()
         .find(|d| d.message.contains("table operation"))
         .expect("a diagnostic naming the unsupported construct");
-    assert!(first.message.contains("filter"), "{first:?}");
+    assert!(first.message.contains("sql"), "{first:?}");
     assert!(
         first.span.start > 0 && first.span.end > first.span.start,
         "{first:?}"
@@ -318,4 +318,214 @@ fn grouped_all() -> u64:
     let (native, want) = both(&csv, &csv, &program, "grouped_all");
     assert_eq!(native, want, "native group_by with all reducers differs");
     assert_eq!(want, 2, "two distinct keys");
+}
+
+#[test]
+fn filter_and_with_column_match_the_interpreter() {
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tv-native-closure-{}-{}", std::process::id(), n));
+    fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("data.csv");
+    fs::write(
+        &csv,
+        "id,score,region\n1,0.9,north\n2,0.2,south\n3,1.5,north\n4,0.7,east\n",
+    )
+    .unwrap();
+    let src = format!(
+        r#"
+type Row:
+    id: Int
+    score: Float
+    region: Text
+
+fn filter_profile():
+    let t: Table[Row] = read_csv("{csv}")
+    t.filter(r => r.score > 0.5).describe().to_json("{csv}.filter.json")
+
+fn add_profile():
+    let t: Table[Row] = read_csv("{csv}")
+    t.with_column("double", r => r.id * 2).describe().to_json("{csv}.add.json")
+
+fn optional_profile():
+    let t: Table[Row] = read_csv("{csv}")
+    t.with_column("label", r => Some(r.region)).describe().to_json("{csv}.opt.json")
+"#,
+        csv = csv.display()
+    );
+    let program = hir(&src);
+    for (name, suffix) in [
+        ("filter_profile", "filter"),
+        ("add_profile", "add"),
+        ("optional_profile", "opt"),
+    ] {
+        let out = format!("{}.{}.json", csv.display(), suffix);
+        jit_call(&program, name, &[]).unwrap();
+        let native = fs::read_to_string(&out).unwrap();
+        fs::remove_file(&out).unwrap();
+        Interp::new(program.clone())
+            .unwrap()
+            .call(name, vec![])
+            .unwrap();
+        let want = fs::read_to_string(&out).unwrap();
+        assert_eq!(native, want, "{name}: native closure result differs");
+    }
+}
+
+#[test]
+fn closure_errors_match_the_interpreter() {
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "tv-native-closure-err-{}-{}",
+        std::process::id(),
+        n
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("data.csv");
+    fs::write(&csv, "id,score\n1,0.9\n2,0.2\n").unwrap();
+    let src = format!(
+        r#"
+type Row:
+    id: Int
+    score: Float
+
+fn bad():
+    let t: Table[Row] = read_csv("{csv}")
+    t.with_column("bad", r => r.id / 0)
+"#,
+        csv = csv.display()
+    );
+    let program = hir(&src);
+    let err = Interp::new(program.clone())
+        .unwrap()
+        .call("bad", vec![])
+        .unwrap_err()
+        .to_string();
+
+    let json_path = serde_json::to_string(&csv.display().to_string()).unwrap();
+    let read_args = format!("[{json_path}]");
+    let schemas = serde_json::json!([
+        {"name": "Row", "fields": [["id", "i64"], ["score", "f64"]]},
+        {"name": "WithBad", "fields": [["id", "i64"], ["score", "f64"], ["bad", "i64"]]}
+    ])
+    .to_string();
+    let closure = r#"@tv_closure:{"k":"o","op":"Div","l":{"k":"c","n":"id"},"r":{"k":"i","v":0}}"#;
+    let args = format!("[\"bad\",\"{}\"]", closure.replace('"', "\\\""));
+    unsafe {
+        let t = telvax_runtime::native_table::tv_nt_call(
+            std::ptr::null(),
+            std::ptr::null(),
+            "read_csv".as_ptr(),
+            8,
+            read_args.as_ptr(),
+            read_args.len(),
+            schemas.as_ptr(),
+            schemas.len(),
+            "0".as_ptr(),
+            1,
+        );
+        assert!(!t.is_null());
+        let bad = telvax_runtime::native_table::tv_nt_call(
+            t,
+            std::ptr::null(),
+            "with_column".as_ptr(),
+            11,
+            args.as_ptr(),
+            args.len(),
+            schemas.as_ptr(),
+            schemas.len(),
+            "1".as_ptr(),
+            1,
+        );
+        assert!(bad.is_null());
+        let mut buf = vec![0u8; 512];
+        let len = telvax_runtime::native_table::tv_nt_error(buf.as_mut_ptr(), buf.len());
+        let native = String::from_utf8_lossy(&buf[..len]).into_owned();
+        assert_eq!(
+            native, err,
+            "native closure error differs from the interpreter"
+        );
+        telvax_runtime::native_table::tv_nt_drop(t);
+    }
+}
+
+#[test]
+fn unsupported_closure_body_is_diagnosed_with_a_span() {
+    let src = r#"
+type Row:
+    id: Int
+
+fn keep(x: Int) -> Int:
+    x
+
+fn f(t: Table[Row]) -> Table[Row]:
+    t.filter(r => keep(r.id) > 0)
+"#;
+    let program = hir(src);
+    let diags = telvax_mlir::emit_mlir(&program, false).unwrap_err();
+    let first = diags
+        .iter()
+        .find(|d| d.message.contains("closure body"))
+        .expect("a diagnostic naming the unsupported closure body");
+    assert!(
+        first.span.start > 0 && first.span.end > first.span.start,
+        "{first:?}"
+    );
+}
+
+#[test]
+fn native_capabilities_match_the_interpreter() {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tv-native-caps-{}-{}", std::process::id(), n));
+    fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("data.csv");
+    fs::write(&csv, "id\n1\n").unwrap();
+    let src = format!(
+        r#"
+type Row:
+    id: Int
+
+fn read():
+    let t: Table[Row] = read_csv("{csv}")
+    t.len()
+"#,
+        csv = csv.display()
+    );
+    let program = hir(&src);
+    let want =
+        telvax_runtime::Interp::with_caps(program.clone(), false, telvax_runtime::Caps::NONE)
+            .unwrap()
+            .call("read", vec![])
+            .unwrap_err()
+            .to_string();
+    assert!(want.contains("fs.read"), "{want}");
+
+    unsafe { telvax_runtime::native_table::tv_nt_set_caps("none".as_ptr(), 4) };
+    let json_path = serde_json::to_string(&csv.display().to_string()).unwrap();
+    let args = format!("[{json_path}]");
+    let schemas = serde_json::json!([{"name": "Row", "fields": [["id", "i64"]]}]).to_string();
+    let out = unsafe {
+        telvax_runtime::native_table::tv_nt_call(
+            std::ptr::null(),
+            std::ptr::null(),
+            "read_csv".as_ptr(),
+            8,
+            args.as_ptr(),
+            args.len(),
+            schemas.as_ptr(),
+            schemas.len(),
+            "0".as_ptr(),
+            1,
+        )
+    };
+    assert!(out.is_null());
+    let mut buf = vec![0u8; 512];
+    let len = unsafe { telvax_runtime::native_table::tv_nt_error(buf.as_mut_ptr(), buf.len()) };
+    let native = String::from_utf8_lossy(&buf[..len]).into_owned();
+    unsafe { telvax_runtime::native_table::tv_nt_set_caps("all".as_ptr(), 3) };
+    assert_eq!(
+        native, want,
+        "native capability error differs from the interpreter"
+    );
 }

@@ -203,7 +203,7 @@ pub(crate) fn parse_timestamp(s: &str) -> Result<i64, RuntimeError> {
 }
 
 /// A cell of a column declared `T?`: `Some(value)`, or `None` for a null.
-fn field_cell(field: &Field, col: &ArrayRef, i: usize) -> Result<Value, RuntimeError> {
+pub(crate) fn field_cell(field: &Field, col: &ArrayRef, i: usize) -> Result<Value, RuntimeError> {
     if !field.is_nullable() {
         return cell(col, i);
     }
@@ -341,7 +341,7 @@ pub(crate) fn rows_to_batch(
     RecordBatch::try_new(schema, columns).map_err(io("building the table"))
 }
 
-fn build_column(ty: &Ty, cells: &[Value]) -> Result<ArrayRef, RuntimeError> {
+pub(crate) fn build_column(ty: &Ty, cells: &[Value]) -> Result<ArrayRef, RuntimeError> {
     if let Ty::Option(inner) = ty {
         return build_nullable(inner, cells);
     }
