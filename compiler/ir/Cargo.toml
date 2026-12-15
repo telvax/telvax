@@ -13,12 +13,14 @@ workspace = true
 
 [features]
 # Native backend through MLIR/LLVM 22 (needs LLVM installed; see scripts/llvm-env.sh).
-llvm = ["dep:melior", "dep:telvax_hir"]
+llvm = ["dep:melior", "dep:telvax_hir", "dep:telvax_runtime"]
 
 [dependencies]
 melior = { version = "0.27", optional = true }
 telvax_diagnostics = { path = "../diagnostics" }
 telvax_hir = { path = "../semantic", optional = true }
+serde_json = "1.0.154"
+telvax_runtime = { path = "../../runtime", default-features = false, features = ["tables"], optional = true }
 
 [dev-dependencies]
 telvax_parser = { path = "../parser" }

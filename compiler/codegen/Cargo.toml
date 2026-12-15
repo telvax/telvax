@@ -13,9 +13,10 @@ workspace = true
 
 [features]
 # Object/executable generation through LLVM 22 (needs LLVM installed; see scripts/llvm-env.sh).
-llvm = ["dep:telvax_hir", "dep:telvax_diagnostics", "dep:telvax_mlir", "telvax_mlir/llvm", "dep:inkwell", "dep:melior", "dep:mlir-sys", "dep:libc"]
+llvm = ["dep:telvax_runtime", "dep:telvax_hir", "dep:telvax_diagnostics", "dep:telvax_mlir", "telvax_mlir/llvm", "dep:inkwell", "dep:melior", "dep:mlir-sys", "dep:libc"]
 
 [dependencies]
+telvax_runtime = { path = "../../runtime", optional = true }
 inkwell = { version = "0.11", default-features = false, features = ["llvm22-1-prefer-dynamic", "target-x86", "target-aarch64"], optional = true }
 libc = { version = "0.2", optional = true }
 melior = { version = "0.27", optional = true }
@@ -26,4 +27,3 @@ telvax_mlir = { path = "../ir", optional = true }
 
 [dev-dependencies]
 telvax_parser = { path = "../parser" }
-telvax_runtime = { path = "../../runtime" }
