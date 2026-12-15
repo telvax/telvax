@@ -18,8 +18,10 @@ use std::ffi::c_void;
 use std::slice;
 use std::sync::Arc;
 
+use arrow::array::{Array, ArrayRef, Float64Array, Int64Array, StringArray, UInt32Array};
+use arrow::compute::{cast, take};
+use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
-use arrow::row::{RowConverter, SortField};
 use serde_json::Value as Json;
 use telvax_hir::hir::{Program, StructDef};
 use telvax_hir::{Prim, Ty};
@@ -32,6 +34,9 @@ use crate::{Interp, RuntimeError};
 thread_local! {
     /// The last error of a table ABI call, as a NUL-terminated message.
     static LAST_ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// One interpreter per schema text. The schema is a string constant in the lowered module, so
+    /// every call of a program reuses the same key; rebuilding it was pure overhead.
+    static INTERPS: RefCell<HashMap<String, Interp>> = RefCell::new(HashMap::new());
 }
 
 fn set_error(e: impl std::fmt::Display) {
@@ -51,7 +56,9 @@ fn into_handle(v: Value) -> *mut c_void {
     })) as *mut c_void
 }
 
-/// # Safety: `h` must be a live handle pointer returned by this module.
+/// # Safety
+///
+/// `h` must be a live handle pointer returned by this module.
 unsafe fn borrow(h: *const c_void) -> Result<Value, RuntimeError> {
     if h.is_null() {
         return Err(RuntimeError::new("null table handle"));
@@ -129,23 +136,6 @@ fn parse_schemas(s: &str) -> Result<Vec<StructDef>, RuntimeError> {
     Ok(out)
 }
 
-fn interp_for(schemas: &str) -> Result<Interp, RuntimeError> {
-    let program = Program {
-        imports: Vec::new(),
-        import_spans: Vec::new(),
-        structs: parse_schemas(schemas)?,
-        enums: Vec::new(),
-        globals: Vec::new(),
-        fns: Vec::new(),
-        serve: Vec::new(),
-        on_start: Vec::new(),
-        on_error: Vec::new(),
-        middleware: Vec::new(),
-        serve_env: Vec::new(),
-    };
-    Interp::new(program)
-}
-
 // ---- arguments ------------------------------------------------------------------------------
 
 fn json_value(j: &Json) -> Result<Value, RuntimeError> {
@@ -166,7 +156,7 @@ fn json_value(j: &Json) -> Result<Value, RuntimeError> {
     })
 }
 
-fn result_ty(name: &str, schemas: &str) -> Result<Ty, RuntimeError> {
+fn result_ty(name: &str, defs: &[StructDef]) -> Result<Ty, RuntimeError> {
     Ok(match name {
         "#frame" => Ty::Frame,
         "#unit" => Ty::Unit,
@@ -174,7 +164,6 @@ fn result_ty(name: &str, schemas: &str) -> Result<Ty, RuntimeError> {
             let i: usize = other
                 .parse()
                 .map_err(|_| RuntimeError::new(format!("invalid result `{other}`")))?;
-            let defs = parse_schemas(schemas)?;
             let def = defs
                 .get(i)
                 .ok_or_else(|| RuntimeError::new("result schema is out of range"))?;
@@ -193,36 +182,110 @@ fn fast_summary(t: &TableVal) -> Json {
 }
 
 fn summarize(batch: &RecordBatch) -> Json {
+    use arrow::array::{
+        BooleanArray, Date32Array, Date64Array, Float32Array, Float64Array, Int8Array, Int16Array,
+        Int32Array, Int64Array, LargeStringArray, StringArray, UInt8Array, UInt16Array,
+        UInt32Array, UInt64Array,
+    };
+    use std::collections::HashSet;
+
     let schema = batch.schema();
     let rows = batch.num_rows();
     let mut columns = Vec::with_capacity(schema.fields().len());
     for (i, field) in schema.fields().iter().enumerate() {
         let col = batch.column(i);
         let nulls = col.null_count();
-        let mut unique: BTreeSet<String> = BTreeSet::new();
+        let mut firsts: Vec<usize> = Vec::new();
         if rows > nulls {
-            if let Ok(converter) = RowConverter::new(
-                vec![SortField::new(col.data_type().clone())]
-                    .into_iter()
-                    .collect(),
-            ) {
-                if let Ok(encoded) = converter.convert_columns(&[col.clone()]) {
-                    let mut seen = HashMap::new();
-                    // Keep the first row of each distinct encoded value.
-                    for (row, key) in encoded.iter().enumerate() {
-                        if col.is_null(row) {
-                            continue;
+            // Distinct cells are found with typed hash sets: no per-row `Value`, no Arrow row
+            // encoding and no byte-vector allocation. Only the first row of each distinct value
+            // is formatted afterwards through the interpreter's own `cell` + `show`, so the text
+            // is byte-for-byte what `frame_summary` produces (f32 digits, RFC3339 dates, ...).
+            macro_rules! distinct {
+                ($array:ty) => {{
+                    let typed = col.as_any().downcast_ref::<$array>().expect("column dtype");
+                    let mut seen: HashSet<_> = HashSet::new();
+                    for (row, v) in typed.iter().enumerate() {
+                        if let Some(v) = v {
+                            if seen.insert(v) {
+                                firsts.push(row);
+                            }
                         }
-                        seen.entry(key.as_ref().to_vec()).or_insert(row);
                     }
-                    let mut firsts: Vec<usize> = seen.into_values().collect();
-                    firsts.sort_unstable();
-                    for row in firsts {
-                        if let Ok(v) = cell(col, row) {
-                            unique.insert(show(&v, None, &TypeEnv::default(), false));
+                }};
+            }
+            match col.data_type() {
+                DataType::Int8 => distinct!(Int8Array),
+                DataType::Int16 => distinct!(Int16Array),
+                DataType::Int32 => distinct!(Int32Array),
+                DataType::Int64 => distinct!(Int64Array),
+                DataType::UInt8 => distinct!(UInt8Array),
+                DataType::UInt16 => distinct!(UInt16Array),
+                DataType::UInt32 => distinct!(UInt32Array),
+                DataType::UInt64 => {
+                    let typed = col
+                        .as_any()
+                        .downcast_ref::<UInt64Array>()
+                        .expect("column dtype");
+                    let mut seen: HashSet<u64> = HashSet::new();
+                    for (row, v) in typed.iter().enumerate() {
+                        if let Some(v) = v {
+                            // `cell` rejects values above i64::MAX; `frame_summary` skipped them.
+                            if i64::try_from(v).is_ok() && seen.insert(v) {
+                                firsts.push(row);
+                            }
                         }
                     }
                 }
+                // f32/f64 do not implement Eq/Hash: deduplicate on their bit patterns. All NaN
+                // bit patterns still print as `nan`, which the final BTreeSet collapses to one.
+                DataType::Float32 => {
+                    let typed = col.as_any().downcast_ref::<Float32Array>().expect("dtype");
+                    let mut seen: HashSet<u32> = HashSet::new();
+                    for (row, v) in typed.iter().enumerate() {
+                        if v.is_some_and(|v| seen.insert(v.to_bits())) {
+                            firsts.push(row);
+                        }
+                    }
+                }
+                DataType::Float64 => {
+                    let typed = col.as_any().downcast_ref::<Float64Array>().expect("dtype");
+                    let mut seen: HashSet<u64> = HashSet::new();
+                    for (row, v) in typed.iter().enumerate() {
+                        if v.is_some_and(|v| seen.insert(v.to_bits())) {
+                            firsts.push(row);
+                        }
+                    }
+                }
+                DataType::Boolean => distinct!(BooleanArray),
+                DataType::Utf8 => distinct!(StringArray),
+                DataType::LargeUtf8 => distinct!(LargeStringArray),
+                DataType::Date32 => distinct!(Date32Array),
+                DataType::Date64 => distinct!(Date64Array),
+                DataType::Timestamp(_, _) => {
+                    let mut seen: HashSet<i64> = HashSet::new();
+                    for row in 0..rows {
+                        if !col.is_null(row) && seen.insert(timestamp_bits(col, row)) {
+                            firsts.push(row);
+                        }
+                    }
+                }
+                _ => {
+                    // Unsupported encodings take the exact, slower interpreter path.
+                    for row in 0..rows {
+                        if !col.is_null(row) && cell(col, row).is_ok() {
+                            firsts.push(row);
+                        }
+                    }
+                }
+            }
+        }
+        let mut unique: BTreeSet<String> = BTreeSet::new();
+        for row in firsts {
+            // `cell` on a one-row slice is the same formatting path the interpreter uses.
+            let one = col.slice(row, 1);
+            if let Ok(v) = cell(&one, 0) {
+                unique.insert(show(&v, None, &TypeEnv::default(), false));
             }
         }
         columns.push(serde_json::json!({
@@ -235,6 +298,36 @@ fn summarize(batch: &RecordBatch) -> Json {
     Json::Array(columns)
 }
 
+/// The i64 instant of a timestamp cell, used only for distinct-value deduplication; the text we
+/// emit still comes from `cell`, so formatting stays identical to the interpreter.
+fn timestamp_bits(col: &arrow::array::ArrayRef, row: usize) -> i64 {
+    use arrow::array::{
+        TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+        TimestampSecondArray,
+    };
+    use arrow::datatypes::TimeUnit;
+    let a = col.as_any();
+    match col.data_type() {
+        DataType::Timestamp(TimeUnit::Second, _) => a
+            .downcast_ref::<TimestampSecondArray>()
+            .expect("dtype")
+            .value(row),
+        DataType::Timestamp(TimeUnit::Millisecond, _) => a
+            .downcast_ref::<TimestampMillisecondArray>()
+            .expect("dtype")
+            .value(row),
+        DataType::Timestamp(TimeUnit::Microsecond, _) => a
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .expect("dtype")
+            .value(row),
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => a
+            .downcast_ref::<TimestampNanosecondArray>()
+            .expect("dtype")
+            .value(row),
+        _ => unreachable!("timestamp column"),
+    }
+}
+
 /// Called by `std.frame.to_json` in native code. The interpreter writes the same pretty JSON.
 fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let json = fast_summary(t);
@@ -243,11 +336,195 @@ fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     std::fs::write(path, text).map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))
 }
 
+/// Native fast path for `group_by` with a single text key column. The interpreter's generic path
+/// encodes every key row into bytes with `RowConverter`; a typed hash map groups the same rows with
+/// one hash each and no byte-vector allocation. Aggregation rules are copied from `table::group_by`
+/// and the result passes through `conform`, so values and errors agree with the interpreter.
+/// Composite and non-text keys keep the shared path.
+fn native_group_by(
+    t: &crate::value::TableVal,
+    keys: &[String],
+    aggs: &[String],
+    result: &Ty,
+    defs: &[StructDef],
+) -> Result<Value, RuntimeError> {
+    let Ty::Table(name) = result else {
+        return Err(RuntimeError::new(
+            "`group_by` needs a statically known row type",
+        ));
+    };
+    let fields = defs
+        .iter()
+        .find(|d| d.name == *name)
+        .map(|d| d.fields.as_slice())
+        .ok_or_else(|| RuntimeError::new(format!("unknown type `{name}`")))?;
+    let batch = &t.batch;
+    let key_name = keys
+        .first()
+        .ok_or_else(|| RuntimeError::new("`group_by` needs a key column"))?;
+    let key_index = batch
+        .schema()
+        .index_of(key_name)
+        .map_err(|_| RuntimeError::new(format!("no column `{key_name}` to group by")))?;
+    if keys.len() != 1
+        || !matches!(
+            batch.column(key_index).data_type(),
+            DataType::Utf8 | DataType::LargeUtf8
+        )
+    {
+        return shared_group_by(t, keys, aggs, result, defs);
+    }
+    let key = batch.column(key_index).clone();
+    let rows = batch.num_rows();
+    #[derive(PartialEq, Eq, Hash)]
+    enum GroupKey {
+        Null,
+        Text(String),
+    }
+    let typed = key
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .expect("UTF-8 key column");
+    let mut seen: HashMap<GroupKey, usize> = HashMap::new();
+    let mut firsts: Vec<u32> = Vec::new();
+    let mut group_of: Vec<usize> = Vec::with_capacity(rows);
+    for i in 0..rows {
+        let k = if key.is_null(i) {
+            GroupKey::Null
+        } else {
+            GroupKey::Text(typed.value(i).to_string())
+        };
+        let g = *seen.entry(k).or_insert_with(|| {
+            firsts.push(i as u32);
+            firsts.len() - 1
+        });
+        group_of.push(g);
+    }
+    let groups = firsts.len();
+    let mut out: Vec<(String, ArrayRef)> = Vec::new();
+    let first = UInt32Array::from(firsts);
+    out.push((
+        key_name.clone(),
+        take(&key, &first, None).map_err(|e| RuntimeError::new(format!("grouping: {e}")))?,
+    ));
+
+    for spec in aggs {
+        let Some((column, func)) = spec.split_once(':') else {
+            return Err(RuntimeError::new(format!(
+                "write the aggregation as `column:function`, found `{spec}`"
+            )));
+        };
+        let ci = batch
+            .schema()
+            .index_of(column)
+            .map_err(|_| RuntimeError::new(format!("no column `{column}` to aggregate")))?;
+        let col = batch.column(ci).clone();
+        let array: ArrayRef = match func {
+            "count" => {
+                let mut n = vec![0i64; groups];
+                for g in &group_of {
+                    n[*g] += 1;
+                }
+                Arc::new(Int64Array::from(n))
+            }
+            "sum" | "mean" | "min" | "max" => {
+                let float = func == "mean"
+                    || matches!(col.data_type(), DataType::Float32 | DataType::Float64);
+                if float {
+                    let v = cast(&col, &DataType::Float64)
+                        .map_err(|e| RuntimeError::new(format!("grouping: {e}")))?;
+                    let v = v.as_any().downcast_ref::<Float64Array>().expect("dtype");
+                    let mut acc: Vec<Option<f64>> = vec![None; groups];
+                    let mut n = vec![0u64; groups];
+                    for (g, x) in group_of.iter().zip(v.iter()) {
+                        let Some(x) = x else { continue };
+                        n[*g] += 1;
+                        acc[*g] = Some(match (acc[*g], func) {
+                            (None, _) => x,
+                            (Some(a), "min") => a.min(x),
+                            (Some(a), "max") => a.max(x),
+                            (Some(a), _) => a + x,
+                        });
+                    }
+                    let values = acc.iter().zip(&n).map(|(a, n)| match (a, func) {
+                        (Some(a), "mean") => Some(a / *n as f64),
+                        (a, _) => *a,
+                    });
+                    Arc::new(Float64Array::from_iter(values))
+                } else {
+                    let v = cast(&col, &DataType::Int64)
+                        .map_err(|e| RuntimeError::new(format!("grouping: {e}")))?;
+                    let v = v.as_any().downcast_ref::<Int64Array>().expect("dtype");
+                    let mut acc: Vec<Option<i64>> = vec![None; groups];
+                    for (g, x) in group_of.iter().zip(v.iter()) {
+                        let Some(x) = x else { continue };
+                        acc[*g] = Some(match (acc[*g], func) {
+                            (None, _) => x,
+                            (Some(a), "min") => a.min(x),
+                            (Some(a), "max") => a.max(x),
+                            (Some(a), _) => a.checked_add(x).ok_or_else(|| {
+                                RuntimeError::new(format!(
+                                    "the sum of `{column}` does not fit in an Int"
+                                ))
+                            })?,
+                        });
+                    }
+                    Arc::new(Int64Array::from(acc))
+                }
+            }
+            other => return Err(RuntimeError::new(format!("unknown aggregation `{other}`"))),
+        };
+        out.push((format!("{column}_{func}"), array));
+    }
+    let built =
+        RecordBatch::try_from_iter(out).map_err(|e| RuntimeError::new(format!("grouping: {e}")))?;
+    let conformed = crate::table::conform(&built, fields)?;
+    Ok(Value::Table(Arc::new(crate::value::TableVal {
+        schema: name.clone(),
+        batch: conformed,
+    })))
+}
+
+/// Composite and non-text keys take the interpreter's shared `group_by` implementation.
+fn shared_group_by(
+    t: &crate::value::TableVal,
+    keys: &[String],
+    aggs: &[String],
+    result: &Ty,
+    defs: &[StructDef],
+) -> Result<Value, RuntimeError> {
+    let interp = crate::Interp::new(Program {
+        imports: Vec::new(),
+        import_spans: Vec::new(),
+        structs: defs.to_vec(),
+        enums: Vec::new(),
+        globals: Vec::new(),
+        fns: Vec::new(),
+        serve: Vec::new(),
+        on_start: Vec::new(),
+        on_error: Vec::new(),
+        middleware: Vec::new(),
+        serve_env: Vec::new(),
+    })?;
+    crate::table::call(
+        &interp,
+        "std::group_by",
+        &[
+            Value::Table(Arc::new(t.clone())),
+            Value::vec(keys.iter().map(|k| Value::str(k.clone())).collect()),
+            Value::vec(aggs.iter().map(|a| Value::str(a.clone())).collect()),
+        ],
+        result,
+    )
+}
+
 // ---- the ABI ---------------------------------------------------------------------------------
 
 /// Copy the last error into `buf`; return the message length. Zero means no error.
 ///
-/// # Safety: when `cap` is non-zero, `buf` must be valid for `cap` bytes.
+/// # Safety
+///
+/// When `cap` is non-zero, `buf` must be valid for `cap` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_nt_error(buf: *mut u8, cap: usize) -> usize {
     LAST_ERROR.with(|last| {
@@ -272,7 +549,9 @@ pub unsafe extern "C" fn tv_nt_error(buf: *mut u8, cap: usize) -> usize {
 /// `result` the result schema name (or `#frame`/`#unit`). A null return means an error; the
 /// message is available through [`tv_nt_error`].
 ///
-/// # Safety: all pointers refer to data owned by generated code and valid for the call.
+/// # Safety
+///
+/// All pointers refer to data owned by generated code and valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_nt_call(
     h: *const c_void,
@@ -289,6 +568,9 @@ pub unsafe extern "C" fn tv_nt_call(
     let run = || -> Result<Value, RuntimeError> {
         let op = text(op, op_len);
         let result = text(result, result_len);
+        let schemas_text = text(schemas, schemas_len);
+        let defs = parse_schemas(&schemas_text)?;
+        let ty = result_ty(&result, &defs)?;
         let args_json: Json = serde_json::from_slice(bytes(args, args_len))
             .map_err(|e| RuntimeError::new(format!("invalid native table arguments: {e}")))?;
         let mut vals = match args_json {
@@ -309,10 +591,46 @@ pub unsafe extern "C" fn tv_nt_call(
             frame_to_json(t, &path)?;
             return Ok(Value::Unit);
         }
+        if op == "group_by" {
+            let Value::Table(t) = &vals[0] else {
+                return Err(RuntimeError::new("expected a Table"));
+            };
+            let keys = crate::table::want_names(&vals[1])?;
+            let aggs = crate::table::want_names(&vals[2])?;
+            return native_group_by(t, &keys, &aggs, &ty, &defs);
+        }
         let path = format!("std::{op}");
-        let schemas_text = text(schemas, schemas_len);
-        let interp = interp_for(&schemas_text)?;
-        crate::table::call(&interp, &path, &vals, &result_ty(&result, &schemas_text)?)
+        let mut outcome = Ok(Value::Unit);
+        INTERPS.with(|map| {
+            let mut map = map.borrow_mut();
+            let interp = match map.entry(schemas_text) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let program = Program {
+                        imports: Vec::new(),
+                        import_spans: Vec::new(),
+                        structs: defs.clone(),
+                        enums: Vec::new(),
+                        globals: Vec::new(),
+                        fns: Vec::new(),
+                        serve: Vec::new(),
+                        on_start: Vec::new(),
+                        on_error: Vec::new(),
+                        middleware: Vec::new(),
+                        serve_env: Vec::new(),
+                    };
+                    match Interp::new(program) {
+                        Ok(i) => e.insert(i),
+                        Err(err) => {
+                            outcome = Err(err);
+                            return;
+                        }
+                    }
+                }
+            };
+            outcome = crate::table::call(interp, &path, &vals, &ty);
+        });
+        outcome
     };
     match run() {
         Ok(v) => into_handle(v),
@@ -325,7 +643,9 @@ pub unsafe extern "C" fn tv_nt_call(
 
 /// The integer inside a handle, for scalar reductions such as `std.table.len`.
 ///
-/// # Safety: `h` must be a live handle pointer returned by this module.
+/// # Safety
+///
+/// `h` must be a live handle pointer returned by this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_nt_i64(h: *const c_void) -> i64 {
     match unsafe { borrow(h) } {
@@ -343,7 +663,9 @@ pub unsafe extern "C" fn tv_nt_i64(h: *const c_void) -> i64 {
 
 /// Clone a handle. The clone shares the buffers and is dropped independently.
 ///
-/// # Safety: `h` must be a live handle pointer returned by this module.
+/// # Safety
+///
+/// `h` must be a live handle pointer returned by this module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_nt_clone(h: *const c_void) -> *mut c_void {
     match unsafe { borrow(h) } {
@@ -362,7 +684,9 @@ pub unsafe extern "C" fn tv_nt_clone(h: *const c_void) -> *mut c_void {
 
 /// Drop a handle. Safe to call twice on the same pointer.
 ///
-/// # Safety: `h` must be a handle pointer returned by this module, or null.
+/// # Safety
+///
+/// `h` must be a handle pointer returned by this module, or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_nt_drop(h: *mut c_void) {
     if !h.is_null() {

@@ -153,7 +153,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 Ok((
                     blk,
                     serde_json::Number::from_f64(*x)
-                        .map(|n| serde_json::Value::Number(n))
+                        .map(serde_json::Value::Number)
                         .map(Some)
                         .unwrap_or(None),
                 ))

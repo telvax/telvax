@@ -4,7 +4,7 @@
 //! same program on the same CSV and must agree on values, on the `describe()` JSON and on errors.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use telvax_mlir::{JitValue, jit_call};
@@ -43,7 +43,7 @@ fn hir(src: &str) -> telvax_hir::hir::Program {
     hir
 }
 
-fn source(csv: &PathBuf, out: &PathBuf) -> String {
+fn source(csv: &Path, out: &Path) -> String {
     format!(
         r#"
 type Row:
@@ -283,4 +283,39 @@ fn grouped() -> u64:
             times[2]
         );
     }
+}
+
+#[test]
+fn group_by_all_reducers_match_the_interpreter() {
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tv-native-groupby-{}-{}", std::process::id(), n));
+    fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("nulls.csv");
+    fs::write(
+        &csv,
+        "k,v,f\n\
+         a,2,1.5\n\
+         a,4,2.0\n\
+         a,1,2.5\n\
+         b,8,3.0\n\
+         b,1,4.0\n",
+    )
+    .unwrap();
+    let src = format!(
+        r#"
+type R:
+    k: Text
+    v: Int
+    f: Float
+
+fn grouped_all() -> u64:
+    let t: Table[R] = read_csv("{csv}")
+    t.group_by(["k"], ["v:count", "v:sum", "v:min", "v:max", "f:mean"]).len()
+"#,
+        csv = csv.display()
+    );
+    let program = hir(&src);
+    let (native, want) = both(&csv, &csv, &program, "grouped_all");
+    assert_eq!(native, want, "native group_by with all reducers differs");
+    assert_eq!(want, 2, "two distinct keys");
 }

@@ -938,7 +938,7 @@ fn unavailable<T>(what: &str) -> Result<T, RuntimeError> {
 }
 
 /// The strings of a `List[Text]` argument.
-fn want_names(v: &Value) -> Result<Vec<String>, RuntimeError> {
+pub(crate) fn want_names(v: &Value) -> Result<Vec<String>, RuntimeError> {
     let Value::Vec(items) = v else {
         return err(format!("expected a List of Text, found {}", v.type_name()));
     };

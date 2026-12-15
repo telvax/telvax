@@ -1390,10 +1390,10 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
     ) -> Out<'c, 'b> {
         // Table calls are intercepted before arguments are evaluated: their `List[Text]` column
         // names are encoded as a JSON string constant instead of a native vector.
-        if let ExprKind::Extern(path) = &callee.kind {
-            if path.get(1).is_some_and(|m| m == "table" || m == "frame") {
-                return self.table_call(path, e, args, blk, env);
-            }
+        if let ExprKind::Extern(path) = &callee.kind
+            && path.get(1).is_some_and(|m| m == "table" || m == "frame")
+        {
+            return self.table_call(path, e, args, blk, env);
         }
 
         // Methods on strings: `s.len()` and `s.is_empty()`.

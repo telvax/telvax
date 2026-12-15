@@ -56,15 +56,6 @@ pub fn llvm_ir_with(program: &hir::Program, quant: Quantization) -> Result<Strin
     let ctx = telvax_mlir::context();
     let mut module =
         telvax_mlir::lower_with(&ctx, program, quant).map_err(BuildError::Diagnostics)?;
-    // The phase-1 table ABI lives in the runtime crate. AOT executables are linked with `cc`
-    // alone, so emitting a reference to those symbols would break linking (#455). Refuse such a
-    // program with a diagnostic instead of writing an object file that cannot be linked.
-    if module.as_operation().to_string().contains("tv_nt_call") {
-        return Err(BuildError::Diagnostics(vec![Diagnostic::error(
-            0..0,
-            "native table lowering is available through `telvax jit` only in this phase-1 slice;              `telvax build` keeps table programs on the interpreter path (use `telvax run`)",
-        )]));
-    }
     tool(telvax_mlir::lower_to_llvm_dialect(&ctx, &mut module))?;
     // SAFETY: `module` is a live LLVM-dialect module; the returned buffer is malloc'ed and owned by us.
     unsafe {
@@ -197,7 +188,27 @@ pub fn build_executable_with(
     check_entry_point(program)?;
     let obj = out.with_extension("o");
     build_object_with(program, opt, quant, &obj)?;
-    let status = Command::new("cc").arg(&obj).arg("-o").arg(out).status();
+    let mut cc = Command::new("cc");
+    cc.arg(&obj);
+    // A table program references the runtime ABI. Link the static library so the executable has
+    // no unresolved JIT-only symbols (#455).
+    let bytes = std::fs::read(&obj).unwrap_or_default();
+    if bytes
+        .windows(b"tv_nt_call".len())
+        .any(|w| w == b"tv_nt_call")
+    {
+        let lib = telvax_runtime::native_table::staticlib_path().ok_or_else(|| {
+            BuildError::Tool(
+                "cannot find libtelvax_runtime.a; run `cargo build -p telvax_runtime`".into(),
+            )
+        })?;
+        cc.arg(lib)
+            .arg("-lpthread")
+            .arg("-ldl")
+            .arg("-lm")
+            .arg("-lrt");
+    }
+    let status = cc.arg("-o").arg(out).status();
     let _ = std::fs::remove_file(&obj);
     match status {
         Ok(s) if s.success() => Ok(()),
