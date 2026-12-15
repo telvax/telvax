@@ -940,6 +940,8 @@ pub enum Value {
     Tuple(Arc<Vec<Value>>),
     Tensor(Arc<TensorVal>),
     Table(Arc<TableVal>),
+    /// A dynamic data frame backed by an Arrow table (what `Table.describe()` gives).
+    Frame(Arc<TableVal>),
     Ok(Box<Value>),
     Err(Box<Value>),
     Status(u16, Arc<str>),
@@ -1505,6 +1507,7 @@ impl Value {
             Value::Tuple(_) => "tuple",
             Value::Tensor(_) => "Tensor",
             Value::Table(_) => "Table",
+            Value::Frame(_) => "Frame",
             Value::Ok(_) | Value::Err(_) => "Result",
             Value::Status(..) => "Status",
             Value::Closure(_) | Value::Func(_) => "function",
@@ -1552,6 +1555,7 @@ impl Value {
             (Value::Set(a), Value::Set(b)) => a.items() == b.items(),
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
             (Value::Table(a), Value::Table(b)) => a.schema == b.schema && a.batch == b.batch,
+            (Value::Frame(a), Value::Frame(b)) => a.schema == b.schema && a.batch == b.batch,
             (Value::Ok(a), Value::Ok(b)) | (Value::Err(a), Value::Err(b)) => a.equals(b),
             (Value::Status(a, m), Value::Status(b, n)) => a == b && m == n,
             _ => false,
@@ -1601,6 +1605,7 @@ impl Value {
                 tensor_json(&t.shape, &t.to_f64_vec(), single)
             }
             Value::Table(t) => t.to_json(),
+            Value::Frame(t) => crate::table::frame_summary(t),
             Value::Ok(v) => v.to_json(),
             Value::Err(v) => serde_json::json!({ "error": v.to_json() }),
             Value::Status(code, msg) => serde_json::json!({ "status": code, "message": &**msg }),
@@ -1640,6 +1645,11 @@ impl Value {
         match self {
             Value::Tensor(t) => format!("Tensor{:?}", t.shape),
             Value::Table(t) => format!("Table[{} rows]", t.rows()),
+            Value::Frame(t) => format!(
+                "Frame[{} columns, {} rows]",
+                t.batch.num_columns(),
+                t.rows()
+            ),
             Value::Status(code, msg) => format!("{code}: {msg}"),
             Value::Closure(_) => "<function>".to_string(),
             Value::Task(_) => "<task>".to_string(),

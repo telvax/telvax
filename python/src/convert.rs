@@ -233,7 +233,8 @@ pub fn value_to_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
         | Value::Func(_)
         | Value::Native(_)
         | Value::Task(_)
-        | Value::Set(_) => {
+        | Value::Set(_)
+        | Value::Frame(_) => {
             return Err(TelvaxError::new_err("this value cannot be converted to Python"))
         },
     })
