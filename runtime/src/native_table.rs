@@ -19,16 +19,18 @@ use std::io::Write;
 use std::slice;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float64Array, Int64Array, StringArray, UInt32Array};
-use arrow::compute::{cast, take};
+use arrow::array::{
+    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, UInt32Array,
+};
+use arrow::compute::{cast, filter_record_batch, take};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use serde_json::Value as Json;
-use telvax_hir::hir::{Program, StructDef};
+use telvax_hir::hir::{BinOp, Program, StructDef, UnOp};
 use telvax_hir::{Prim, Ty};
 
 use crate::show::{TypeEnv, show};
-use crate::table::{cell, frame_summary};
+use crate::table::{build_column, cell, field_cell, frame_summary, schema_of};
 use crate::value::{TableVal, Value};
 use crate::{Interp, RuntimeError};
 
@@ -566,6 +568,232 @@ fn shared_group_by(
     )
 }
 
+// ---- closures --------------------------------------------------------------------------------
+
+/// A closure body lowered by the compiler. The grammar is deliberately small: field accesses on
+/// the row parameter, literals, comparison / arithmetic / logical operators, unary operators and
+/// `if`. Anything else is diagnosed at compile time with its source span.
+enum CExpr {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    Field(String),
+    Bin(BinOp, Box<CExpr>, Box<CExpr>),
+    Un(UnOp, Box<CExpr>),
+    If(Box<CExpr>, Box<CExpr>, Option<Box<CExpr>>),
+    Some(Box<CExpr>),
+    None,
+}
+
+fn bin_op(name: &str) -> Option<BinOp> {
+    Some(match name {
+        "Or" => BinOp::Or,
+        "And" => BinOp::And,
+        "Eq" => BinOp::Eq,
+        "NotEq" => BinOp::NotEq,
+        "Lt" => BinOp::Lt,
+        "LtEq" => BinOp::LtEq,
+        "Gt" => BinOp::Gt,
+        "GtEq" => BinOp::GtEq,
+        "Add" => BinOp::Add,
+        "Sub" => BinOp::Sub,
+        "Mul" => BinOp::Mul,
+        "Div" => BinOp::Div,
+        "Rem" => BinOp::Rem,
+        "BitAnd" => BinOp::BitAnd,
+        "BitOr" => BinOp::BitOr,
+        "BitXor" => BinOp::BitXor,
+        "Shl" => BinOp::Shl,
+        "Shr" => BinOp::Shr,
+        _ => return None,
+    })
+}
+
+fn un_op(name: &str) -> Option<UnOp> {
+    Some(match name {
+        "Neg" => UnOp::Neg,
+        "Not" => UnOp::Not,
+        "BitNot" => UnOp::BitNot,
+        _ => return None,
+    })
+}
+
+fn parse_cexpr(j: &Json) -> Result<CExpr, RuntimeError> {
+    let bad = || RuntimeError::new("invalid native closure body");
+    Ok(match j["k"].as_str().ok_or_else(bad)? {
+        "i" => CExpr::Int(j["v"].as_i64().ok_or_else(bad)?),
+        "f" => CExpr::Float(j["v"].as_f64().ok_or_else(bad)?),
+        "s" => CExpr::Str(j["v"].as_str().ok_or_else(bad)?.to_string()),
+        "b" => CExpr::Bool(j["v"].as_bool().ok_or_else(bad)?),
+        "c" => CExpr::Field(j["n"].as_str().ok_or_else(bad)?.to_string()),
+        "o" => CExpr::Bin(
+            bin_op(j["op"].as_str().ok_or_else(bad)?).ok_or_else(bad)?,
+            Box::new(parse_cexpr(&j["l"])?),
+            Box::new(parse_cexpr(&j["r"])?),
+        ),
+        "u" => CExpr::Un(
+            un_op(j["op"].as_str().ok_or_else(bad)?).ok_or_else(bad)?,
+            Box::new(parse_cexpr(&j["e"])?),
+        ),
+        "some" => CExpr::Some(Box::new(parse_cexpr(&j["e"])?)),
+        "none" => CExpr::None,
+        "if" => CExpr::If(
+            Box::new(parse_cexpr(&j["c"])?),
+            Box::new(parse_cexpr(&j["t"])?),
+            if j["e"].is_null() {
+                None
+            } else {
+                Some(Box::new(parse_cexpr(&j["e"])?))
+            },
+        ),
+        _ => return Err(bad()),
+    })
+}
+
+/// The compiler puts closures into the argument list as a marked JSON string.
+fn closure_arg(v: &Value) -> Result<CExpr, RuntimeError> {
+    let Value::Str(s) = v else {
+        return Err(RuntimeError::new("expected a closure argument"));
+    };
+    let text = s
+        .strip_prefix("@tv_closure:")
+        .ok_or_else(|| RuntimeError::new("invalid native closure argument"))?;
+    let json: Json = serde_json::from_str(text)
+        .map_err(|e| RuntimeError::new(format!("invalid native closure body: {e}")))?;
+    parse_cexpr(&json)
+}
+
+fn eval_cexpr(e: &CExpr, t: &TableVal, row: usize) -> Result<Value, RuntimeError> {
+    Ok(match e {
+        CExpr::Int(i) => Value::Int(*i),
+        CExpr::Float(x) => Value::Float(*x),
+        CExpr::Str(s) => Value::str(s.clone()),
+        CExpr::Bool(b) => Value::Bool(*b),
+        CExpr::Field(name) => {
+            let schema = t.batch.schema();
+            let field = schema
+                .field_with_name(name)
+                .map_err(|_| RuntimeError::new(format!("the table has no column `{name}`")))?;
+            let i = schema.index_of(name).expect("field by name");
+            field_cell(field, t.batch.column(i), row)?
+        }
+        CExpr::Un(op, inner) => {
+            let v = eval_cexpr(inner, t, row)?;
+            match (op, &v) {
+                (UnOp::Neg, Value::Int(i)) => i
+                    .checked_neg()
+                    .map(Value::Int)
+                    .ok_or_else(|| RuntimeError::new("integer overflow"))?,
+                (UnOp::Neg, Value::Float(x)) => Value::Float(-x),
+                (UnOp::BitNot, Value::Int(i)) => Value::Int(!i),
+                (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
+                (op, v) => {
+                    return Err(RuntimeError::new(format!(
+                        "cannot apply {op:?} to {}",
+                        v.type_name()
+                    )));
+                }
+            }
+        }
+        CExpr::If(cond, yes, no) => {
+            let Value::Bool(ok) = eval_cexpr(cond, t, row)? else {
+                return Err(RuntimeError::new("an `if` condition must be Bool"));
+            };
+            if ok {
+                eval_cexpr(yes, t, row)?
+            } else if let Some(no) = no {
+                eval_cexpr(no, t, row)?
+            } else {
+                Value::Unit
+            }
+        }
+        CExpr::Some(inner) => Value::some(eval_cexpr(inner, t, row)?),
+        CExpr::None => Value::none(),
+        CExpr::Bin(op, l, r) => {
+            // Short circuit `&&` / `||` exactly as the interpreter does.
+            let lv = eval_cexpr(l, t, row)?;
+            match (op, &lv) {
+                (BinOp::And, Value::Bool(false)) => Value::Bool(false),
+                (BinOp::Or, Value::Bool(true)) => Value::Bool(true),
+                _ => crate::interp::native_binary(*op, lv, eval_cexpr(r, t, row)?)?,
+            }
+        }
+    })
+}
+
+/// Native `filter`: one row predicate evaluation per row, then one Arrow filtering kernel.
+fn native_filter(t: &TableVal, ast: &CExpr) -> Result<Value, RuntimeError> {
+    let mut keep = Vec::with_capacity(t.rows());
+    for row in 0..t.rows() {
+        match eval_cexpr(ast, t, row)? {
+            Value::Bool(b) => keep.push(b),
+            other => {
+                return Err(RuntimeError::new(format!(
+                    "filter predicate returned {}",
+                    other.type_name()
+                )));
+            }
+        }
+    }
+    let mask = BooleanArray::from(keep);
+    let batch = filter_record_batch(&t.batch, &mask)
+        .map_err(|e| RuntimeError::new(format!("filtering: {e}")))?;
+    Ok(Value::Table(Arc::new(TableVal {
+        schema: t.schema.clone(),
+        batch,
+    })))
+}
+
+/// Native `with_column`: the same per-row closure evaluation, then the interpreter's column
+/// builder and schema checks so values, nulls and errors agree with `telvax run`.
+fn native_with_column(
+    t: &TableVal,
+    name: &str,
+    ast: &CExpr,
+    result: &Ty,
+    defs: &[StructDef],
+) -> Result<Value, RuntimeError> {
+    let Ty::Table(schema_name) = result else {
+        return Err(RuntimeError::new(
+            "`with_column` needs a statically known row type",
+        ));
+    };
+    let fields = defs
+        .iter()
+        .find(|d| d.name == *schema_name)
+        .map(|d| d.fields.as_slice())
+        .ok_or_else(|| RuntimeError::new(format!("unknown type `{schema_name}`")))?;
+    let Some((_, ty)) = fields.iter().find(|(n, _)| n == name) else {
+        return Err(RuntimeError::new(format!(
+            "`with_column` has no column `{name}` in its result"
+        )));
+    };
+    let mut cells = Vec::with_capacity(t.rows());
+    for row in 0..t.rows() {
+        cells.push(eval_cexpr(ast, t, row)?);
+    }
+    let added = build_column(ty, &cells)?;
+    let current = t.batch.schema();
+    let mut columns = Vec::with_capacity(fields.len());
+    for (field, _) in fields {
+        if field == name {
+            columns.push(added.clone());
+        } else {
+            let i = current
+                .index_of(field)
+                .map_err(|_| RuntimeError::new(format!("the table has no column `{field}`")))?;
+            columns.push(t.batch.column(i).clone());
+        }
+    }
+    let batch = RecordBatch::try_new(schema_of(fields)?, columns)
+        .map_err(|e| RuntimeError::new(format!("adding the column: {e}")))?;
+    Ok(Value::Table(Arc::new(TableVal {
+        schema: schema_name.clone(),
+        batch,
+    })))
+}
+
 // ---- the ABI ---------------------------------------------------------------------------------
 
 /// Copy the last error into `buf`; return the message length. Zero means no error.
@@ -638,6 +866,20 @@ pub unsafe extern "C" fn tv_nt_call(
             let path = crate::table::want_str(&vals[1])?;
             frame_to_json(t, &path)?;
             return Ok(Value::Unit);
+        }
+        if op == "filter" {
+            let Value::Table(t) = &vals[0] else {
+                return Err(RuntimeError::new("expected a Table"));
+            };
+            return native_filter(t, &closure_arg(&vals[1])?);
+        }
+        if op == "with_column" {
+            let Value::Table(t) = &vals[0] else {
+                return Err(RuntimeError::new("expected a Table"));
+            };
+            let name = crate::table::want_str(&vals[1])?;
+            let ast = closure_arg(&vals[2])?;
+            return native_with_column(t, &name, &ast, &ty, &defs);
         }
         if op == "group_by" {
             let Value::Table(t) = &vals[0] else {
