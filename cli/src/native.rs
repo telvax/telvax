@@ -13,6 +13,11 @@ mod imp {
         if let telvax_codegen::BuildError::Diagnostics(diags) = &err {
             let src = std::fs::read_to_string(file).unwrap_or_default();
             eprint!("{}", telvax_diagnostics::render(file, &src, diags, false));
+            if diags.iter().any(|d| d.message.contains("native table")) {
+                eprintln!(
+                    "note: this program stays on the interpreter path; run it with `telvax run`"
+                );
+            }
         }
         CliError::Failed(err.to_string())
     }
