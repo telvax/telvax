@@ -1,0 +1,147 @@
+# Fruit classification — the Kaggle notebook's frozen-backbone pipeline in Telvax.
+#
+#   telvax run classify.tvx main      # train the head, evaluate, write telvax_result.json
+#   telvax serve classify.tvx         # POST /predict with {"path": "data/test/apple_00.png"}
+#
+# Needs the telvax-onnx build (std.onnx) and `tvpm install` for the `learn` package.
+# The backbone is frozen: only the linear head is fitted, exactly as the notebook does.
+
+import std.http.Status
+from std.onnx import OnnxModel
+from learn.linear import LogisticRegression, fit_logistic, predict_logistic, sparse_rows
+
+let MEAN: List[Float] = [0.485, 0.456, 0.406]
+let STD: List[Float] = [0.229, 0.224, 0.225]
+let C: Float = 1.0
+let ITERATIONS: Int = 200
+
+type Row:
+    file: Text
+    label: Text
+
+type Stages:
+    load_s: Float
+    inference_s: Float
+    train_s: Float
+    metrics_s: Float
+
+type Report:
+    labels: List[Text]
+    predictions: List[Text]
+    accuracy: Float
+    precision_macro: Float
+    recall_macro: Float
+    f1_macro: Float
+    classification_report: Text
+    stages_s: Stages
+
+type PredictRequest:
+    path: Text
+
+type PredictResponse:
+    path: Text
+    label: Text
+
+# std.image.load -> resize(160,160) -> normalize(ImageNet mean/std) -> flat f32 pixels.
+fn preprocess(path: Text) -> Result[List[f32], Text]:
+    let img = std.image.load(path)?
+    let small = std.image.resize(img, 160, 160)
+    let x = std.image.normalize(small, MEAN, STD)
+    Ok(std.tensor.to_vec(x))
+
+# model.run({"input": ...}) -> the pooled "features" output, one row per image.
+fn features(model: OnnxModel, pixels: List[f32]) -> Result[List[Float], Text]:
+    let value = std.onnx.floats(pixels, [1, 160, 160, 3])
+    let out = model.run({"input": value})?
+    Ok(out.get("features").unwrap().floats())
+
+# The rows of a CSV: paths first, labels second, in file order.
+fn rows_of(path: Text) -> (List[Text], List[Text]):
+    let t: Table[Row] = std.table.read_csv(path)
+    var paths: List[Text] = []
+    var labels: List[Text] = []
+    for r in std.table.to_rows(t):
+        paths.push(r.file)
+        labels.push(r.label)
+    (paths, labels)
+
+# Every image of a split: preprocessing and inference are separate stages.
+fn extract_all(model: OnnxModel, paths: List[Text]) -> Result[List[List[Float]], Text]:
+    var pixels: List[List[f32]] = []
+    for p in paths:
+        pixels.push(preprocess(p)?)
+    var rows: List[List[Float]] = []
+    for px in pixels:
+        rows.push(features(model, px)?)
+    Ok(rows)
+
+# Train the head on the frozen features, predict the test features, report the metrics.
+fn main(train_csv: Text = "train.csv", test_csv: Text = "test.csv", backbone: Text = "backbone.onnx", out: Text = "telvax_result.json") -> Result[Text, Text]:
+    let t0 = std.time.now()
+    let model = std.onnx.load(backbone)?
+    let (train_paths, y_train) = rows_of(train_csv)
+    let (test_paths, y_test) = rows_of(test_csv)
+
+    let t1 = std.time.now()
+    var train_pixels: List[List[f32]] = []
+    for p in train_paths:
+        train_pixels.push(preprocess(p)?)
+    var test_pixels: List[List[f32]] = []
+    for p in test_paths:
+        test_pixels.push(preprocess(p)?)
+
+    let t2 = std.time.now()
+    var train_features: List[List[Float]] = []
+    for px in train_pixels:
+        train_features.push(features(model, px)?)
+    var test_features: List[List[Float]] = []
+    for px in test_pixels:
+        test_features.push(features(model, px)?)
+
+    let t3 = std.time.now()
+    let head = fit_logistic(sparse_rows(train_features), y_train, C, ITERATIONS)
+    std.model.save(head, "head.tvmodel")?
+    let predicted = predict_logistic(head, sparse_rows(test_features))
+
+    let t4 = std.time.now()
+    let report = Report(
+        labels: y_test,
+        predictions: predicted,
+        accuracy: std.ml.accuracy(y_test, predicted),
+        precision_macro: std.ml.precision(y_test, predicted, "macro"),
+        recall_macro: std.ml.recall(y_test, predicted, "macro"),
+        f1_macro: std.ml.f1(y_test, predicted, "macro"),
+        classification_report: std.ml.classification_report(y_test, predicted),
+        stages_s: Stages(load_s: t2 - t1, inference_s: t3 - t2, train_s: t4 - t3, metrics_s: std.time.now() - t4),
+    )
+    std.fs.write(out, std.json.stringify(report, 2))?
+    print(f"wrote {out}; accuracy {report.accuracy:.6f}")
+    Ok(out)
+
+# The trained head and the frozen backbone are loaded once, before the port opens.
+serve:
+    on_start: [load_assets]
+
+let ASSETS: List[OnnxModel] = []
+let HEADS: List[LogisticRegression] = []
+
+fn load_assets() -> Result[(), Text]:
+    ASSETS.push(std.onnx.load("backbone.onnx")?)
+    let saved: Result[LogisticRegression, Text] = std.model.load("head.tvmodel")
+    HEADS.push(saved?)
+    Ok(())
+
+@endpoint(POST, "/predict")
+fn predict(req: PredictRequest) -> Result[PredictResponse, Status]:
+    if ASSETS.is_empty() or HEADS.is_empty():
+        return Err(Status.Internal("the model is not loaded; run main first"))
+    match preprocess(req.path):
+        case Err(e):
+            Err(Status.Internal(e))
+        case Ok(pixels):
+            match features(ASSETS.get(0).unwrap(), pixels):
+                case Err(e):
+                    Err(Status.Internal(e))
+                case Ok(feat):
+                    let labels = predict_logistic(HEADS.get(0).unwrap(), sparse_rows([feat]))
+                    Ok(PredictResponse(path: req.path, label: labels.get(0).unwrap()))
