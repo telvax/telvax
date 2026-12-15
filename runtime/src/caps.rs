@@ -78,7 +78,8 @@ impl Capability {
             | "std::fs::temp_file"
             | "std::table::write_csv"
             | "std::table::write_parquet"
-            | "std::table::write_ipc" => Capability::FsWrite,
+            | "std::table::write_ipc"
+            | "std::frame::to_json" => Capability::FsWrite,
             "std::env::get" | "std::env::set" => Capability::Env,
             "std::process::run" | "std::process::run_with" => Capability::Process,
             "std::table::read_flight"
