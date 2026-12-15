@@ -4988,3 +4988,41 @@ fn pivot_and_melt_diagnose_names_and_types_that_cannot_be_typed() {
         "write the variable column as text in place",
     );
 }
+
+#[test]
+fn dynamic_frame_methods_are_checked() {
+    assert_clean(
+        r#"
+type Row:
+    id: Int
+    name: Text
+
+fn profile(t: Table[Row]):
+    let df = t.describe()
+    df.to_json("profile.json")
+    let cols: List[Text] = df.columns()
+    let again = df.describe()
+    again.to_json("again.json")
+"#,
+    );
+    assert_err(
+        r#"
+type Row:
+    id: Int
+
+fn bad(t: Table[Row]):
+    t.describe().to_json(1)
+"#,
+        "argument 2 must be `Text`",
+    );
+    assert_err(
+        r#"
+type Row:
+    id: Int
+
+fn bad(t: Table[Row]):
+    let n: Int = t.describe().columns()
+"#,
+        "`Int`",
+    );
+}

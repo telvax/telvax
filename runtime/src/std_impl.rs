@@ -780,6 +780,13 @@ fn bytes_value(data: Vec<u8>) -> Value {
     Value::Native(Native::Bytes(Arc::new(data)))
 }
 
+fn want_frame(v: &Value) -> Result<&Arc<crate::value::TableVal>, RuntimeError> {
+    match v {
+        Value::Frame(t) => Ok(t),
+        other => err(format!("expected a Frame, found {}", other.type_name())),
+    }
+}
+
 fn want_bytes(v: &Value) -> Result<Arc<Vec<u8>>, RuntimeError> {
     match v {
         Value::Native(Native::Bytes(b)) => Ok(b.clone()),
@@ -1450,6 +1457,25 @@ pub(crate) fn call_function(
                 .collect();
             Ok(Value::str(lines.join("\n")))
         }
+        "std::frame::to_json" => {
+            let t = want_frame(&args[0])?;
+            let path = want_str(&args[1])?;
+            let json = crate::table::frame_summary(t);
+            let text = serde_json::to_string_pretty(&json)
+                .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))?;
+            std::fs::write(&*path, text)
+                .map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
+            Ok(Value::Unit)
+        }
+        "std::frame::columns" => Ok(Value::vec(
+            want_frame(&args[0])?
+                .batch
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| Value::str(f.name().clone()))
+                .collect(),
+        )),
         "std::model::save" => {
             let path = want_str(&args[1])?;
             let written = crate::model::to_bytes(&args[0]).and_then(|b| {

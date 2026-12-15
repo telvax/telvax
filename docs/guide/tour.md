@@ -169,6 +169,22 @@ the host, and `__dlpack__(stream=...)` is not supported on the CPU.
 `std.table.read_csv(path)`, `read_parquet` and `read_ipc` need the result type to be written down
 (`let t: Table[Row] = ...`), as do `std.tensor.zeros()`, `from_vec` and `reshape`.
 
+For a quick, pandas-like profile there is a dynamic `Frame`: `describe()` on a table gives one, and
+`to_json` writes a summary with no row type written down. With `data.csv` in the working directory:
+
+```telvax ignore
+fn main():
+    let df = read_csv("data.csv")
+    df.describe().to_json("profile.json")
+```
+
+The JSON is an array with one object per column, in file order, holding `column`, `rows`, `nulls`
+(the empty cells) and `unique` (the distinct non-null values as text, sorted). This is the same
+summary pandas gives with `len`, `isna().sum()` and `dropna().unique()` on each column. `df` is still
+an inferred `Table`: write `let t: Table[Row] = read_csv(path)` when a program needs the typed
+columns. `std.frame.columns(df)` lists the names, and writing the file needs the `fs.write`
+permission.
+
 A table has methods that keep its rows' type. They do not need SQL, so they also work in `telvax-lite`:
 
 ```telvax

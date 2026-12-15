@@ -64,6 +64,10 @@ pub const MODULES: &[(&str, &str)] = &[
         "Tables on Arrow. A function that reads data needs the row type written down: `let t: Table[Row] = ...`. Most are also methods of `Table`.",
     ),
     (
+        "frame",
+        "A dynamic profile of a table: `Table.describe()` gives a `Frame` whose columns are known at run time. `to_json` writes a pandas-like summary and needs the `fs.write` permission.",
+    ),
+    (
         "task",
         "`Task[T]`, what an `async fn` gives. `await` runs one; these run several.",
     ),
@@ -1042,6 +1046,21 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::table::read_csv",
         "std.table.read_csv(path: Text) -> Table[Row]",
         "Reads a CSV file with a header line. A column is matched to the field of `Row` with the same name, in any order, and the columns that `Row` does not name are not read, so a type with the five columns you use reads a file of two hundred. When the header does not have every name of `Row` but has as many columns as `Row` has fields, the columns are read by position. Otherwise it is an error that names the missing column. Without a row type (`let t = read_csv(\"data.csv\")`, with the path written in the program) the columns are the ones of the file, read when the program is checked: `Int`, `Float`, `Bool` or `Text` by what every value is, each one `T?` because another file read into the same table may have empty values (whole numbers with empty values are `Float?`); a column whose name is not an identifier or is a reserved word is left out. `a.concat(read_csv(path))` takes the rows of `a`. An empty cell in a column that is not `T?` is an error. Needs `fs.read`.",
+    ),
+    f(
+        "std::table::describe",
+        "std.table.describe(t: Table[Row]) -> Frame",
+        "A dynamic view of the table for a quick profile: `Frame.to_json` writes one object per column with `column`, `rows`, `nulls` and `unique` (the distinct non-null values as text, sorted), the same summary pandas gives. Like a `Table`, a `Frame` can be described again. Needs no capability.",
+    ),
+    f(
+        "std::frame::to_json",
+        "std.frame.to_json(frame: Frame, path: Text) -> None",
+        "Writes the profile of the frame as pretty JSON, with two spaces of indentation: a JSON array with one object per column, in order, holding `column`, `rows`, `nulls` and `unique` (distinct non-null values as text, sorted). An empty cell counts as a null and is left out of `unique`. Needs `fs.write`.",
+    ),
+    f(
+        "std::frame::columns",
+        "std.frame.columns(frame: Frame) -> List[Text]",
+        "The names of the frame's columns, in order. Needs no capability.",
     ),
     f(
         "std::table::read_parquet",

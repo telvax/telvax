@@ -365,7 +365,8 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
         Ty::Table(_)
             if matches!(
                 name,
-                "sql"
+                "describe"
+                    | "sql"
                     | "filter"
                     | "head"
                     | "tail"
@@ -465,6 +466,7 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
         {
             Some("vecstore")
         }
+        Ty::Frame if matches!(name, "to_json" | "columns") => Some("frame"),
         Ty::Vec(_) if name == "join" => Some("string"),
         Ty::Vec(_) if name == "slice" => Some("iter"),
         Ty::Prim(p) if p.is_text() && name == "slice" => Some("string"),
