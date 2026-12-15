@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
+use std::io::Write;
 use std::slice;
 use std::sync::Arc;
 
@@ -181,7 +182,10 @@ fn fast_summary(t: &TableVal) -> Json {
     summarize(&t.batch)
 }
 
-fn summarize(batch: &RecordBatch) -> Json {
+/// The distinct non-null cells of `col`, as the exact text `frame_summary` would put in `unique`,
+/// together with its null count. Kept shared by the JSON tree (used by the differential test) and
+/// the streaming writer used by `to_json`.
+fn distinct_texts(col: &arrow::array::ArrayRef, rows: usize) -> (usize, BTreeSet<String>) {
     use arrow::array::{
         BooleanArray, Date32Array, Date64Array, Float32Array, Float64Array, Int8Array, Int16Array,
         Int32Array, Int64Array, LargeStringArray, StringArray, UInt8Array, UInt16Array,
@@ -189,105 +193,109 @@ fn summarize(batch: &RecordBatch) -> Json {
     };
     use std::collections::HashSet;
 
+    let nulls = col.null_count();
+    let mut firsts: Vec<usize> = Vec::new();
+    if rows > nulls {
+        // Distinct cells are found with typed hash sets: no per-row `Value`, no Arrow row
+        // encoding and no byte-vector allocation. Only the first row of each distinct value is
+        // formatted afterwards through the interpreter's own `cell` + `show`, so the text is
+        // byte-for-byte what `frame_summary` produces (f32 digits, RFC3339 dates, ...).
+        macro_rules! distinct {
+            ($array:ty) => {{
+                let typed = col.as_any().downcast_ref::<$array>().expect("column dtype");
+                let mut seen: HashSet<_> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if let Some(v) = v {
+                        if seen.insert(v) {
+                            firsts.push(row);
+                        }
+                    }
+                }
+            }};
+        }
+        match col.data_type() {
+            DataType::Int8 => distinct!(Int8Array),
+            DataType::Int16 => distinct!(Int16Array),
+            DataType::Int32 => distinct!(Int32Array),
+            DataType::Int64 => distinct!(Int64Array),
+            DataType::UInt8 => distinct!(UInt8Array),
+            DataType::UInt16 => distinct!(UInt16Array),
+            DataType::UInt32 => distinct!(UInt32Array),
+            DataType::UInt64 => {
+                let typed = col
+                    .as_any()
+                    .downcast_ref::<UInt64Array>()
+                    .expect("column dtype");
+                let mut seen: HashSet<u64> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if let Some(v) = v {
+                        // `cell` rejects values above i64::MAX; `frame_summary` skipped them.
+                        if i64::try_from(v).is_ok() && seen.insert(v) {
+                            firsts.push(row);
+                        }
+                    }
+                }
+            }
+            // f32/f64 do not implement Eq/Hash: deduplicate on their bit patterns. All NaN bit
+            // patterns still print as `nan`, which the final BTreeSet collapses to one.
+            DataType::Float32 => {
+                let typed = col.as_any().downcast_ref::<Float32Array>().expect("dtype");
+                let mut seen: HashSet<u32> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if v.is_some_and(|v| seen.insert(v.to_bits())) {
+                        firsts.push(row);
+                    }
+                }
+            }
+            DataType::Float64 => {
+                let typed = col.as_any().downcast_ref::<Float64Array>().expect("dtype");
+                let mut seen: HashSet<u64> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if v.is_some_and(|v| seen.insert(v.to_bits())) {
+                        firsts.push(row);
+                    }
+                }
+            }
+            DataType::Boolean => distinct!(BooleanArray),
+            DataType::Utf8 => distinct!(StringArray),
+            DataType::LargeUtf8 => distinct!(LargeStringArray),
+            DataType::Date32 => distinct!(Date32Array),
+            DataType::Date64 => distinct!(Date64Array),
+            DataType::Timestamp(_, _) => {
+                let mut seen: HashSet<i64> = HashSet::new();
+                for row in 0..rows {
+                    if !col.is_null(row) && seen.insert(timestamp_bits(col, row)) {
+                        firsts.push(row);
+                    }
+                }
+            }
+            _ => {
+                // Unsupported encodings take the exact, slower interpreter path.
+                for row in 0..rows {
+                    if !col.is_null(row) && cell(col, row).is_ok() {
+                        firsts.push(row);
+                    }
+                }
+            }
+        }
+    }
+    let mut unique: BTreeSet<String> = BTreeSet::new();
+    for row in firsts {
+        // `cell` on a one-row slice is the same formatting path the interpreter uses.
+        let one = col.slice(row, 1);
+        if let Ok(v) = cell(&one, 0) {
+            unique.insert(show(&v, None, &TypeEnv::default(), false));
+        }
+    }
+    (nulls, unique)
+}
+
+fn summarize(batch: &RecordBatch) -> Json {
     let schema = batch.schema();
     let rows = batch.num_rows();
     let mut columns = Vec::with_capacity(schema.fields().len());
     for (i, field) in schema.fields().iter().enumerate() {
-        let col = batch.column(i);
-        let nulls = col.null_count();
-        let mut firsts: Vec<usize> = Vec::new();
-        if rows > nulls {
-            // Distinct cells are found with typed hash sets: no per-row `Value`, no Arrow row
-            // encoding and no byte-vector allocation. Only the first row of each distinct value
-            // is formatted afterwards through the interpreter's own `cell` + `show`, so the text
-            // is byte-for-byte what `frame_summary` produces (f32 digits, RFC3339 dates, ...).
-            macro_rules! distinct {
-                ($array:ty) => {{
-                    let typed = col.as_any().downcast_ref::<$array>().expect("column dtype");
-                    let mut seen: HashSet<_> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if let Some(v) = v {
-                            if seen.insert(v) {
-                                firsts.push(row);
-                            }
-                        }
-                    }
-                }};
-            }
-            match col.data_type() {
-                DataType::Int8 => distinct!(Int8Array),
-                DataType::Int16 => distinct!(Int16Array),
-                DataType::Int32 => distinct!(Int32Array),
-                DataType::Int64 => distinct!(Int64Array),
-                DataType::UInt8 => distinct!(UInt8Array),
-                DataType::UInt16 => distinct!(UInt16Array),
-                DataType::UInt32 => distinct!(UInt32Array),
-                DataType::UInt64 => {
-                    let typed = col
-                        .as_any()
-                        .downcast_ref::<UInt64Array>()
-                        .expect("column dtype");
-                    let mut seen: HashSet<u64> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if let Some(v) = v {
-                            // `cell` rejects values above i64::MAX; `frame_summary` skipped them.
-                            if i64::try_from(v).is_ok() && seen.insert(v) {
-                                firsts.push(row);
-                            }
-                        }
-                    }
-                }
-                // f32/f64 do not implement Eq/Hash: deduplicate on their bit patterns. All NaN
-                // bit patterns still print as `nan`, which the final BTreeSet collapses to one.
-                DataType::Float32 => {
-                    let typed = col.as_any().downcast_ref::<Float32Array>().expect("dtype");
-                    let mut seen: HashSet<u32> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if v.is_some_and(|v| seen.insert(v.to_bits())) {
-                            firsts.push(row);
-                        }
-                    }
-                }
-                DataType::Float64 => {
-                    let typed = col.as_any().downcast_ref::<Float64Array>().expect("dtype");
-                    let mut seen: HashSet<u64> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if v.is_some_and(|v| seen.insert(v.to_bits())) {
-                            firsts.push(row);
-                        }
-                    }
-                }
-                DataType::Boolean => distinct!(BooleanArray),
-                DataType::Utf8 => distinct!(StringArray),
-                DataType::LargeUtf8 => distinct!(LargeStringArray),
-                DataType::Date32 => distinct!(Date32Array),
-                DataType::Date64 => distinct!(Date64Array),
-                DataType::Timestamp(_, _) => {
-                    let mut seen: HashSet<i64> = HashSet::new();
-                    for row in 0..rows {
-                        if !col.is_null(row) && seen.insert(timestamp_bits(col, row)) {
-                            firsts.push(row);
-                        }
-                    }
-                }
-                _ => {
-                    // Unsupported encodings take the exact, slower interpreter path.
-                    for row in 0..rows {
-                        if !col.is_null(row) && cell(col, row).is_ok() {
-                            firsts.push(row);
-                        }
-                    }
-                }
-            }
-        }
-        let mut unique: BTreeSet<String> = BTreeSet::new();
-        for row in firsts {
-            // `cell` on a one-row slice is the same formatting path the interpreter uses.
-            let one = col.slice(row, 1);
-            if let Ok(v) = cell(&one, 0) {
-                unique.insert(show(&v, None, &TypeEnv::default(), false));
-            }
-        }
+        let (nulls, unique) = distinct_texts(batch.column(i), rows);
         columns.push(serde_json::json!({
             "column": field.name(),
             "rows": rows,
@@ -328,12 +336,52 @@ fn timestamp_bits(col: &arrow::array::ArrayRef, row: usize) -> i64 {
     }
 }
 
+/// Write the same pretty JSON as `serde_json::to_string_pretty(&frame_summary(t))`, but stream it
+/// to the file instead of building a `serde_json::Value` tree that holds every distinct cell.
+/// Each string is still escaped by serde_json, so the bytes are identical to the interpreter's.
+fn stream_summary<W: std::io::Write>(batch: &RecordBatch, w: &mut W) -> std::io::Result<()> {
+    let schema = batch.schema();
+    let rows = batch.num_rows();
+    w.write_all(b"[\n")?;
+    for (i, field) in schema.fields().iter().enumerate() {
+        let (nulls, unique) = distinct_texts(batch.column(i), rows);
+        w.write_all(b"  {\n    \"column\": ")?;
+        serde_json::to_writer(&mut *w, field.name())?;
+        write!(w, ",\n    \"rows\": {},\n    \"nulls\": {},", rows, nulls)?;
+        if unique.is_empty() {
+            w.write_all(b"\n    \"unique\": []")?;
+        } else {
+            w.write_all(b"\n    \"unique\": [\n")?;
+            let last = unique.len() - 1;
+            for (n, text) in unique.iter().enumerate() {
+                w.write_all(b"      ")?;
+                serde_json::to_writer(&mut *w, text)?;
+                if n != last {
+                    w.write_all(b",")?;
+                }
+                w.write_all(b"\n")?;
+            }
+            w.write_all(b"    ]")?;
+        }
+        w.write_all(b"\n  }")?;
+        if i + 1 != schema.fields().len() {
+            w.write_all(b",")?;
+        }
+        w.write_all(b"\n")?;
+    }
+    w.write_all(b"]")
+}
+
 /// Called by `std.frame.to_json` in native code. The interpreter writes the same pretty JSON.
 fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
-    let json = fast_summary(t);
-    let text = serde_json::to_string_pretty(&json)
+    let file = std::fs::File::create(path)
+        .map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
+    stream_summary(&t.batch, &mut writer)
         .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))?;
-    std::fs::write(path, text).map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))
+    writer
+        .flush()
+        .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))
 }
 
 /// Native fast path for `group_by` with a single text key column. The interpreter's generic path
