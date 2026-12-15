@@ -7,7 +7,7 @@ predictions. This example does the same pipeline in Telvax and measures both sid
 same generated images (`BENCHMARK.md`).
 
 ```sh
-cd examples/vision/fruit-classification
+cd benchmarks/fruit-classification
 source ~/.venvs/telvax-dev/bin/activate       # numpy, pillow, torch, onnx, onnxruntime, scikit-learn
 python prepare.py                            # deterministic images, CSVs and backbone.onnx
 tvpm install                                 # installs the `learn` package (see telvax.toml)
