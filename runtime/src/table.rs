@@ -618,7 +618,7 @@ fn want_table(v: &Value) -> Result<&Arc<TableVal>, RuntimeError> {
     }
 }
 
-fn want_str(v: &Value) -> Result<Arc<str>, RuntimeError> {
+pub(crate) fn want_str(v: &Value) -> Result<Arc<str>, RuntimeError> {
     match v {
         Value::Str(s) => Ok(s.clone()),
         other => err(format!("expected a Text, found {}", other.type_name())),

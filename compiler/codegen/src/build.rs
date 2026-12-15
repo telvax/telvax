@@ -56,6 +56,15 @@ pub fn llvm_ir_with(program: &hir::Program, quant: Quantization) -> Result<Strin
     let ctx = telvax_mlir::context();
     let mut module =
         telvax_mlir::lower_with(&ctx, program, quant).map_err(BuildError::Diagnostics)?;
+    // The phase-1 table ABI lives in the runtime crate. AOT executables are linked with `cc`
+    // alone, so emitting a reference to those symbols would break linking (#455). Refuse such a
+    // program with a diagnostic instead of writing an object file that cannot be linked.
+    if module.as_operation().to_string().contains("tv_nt_call") {
+        return Err(BuildError::Diagnostics(vec![Diagnostic::error(
+            0..0,
+            "native table lowering is available through `telvax jit` only in this phase-1 slice;              `telvax build` keeps table programs on the interpreter path (use `telvax run`)",
+        )]));
+    }
     tool(telvax_mlir::lower_to_llvm_dialect(&ctx, &mut module))?;
     // SAFETY: `module` is a live LLVM-dialect module; the returned buffer is malloc'ed and owned by us.
     unsafe {

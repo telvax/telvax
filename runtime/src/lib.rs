@@ -15,6 +15,7 @@ pub mod gpu;
 mod interp;
 mod ml;
 mod model;
+pub mod native_table;
 mod onnx;
 mod plot;
 pub mod profile;
