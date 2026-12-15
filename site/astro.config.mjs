@@ -66,6 +66,7 @@ export default defineConfig({
         entry('useCases', 'HOWTOs: use cases', { slug: 'guide/use-cases' }),
         entry('deploy', 'Deploying a service', { slug: 'guide/deploy' }),
         entry('models', 'Running pretrained models', { slug: 'guide/models' }),
+        entry('images', 'Working with images', { slug: 'guide/images' }),
         entry('stability', 'Language stability', { slug: 'guide/stability' }),
         entry('compatibility', 'What 1.0 promises', { slug: 'guide/compatibility' }),
         entry('whatsNew', "What's new", { slug: 'whats-new' }),
