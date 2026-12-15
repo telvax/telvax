@@ -46,7 +46,8 @@ impl Capability {
     /// The capability a standard library function needs, if it needs one.
     pub fn of_function(path: &str) -> Option<Capability> {
         Some(match path {
-            "std::fs::read"
+            "std::image::load"
+            | "std::fs::read"
             | "std::fs::read_bytes"
             | "std::fs::exists"
             | "std::fs::list_dir"

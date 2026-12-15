@@ -60,6 +60,10 @@ pub const MODULES: &[(&str, &str)] = &[
         "Tensors. Shapes are checked before the program runs. Every function here is also a method (`a.matmul(b)`).",
     ),
     (
+        "image",
+        "JPEG and PNG images as `Tensor[f32, H, W, 3]` of RGB pixels in `0..=1`, with bilinear resizing and per-channel normalization. `load` needs the `fs.read` permission; `decode` takes bytes already in memory.",
+    ),
+    (
         "table",
         "Tables on Arrow. A function that reads data needs the row type written down: `let t: Table[Row] = ...`. Most are also methods of `Table`.",
     ),
@@ -157,6 +161,27 @@ pub const MODULES: &[(&str, &str)] = &[
 ];
 
 pub const FUNCTIONS: &[FunctionDoc] = &[
+    // ---- image (#532)
+    f(
+        "std::image::load",
+        "std.image.load(path: Text) -> Result[Tensor[f32, H, W, 3], Text]",
+        "Decodes a JPEG or PNG file into RGB pixels as `f32` in `0..=1`, with shape `[height, width, 3]`. The format is sniffed from the bytes, not the file name; EXIF rotation is applied and an alpha channel is dropped. Needs the `fs.read` permission. A missing, corrupt, unsupported or over-100-MB file gives an `Err` naming the path.",
+    ),
+    f(
+        "std::image::decode",
+        "std.image.decode(bytes: Bytes) -> Result[Tensor[f32, H, W, 3], Text]",
+        "The same decoding as `std.image.load`, from bytes already in memory (for example an uploaded file), with no capability needed. Corrupt, unsupported or over-100-MB bytes give an `Err` naming the bytes.",
+    ),
+    f(
+        "std::image::resize",
+        "std.image.resize(t: Tensor[f32, H, W, 3], width: Int, height: Int) -> Tensor[f32, height, width, 3]",
+        "Resizes an image tensor with bilinear sampling, pixel-centre aligned. Both dimensions must be positive and the channel count must stay 3; a bad dimension is an error naming the argument.",
+    ),
+    f(
+        "std::image::normalize",
+        "std.image.normalize(t: Tensor[f32, H, W, 3], mean: List[Float], std: List[Float]) -> Tensor[f32, H, W, 3]",
+        "Applies `(t - mean[c]) / std[c]` to each channel `c`. Both lists need three values: finite means and positive, finite standard deviations; a bad list is an error naming the argument.",
+    ),
     // ---- text
     f(
         "std::text::clean_whitespace",

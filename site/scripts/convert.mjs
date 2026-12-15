@@ -21,6 +21,7 @@ export const PAGES = [
   { src: 'docs/guide/deploy.md', out: 'guide/deploy', order: 4 },
   { src: 'docs/guide/models.md', out: 'guide/models', order: 5 },
   { src: 'docs/guide/compatibility.md', out: 'guide/compatibility', order: 6 },
+  { src: 'docs/guide/images.md', out: 'guide/images', order: 7 },
   { src: 'docs/reference/std.md', out: 'reference/std', order: 1 },
   { src: 'docs/reference/cli.md', out: 'reference/cli', order: 2 },
   { src: 'CHANGELOG.md', out: 'whats-new', order: 1, title: "What's new" },

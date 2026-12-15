@@ -12,6 +12,7 @@ pub mod debug;
 mod flight;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+mod image;
 mod interp;
 mod ml;
 mod model;

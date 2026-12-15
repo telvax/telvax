@@ -1323,6 +1323,42 @@ std.tensor.transpose(t: Tensor[T, M, N]) -> Tensor[T, N, M]
 
 Swaps the two axes of a matrix.
 
+### `image`
+
+JPEG and PNG images as `Tensor[f32, H, W, 3]` of RGB pixels in `0..=1`, with bilinear resizing and per-channel normalization. `load` needs the `fs.read` permission; `decode` takes bytes already in memory.
+
+#### `std.image.load`
+
+```text
+std.image.load(path: Text) -> Result[Tensor[f32, H, W, 3], Text]
+```
+
+Decodes a JPEG or PNG file into RGB pixels as `f32` in `0..=1`, with shape `[height, width, 3]`. The format is sniffed from the bytes, not the file name; EXIF rotation is applied and an alpha channel is dropped. Needs the `fs.read` permission. A missing, corrupt, unsupported or over-100-MB file gives an `Err` naming the path.
+
+#### `std.image.decode`
+
+```text
+std.image.decode(bytes: Bytes) -> Result[Tensor[f32, H, W, 3], Text]
+```
+
+The same decoding as `std.image.load`, from bytes already in memory (for example an uploaded file), with no capability needed. Corrupt, unsupported or over-100-MB bytes give an `Err` naming the bytes.
+
+#### `std.image.resize`
+
+```text
+std.image.resize(t: Tensor[f32, H, W, 3], width: Int, height: Int) -> Tensor[f32, height, width, 3]
+```
+
+Resizes an image tensor with bilinear sampling, pixel-centre aligned. Both dimensions must be positive and the channel count must stay 3; a bad dimension is an error naming the argument.
+
+#### `std.image.normalize`
+
+```text
+std.image.normalize(t: Tensor[f32, H, W, 3], mean: List[Float], std: List[Float]) -> Tensor[f32, H, W, 3]
+```
+
+Applies `(t - mean[c]) / std[c]` to each channel `c`. Both lists need three values: finite means and positive, finite standard deviations; a bad list is an error naming the argument.
+
 ### `table`
 
 Tables on Arrow. A function that reads data needs the row type written down: `let t: Table[Row] = ...`. Most are also methods of `Table`.
