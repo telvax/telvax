@@ -856,6 +856,9 @@ pub(crate) fn call_function(
     result: &Ty,
 ) -> Res {
     interp.require(path)?;
+    if path.starts_with("std::image::") {
+        return crate::image::call(path, &args);
+    }
     if path.starts_with("std::ml::") {
         return crate::ml::call(path, &args);
     }
