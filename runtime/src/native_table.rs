@@ -39,7 +39,9 @@ thread_local! {
     static LAST_ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// One interpreter per schema text. The schema is a string constant in the lowered module, so
     /// every call of a program reuses the same key; rebuilding it was pure overhead.
-    static INTERPS: RefCell<HashMap<String, Interp>> = RefCell::new(HashMap::new());
+    static INTERPS: RefCell<HashMap<(String, u8), Interp>> = RefCell::new(HashMap::new());
+    /// Capabilities set explicitly by the host (the JIT CLI or a test), ahead of the env var.
+    static CAPS: RefCell<Option<crate::Caps>> = const { RefCell::new(None) };
 }
 
 fn set_error(e: impl std::fmt::Display) {
@@ -794,6 +796,77 @@ fn native_with_column(
     })))
 }
 
+// ---- capabilities -----------------------------------------------------------------------------
+
+/// The native path uses the same `fs.read` / `fs.write` rules as `telvax run`. The CLI sets
+/// `TELVAX_NATIVE_CAPS` from `--allow` for the JIT; an AOT executable reads it at run time.
+fn native_caps() -> Result<crate::Caps, RuntimeError> {
+    if let Some(caps) = CAPS.with(|c| *c.borrow()) {
+        return Ok(caps);
+    }
+    match std::env::var("TELVAX_NATIVE_CAPS") {
+        Ok(list) => crate::Caps::parse(&list).map_err(RuntimeError::new),
+        Err(_) => Ok(crate::Caps::ALL),
+    }
+}
+
+/// Set this thread's capabilities from the `--allow` list. Generated AOT code can call this at
+/// start-up; the JIT CLI calls it before invoking a function.
+///
+/// # Safety
+///
+/// `p` must point to `n` readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tv_nt_set_caps(p: *const u8, n: usize) {
+    let list = String::from_utf8_lossy(bytes(p, n));
+    let caps = crate::Caps::parse(&list).unwrap_or(crate::Caps::ALL);
+    CAPS.with(|c| *c.borrow_mut() = Some(caps));
+}
+
+fn make_interp(defs: &[StructDef], caps: crate::Caps) -> Result<Interp, RuntimeError> {
+    let program = Program {
+        imports: Vec::new(),
+        import_spans: Vec::new(),
+        structs: defs.to_vec(),
+        enums: Vec::new(),
+        globals: Vec::new(),
+        fns: Vec::new(),
+        serve: Vec::new(),
+        on_start: Vec::new(),
+        on_error: Vec::new(),
+        middleware: Vec::new(),
+        serve_env: Vec::new(),
+    };
+    Interp::with_caps(program, false, caps)
+}
+
+/// Enforce the same capability rule the interpreter applies to a std function, with the exact
+/// same error message.
+fn require_cap(
+    path: &str,
+    schemas_text: &str,
+    defs: &[StructDef],
+    caps: crate::Caps,
+) -> Result<(), RuntimeError> {
+    let key = (schemas_text.to_string(), caps.bits());
+    let mut found = None;
+    INTERPS.with(|map| {
+        let mut map = map.borrow_mut();
+        let interp = match map.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => match make_interp(defs, caps) {
+                Ok(i) => e.insert(i),
+                Err(err) => {
+                    found = Some(Err(err));
+                    return;
+                }
+            },
+        };
+        found = Some(interp.require(path));
+    });
+    found.unwrap_or(Ok(()))
+}
+
 // ---- the ABI ---------------------------------------------------------------------------------
 
 /// Copy the last error into `buf`; return the message length. Zero means no error.
@@ -847,6 +920,7 @@ pub unsafe extern "C" fn tv_nt_call(
         let schemas_text = text(schemas, schemas_len);
         let defs = parse_schemas(&schemas_text)?;
         let ty = result_ty(&result, &defs)?;
+        let caps = native_caps()?;
         let args_json: Json = serde_json::from_slice(bytes(args, args_len))
             .map_err(|e| RuntimeError::new(format!("invalid native table arguments: {e}")))?;
         let mut vals = match args_json {
@@ -864,6 +938,7 @@ pub unsafe extern "C" fn tv_nt_call(
                 return Err(RuntimeError::new("expected a Frame"));
             };
             let path = crate::table::want_str(&vals[1])?;
+            require_cap("std::frame::to_json", &schemas_text, &defs, caps)?;
             frame_to_json(t, &path)?;
             return Ok(Value::Unit);
         }
@@ -889,34 +964,20 @@ pub unsafe extern "C" fn tv_nt_call(
             let aggs = crate::table::want_names(&vals[2])?;
             return native_group_by(t, &keys, &aggs, &ty, &defs);
         }
-        let path = format!("std::{op}");
+        let path = format!("std::table::{op}");
+        require_cap(&path, &schemas_text, &defs, caps)?;
         let mut outcome = Ok(Value::Unit);
         INTERPS.with(|map| {
             let mut map = map.borrow_mut();
-            let interp = match map.entry(schemas_text) {
+            let interp = match map.entry((schemas_text, caps.bits())) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let program = Program {
-                        imports: Vec::new(),
-                        import_spans: Vec::new(),
-                        structs: defs.clone(),
-                        enums: Vec::new(),
-                        globals: Vec::new(),
-                        fns: Vec::new(),
-                        serve: Vec::new(),
-                        on_start: Vec::new(),
-                        on_error: Vec::new(),
-                        middleware: Vec::new(),
-                        serve_env: Vec::new(),
-                    };
-                    match Interp::new(program) {
-                        Ok(i) => e.insert(i),
-                        Err(err) => {
-                            outcome = Err(err);
-                            return;
-                        }
+                std::collections::hash_map::Entry::Vacant(e) => match make_interp(&defs, caps) {
+                    Ok(i) => e.insert(i),
+                    Err(err) => {
+                        outcome = Err(err);
+                        return;
                     }
-                }
+                },
             };
             outcome = crate::table::call(interp, &path, &vals, &ty);
         });

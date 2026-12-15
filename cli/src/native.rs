@@ -33,7 +33,11 @@ mod imp {
     }
 
     pub fn jit(file: &str, func: &str, args: &[&str]) -> Result<(), CliError> {
-        let (quant, args) = crate::take_quantize(args)?;
+        let (caps, args) = crate::take_allow(args)?;
+        unsafe {
+            std::env::set_var("TELVAX_NATIVE_CAPS", caps.to_allow_list());
+        }
+        let (quant, args) = crate::take_quantize(&args)?;
         let hir = check(file)?;
         let args: Vec<_> = args.iter().map(|a| jit_arg(a)).collect();
         match telvax_mlir::jit_call_with(&hir, func, &args, quant) {
@@ -47,7 +51,11 @@ mod imp {
     }
 
     pub fn build(file: &str, flags: &[&str]) -> Result<(), CliError> {
-        let (quant, flags) = crate::take_quantize(flags)?;
+        let (caps, flags) = crate::take_allow(flags)?;
+        unsafe {
+            std::env::set_var("TELVAX_NATIVE_CAPS", caps.to_allow_list());
+        }
+        let (quant, flags) = crate::take_quantize(&flags)?;
         let (mut out, mut emit, mut opt) = (None, "exe", 2u8);
         let mut it = flags.iter();
         while let Some(flag) = it.next() {

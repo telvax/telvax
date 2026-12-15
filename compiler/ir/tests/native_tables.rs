@@ -471,3 +471,61 @@ fn f(t: Table[Row]) -> Table[Row]:
         "{first:?}"
     );
 }
+
+#[test]
+fn native_capabilities_match_the_interpreter() {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tv-native-caps-{}-{}", std::process::id(), n));
+    fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("data.csv");
+    fs::write(&csv, "id\n1\n").unwrap();
+    let src = format!(
+        r#"
+type Row:
+    id: Int
+
+fn read():
+    let t: Table[Row] = read_csv("{csv}")
+    t.len()
+"#,
+        csv = csv.display()
+    );
+    let program = hir(&src);
+    let want =
+        telvax_runtime::Interp::with_caps(program.clone(), false, telvax_runtime::Caps::NONE)
+            .unwrap()
+            .call("read", vec![])
+            .unwrap_err()
+            .to_string();
+    assert!(want.contains("fs.read"), "{want}");
+
+    unsafe { telvax_runtime::native_table::tv_nt_set_caps("none".as_ptr(), 4) };
+    let json_path = serde_json::to_string(&csv.display().to_string()).unwrap();
+    let args = format!("[{json_path}]");
+    let schemas = serde_json::json!([{"name": "Row", "fields": [["id", "i64"]]}]).to_string();
+    let out = unsafe {
+        telvax_runtime::native_table::tv_nt_call(
+            std::ptr::null(),
+            std::ptr::null(),
+            "read_csv".as_ptr(),
+            8,
+            args.as_ptr(),
+            args.len(),
+            schemas.as_ptr(),
+            schemas.len(),
+            "0".as_ptr(),
+            1,
+        )
+    };
+    assert!(out.is_null());
+    let mut buf = vec![0u8; 512];
+    let len = unsafe { telvax_runtime::native_table::tv_nt_error(buf.as_mut_ptr(), buf.len()) };
+    let native = String::from_utf8_lossy(&buf[..len]).into_owned();
+    unsafe { telvax_runtime::native_table::tv_nt_set_caps("all".as_ptr(), 3) };
+    assert_eq!(
+        native, want,
+        "native capability error differs from the interpreter"
+    );
+}
