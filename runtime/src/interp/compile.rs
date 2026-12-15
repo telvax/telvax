@@ -391,7 +391,7 @@ fn binary(it: &Interp, e: &hir::Expr, op: BinOp, lhs: &hir::Expr, rhs: &hir::Exp
                     _ => Value::concat(a, &lit),
                 });
             }
-            it.binary_values(op, l, Value::str(lit.as_str())).map(round)
+            Interp::binary_values(op, l, Value::str(lit.as_str())).map(round)
         });
     }
     // Both sides are names, or one is a number written in the program: they are looked at in place,
@@ -439,7 +439,7 @@ fn binary(it: &Interp, e: &hir::Expr, op: BinOp, lhs: &hir::Expr, rhs: &hir::Exp
             }
             _ => {}
         }
-        it.binary_values(op, l, r).map(round)
+        Interp::binary_values(op, l, r).map(round)
     })
 }
 

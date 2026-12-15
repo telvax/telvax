@@ -2164,7 +2164,7 @@ impl Interp {
                 });
             }
             let r = Value::str(lit.as_str());
-            return self.binary_values(op, l, r);
+            return Self::binary_values(op, l, r);
         }
         let l = self.eval(lhs, ctx)?;
         // `&&` and `||` short-circuit.
@@ -2174,11 +2174,11 @@ impl Interp {
             _ => {}
         }
         let r = self.eval(rhs, ctx)?;
-        self.binary_values(op, l, r)
+        Self::binary_values(op, l, r)
     }
 
     /// An operator applied to two values.
-    fn binary_values(&self, op: BinOp, l: Value, r: Value) -> Eval {
+    pub(crate) fn binary_values(op: BinOp, l: Value, r: Value) -> Eval {
         use BinOp::*;
         match (op, &l, &r) {
             (And | Or, Value::Bool(_), Value::Bool(b)) => Ok(Value::Bool(*b)),
@@ -2340,6 +2340,19 @@ fn index_value(base: &Value, i: Value) -> Eval {
             _ => fail("cannot index a scalar tensor"),
         },
         _ => fail("indexing needs a List, a Text, a Map or a Table"),
+    }
+}
+
+/// The interpreter's binary value operation, exposed to the native table ABI so closure bodies
+/// produce exactly the same values and error messages as `telvax run`.
+pub(crate) fn native_binary(op: BinOp, l: Value, r: Value) -> Result<Value, RuntimeError> {
+    match Interp::binary_values(op, l, r) {
+        Ok(v) => Ok(v),
+        Err(Ctrl::Fail(e)) => Err(e),
+        Err(Ctrl::Return(v)) => Err(RuntimeError::new(format!("stray return of {v}"))),
+        Err(Ctrl::Break | Ctrl::Continue) => {
+            Err(RuntimeError::new("`break` or `continue` outside a loop"))
+        }
     }
 }
 

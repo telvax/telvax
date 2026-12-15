@@ -15,19 +15,22 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
+use std::io::Write;
 use std::slice;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float64Array, Int64Array, StringArray, UInt32Array};
-use arrow::compute::{cast, take};
+use arrow::array::{
+    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, UInt32Array,
+};
+use arrow::compute::{cast, filter_record_batch, take};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
 use serde_json::Value as Json;
-use telvax_hir::hir::{Program, StructDef};
+use telvax_hir::hir::{BinOp, Program, StructDef, UnOp};
 use telvax_hir::{Prim, Ty};
 
 use crate::show::{TypeEnv, show};
-use crate::table::{cell, frame_summary};
+use crate::table::{build_column, cell, field_cell, frame_summary, schema_of};
 use crate::value::{TableVal, Value};
 use crate::{Interp, RuntimeError};
 
@@ -36,7 +39,9 @@ thread_local! {
     static LAST_ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// One interpreter per schema text. The schema is a string constant in the lowered module, so
     /// every call of a program reuses the same key; rebuilding it was pure overhead.
-    static INTERPS: RefCell<HashMap<String, Interp>> = RefCell::new(HashMap::new());
+    static INTERPS: RefCell<HashMap<(String, u8), Interp>> = RefCell::new(HashMap::new());
+    /// Capabilities set explicitly by the host (the JIT CLI or a test), ahead of the env var.
+    static CAPS: RefCell<Option<crate::Caps>> = const { RefCell::new(None) };
 }
 
 fn set_error(e: impl std::fmt::Display) {
@@ -181,7 +186,10 @@ fn fast_summary(t: &TableVal) -> Json {
     summarize(&t.batch)
 }
 
-fn summarize(batch: &RecordBatch) -> Json {
+/// The distinct non-null cells of `col`, as the exact text `frame_summary` would put in `unique`,
+/// together with its null count. Kept shared by the JSON tree (used by the differential test) and
+/// the streaming writer used by `to_json`.
+fn distinct_texts(col: &arrow::array::ArrayRef, rows: usize) -> (usize, BTreeSet<String>) {
     use arrow::array::{
         BooleanArray, Date32Array, Date64Array, Float32Array, Float64Array, Int8Array, Int16Array,
         Int32Array, Int64Array, LargeStringArray, StringArray, UInt8Array, UInt16Array,
@@ -189,105 +197,109 @@ fn summarize(batch: &RecordBatch) -> Json {
     };
     use std::collections::HashSet;
 
+    let nulls = col.null_count();
+    let mut firsts: Vec<usize> = Vec::new();
+    if rows > nulls {
+        // Distinct cells are found with typed hash sets: no per-row `Value`, no Arrow row
+        // encoding and no byte-vector allocation. Only the first row of each distinct value is
+        // formatted afterwards through the interpreter's own `cell` + `show`, so the text is
+        // byte-for-byte what `frame_summary` produces (f32 digits, RFC3339 dates, ...).
+        macro_rules! distinct {
+            ($array:ty) => {{
+                let typed = col.as_any().downcast_ref::<$array>().expect("column dtype");
+                let mut seen: HashSet<_> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if let Some(v) = v {
+                        if seen.insert(v) {
+                            firsts.push(row);
+                        }
+                    }
+                }
+            }};
+        }
+        match col.data_type() {
+            DataType::Int8 => distinct!(Int8Array),
+            DataType::Int16 => distinct!(Int16Array),
+            DataType::Int32 => distinct!(Int32Array),
+            DataType::Int64 => distinct!(Int64Array),
+            DataType::UInt8 => distinct!(UInt8Array),
+            DataType::UInt16 => distinct!(UInt16Array),
+            DataType::UInt32 => distinct!(UInt32Array),
+            DataType::UInt64 => {
+                let typed = col
+                    .as_any()
+                    .downcast_ref::<UInt64Array>()
+                    .expect("column dtype");
+                let mut seen: HashSet<u64> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if let Some(v) = v {
+                        // `cell` rejects values above i64::MAX; `frame_summary` skipped them.
+                        if i64::try_from(v).is_ok() && seen.insert(v) {
+                            firsts.push(row);
+                        }
+                    }
+                }
+            }
+            // f32/f64 do not implement Eq/Hash: deduplicate on their bit patterns. All NaN bit
+            // patterns still print as `nan`, which the final BTreeSet collapses to one.
+            DataType::Float32 => {
+                let typed = col.as_any().downcast_ref::<Float32Array>().expect("dtype");
+                let mut seen: HashSet<u32> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if v.is_some_and(|v| seen.insert(v.to_bits())) {
+                        firsts.push(row);
+                    }
+                }
+            }
+            DataType::Float64 => {
+                let typed = col.as_any().downcast_ref::<Float64Array>().expect("dtype");
+                let mut seen: HashSet<u64> = HashSet::new();
+                for (row, v) in typed.iter().enumerate() {
+                    if v.is_some_and(|v| seen.insert(v.to_bits())) {
+                        firsts.push(row);
+                    }
+                }
+            }
+            DataType::Boolean => distinct!(BooleanArray),
+            DataType::Utf8 => distinct!(StringArray),
+            DataType::LargeUtf8 => distinct!(LargeStringArray),
+            DataType::Date32 => distinct!(Date32Array),
+            DataType::Date64 => distinct!(Date64Array),
+            DataType::Timestamp(_, _) => {
+                let mut seen: HashSet<i64> = HashSet::new();
+                for row in 0..rows {
+                    if !col.is_null(row) && seen.insert(timestamp_bits(col, row)) {
+                        firsts.push(row);
+                    }
+                }
+            }
+            _ => {
+                // Unsupported encodings take the exact, slower interpreter path.
+                for row in 0..rows {
+                    if !col.is_null(row) && cell(col, row).is_ok() {
+                        firsts.push(row);
+                    }
+                }
+            }
+        }
+    }
+    let mut unique: BTreeSet<String> = BTreeSet::new();
+    for row in firsts {
+        // `cell` on a one-row slice is the same formatting path the interpreter uses.
+        let one = col.slice(row, 1);
+        if let Ok(v) = cell(&one, 0) {
+            unique.insert(show(&v, None, &TypeEnv::default(), false));
+        }
+    }
+    (nulls, unique)
+}
+
+fn summarize(batch: &RecordBatch) -> Json {
     let schema = batch.schema();
     let rows = batch.num_rows();
     let mut columns = Vec::with_capacity(schema.fields().len());
     for (i, field) in schema.fields().iter().enumerate() {
-        let col = batch.column(i);
-        let nulls = col.null_count();
-        let mut firsts: Vec<usize> = Vec::new();
-        if rows > nulls {
-            // Distinct cells are found with typed hash sets: no per-row `Value`, no Arrow row
-            // encoding and no byte-vector allocation. Only the first row of each distinct value
-            // is formatted afterwards through the interpreter's own `cell` + `show`, so the text
-            // is byte-for-byte what `frame_summary` produces (f32 digits, RFC3339 dates, ...).
-            macro_rules! distinct {
-                ($array:ty) => {{
-                    let typed = col.as_any().downcast_ref::<$array>().expect("column dtype");
-                    let mut seen: HashSet<_> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if let Some(v) = v {
-                            if seen.insert(v) {
-                                firsts.push(row);
-                            }
-                        }
-                    }
-                }};
-            }
-            match col.data_type() {
-                DataType::Int8 => distinct!(Int8Array),
-                DataType::Int16 => distinct!(Int16Array),
-                DataType::Int32 => distinct!(Int32Array),
-                DataType::Int64 => distinct!(Int64Array),
-                DataType::UInt8 => distinct!(UInt8Array),
-                DataType::UInt16 => distinct!(UInt16Array),
-                DataType::UInt32 => distinct!(UInt32Array),
-                DataType::UInt64 => {
-                    let typed = col
-                        .as_any()
-                        .downcast_ref::<UInt64Array>()
-                        .expect("column dtype");
-                    let mut seen: HashSet<u64> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if let Some(v) = v {
-                            // `cell` rejects values above i64::MAX; `frame_summary` skipped them.
-                            if i64::try_from(v).is_ok() && seen.insert(v) {
-                                firsts.push(row);
-                            }
-                        }
-                    }
-                }
-                // f32/f64 do not implement Eq/Hash: deduplicate on their bit patterns. All NaN
-                // bit patterns still print as `nan`, which the final BTreeSet collapses to one.
-                DataType::Float32 => {
-                    let typed = col.as_any().downcast_ref::<Float32Array>().expect("dtype");
-                    let mut seen: HashSet<u32> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if v.is_some_and(|v| seen.insert(v.to_bits())) {
-                            firsts.push(row);
-                        }
-                    }
-                }
-                DataType::Float64 => {
-                    let typed = col.as_any().downcast_ref::<Float64Array>().expect("dtype");
-                    let mut seen: HashSet<u64> = HashSet::new();
-                    for (row, v) in typed.iter().enumerate() {
-                        if v.is_some_and(|v| seen.insert(v.to_bits())) {
-                            firsts.push(row);
-                        }
-                    }
-                }
-                DataType::Boolean => distinct!(BooleanArray),
-                DataType::Utf8 => distinct!(StringArray),
-                DataType::LargeUtf8 => distinct!(LargeStringArray),
-                DataType::Date32 => distinct!(Date32Array),
-                DataType::Date64 => distinct!(Date64Array),
-                DataType::Timestamp(_, _) => {
-                    let mut seen: HashSet<i64> = HashSet::new();
-                    for row in 0..rows {
-                        if !col.is_null(row) && seen.insert(timestamp_bits(col, row)) {
-                            firsts.push(row);
-                        }
-                    }
-                }
-                _ => {
-                    // Unsupported encodings take the exact, slower interpreter path.
-                    for row in 0..rows {
-                        if !col.is_null(row) && cell(col, row).is_ok() {
-                            firsts.push(row);
-                        }
-                    }
-                }
-            }
-        }
-        let mut unique: BTreeSet<String> = BTreeSet::new();
-        for row in firsts {
-            // `cell` on a one-row slice is the same formatting path the interpreter uses.
-            let one = col.slice(row, 1);
-            if let Ok(v) = cell(&one, 0) {
-                unique.insert(show(&v, None, &TypeEnv::default(), false));
-            }
-        }
+        let (nulls, unique) = distinct_texts(batch.column(i), rows);
         columns.push(serde_json::json!({
             "column": field.name(),
             "rows": rows,
@@ -328,12 +340,52 @@ fn timestamp_bits(col: &arrow::array::ArrayRef, row: usize) -> i64 {
     }
 }
 
+/// Write the same pretty JSON as `serde_json::to_string_pretty(&frame_summary(t))`, but stream it
+/// to the file instead of building a `serde_json::Value` tree that holds every distinct cell.
+/// Each string is still escaped by serde_json, so the bytes are identical to the interpreter's.
+fn stream_summary<W: std::io::Write>(batch: &RecordBatch, w: &mut W) -> std::io::Result<()> {
+    let schema = batch.schema();
+    let rows = batch.num_rows();
+    w.write_all(b"[\n")?;
+    for (i, field) in schema.fields().iter().enumerate() {
+        let (nulls, unique) = distinct_texts(batch.column(i), rows);
+        w.write_all(b"  {\n    \"column\": ")?;
+        serde_json::to_writer(&mut *w, field.name())?;
+        write!(w, ",\n    \"rows\": {},\n    \"nulls\": {},", rows, nulls)?;
+        if unique.is_empty() {
+            w.write_all(b"\n    \"unique\": []")?;
+        } else {
+            w.write_all(b"\n    \"unique\": [\n")?;
+            let last = unique.len() - 1;
+            for (n, text) in unique.iter().enumerate() {
+                w.write_all(b"      ")?;
+                serde_json::to_writer(&mut *w, text)?;
+                if n != last {
+                    w.write_all(b",")?;
+                }
+                w.write_all(b"\n")?;
+            }
+            w.write_all(b"    ]")?;
+        }
+        w.write_all(b"\n  }")?;
+        if i + 1 != schema.fields().len() {
+            w.write_all(b",")?;
+        }
+        w.write_all(b"\n")?;
+    }
+    w.write_all(b"]")
+}
+
 /// Called by `std.frame.to_json` in native code. The interpreter writes the same pretty JSON.
 fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
-    let json = fast_summary(t);
-    let text = serde_json::to_string_pretty(&json)
+    let file = std::fs::File::create(path)
+        .map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
+    stream_summary(&t.batch, &mut writer)
         .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))?;
-    std::fs::write(path, text).map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))
+    writer
+        .flush()
+        .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))
 }
 
 /// Native fast path for `group_by` with a single text key column. The interpreter's generic path
@@ -518,6 +570,303 @@ fn shared_group_by(
     )
 }
 
+// ---- closures --------------------------------------------------------------------------------
+
+/// A closure body lowered by the compiler. The grammar is deliberately small: field accesses on
+/// the row parameter, literals, comparison / arithmetic / logical operators, unary operators and
+/// `if`. Anything else is diagnosed at compile time with its source span.
+enum CExpr {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    Field(String),
+    Bin(BinOp, Box<CExpr>, Box<CExpr>),
+    Un(UnOp, Box<CExpr>),
+    If(Box<CExpr>, Box<CExpr>, Option<Box<CExpr>>),
+    Some(Box<CExpr>),
+    None,
+}
+
+fn bin_op(name: &str) -> Option<BinOp> {
+    Some(match name {
+        "Or" => BinOp::Or,
+        "And" => BinOp::And,
+        "Eq" => BinOp::Eq,
+        "NotEq" => BinOp::NotEq,
+        "Lt" => BinOp::Lt,
+        "LtEq" => BinOp::LtEq,
+        "Gt" => BinOp::Gt,
+        "GtEq" => BinOp::GtEq,
+        "Add" => BinOp::Add,
+        "Sub" => BinOp::Sub,
+        "Mul" => BinOp::Mul,
+        "Div" => BinOp::Div,
+        "Rem" => BinOp::Rem,
+        "BitAnd" => BinOp::BitAnd,
+        "BitOr" => BinOp::BitOr,
+        "BitXor" => BinOp::BitXor,
+        "Shl" => BinOp::Shl,
+        "Shr" => BinOp::Shr,
+        _ => return None,
+    })
+}
+
+fn un_op(name: &str) -> Option<UnOp> {
+    Some(match name {
+        "Neg" => UnOp::Neg,
+        "Not" => UnOp::Not,
+        "BitNot" => UnOp::BitNot,
+        _ => return None,
+    })
+}
+
+fn parse_cexpr(j: &Json) -> Result<CExpr, RuntimeError> {
+    let bad = || RuntimeError::new("invalid native closure body");
+    Ok(match j["k"].as_str().ok_or_else(bad)? {
+        "i" => CExpr::Int(j["v"].as_i64().ok_or_else(bad)?),
+        "f" => CExpr::Float(j["v"].as_f64().ok_or_else(bad)?),
+        "s" => CExpr::Str(j["v"].as_str().ok_or_else(bad)?.to_string()),
+        "b" => CExpr::Bool(j["v"].as_bool().ok_or_else(bad)?),
+        "c" => CExpr::Field(j["n"].as_str().ok_or_else(bad)?.to_string()),
+        "o" => CExpr::Bin(
+            bin_op(j["op"].as_str().ok_or_else(bad)?).ok_or_else(bad)?,
+            Box::new(parse_cexpr(&j["l"])?),
+            Box::new(parse_cexpr(&j["r"])?),
+        ),
+        "u" => CExpr::Un(
+            un_op(j["op"].as_str().ok_or_else(bad)?).ok_or_else(bad)?,
+            Box::new(parse_cexpr(&j["e"])?),
+        ),
+        "some" => CExpr::Some(Box::new(parse_cexpr(&j["e"])?)),
+        "none" => CExpr::None,
+        "if" => CExpr::If(
+            Box::new(parse_cexpr(&j["c"])?),
+            Box::new(parse_cexpr(&j["t"])?),
+            if j["e"].is_null() {
+                None
+            } else {
+                Some(Box::new(parse_cexpr(&j["e"])?))
+            },
+        ),
+        _ => return Err(bad()),
+    })
+}
+
+/// The compiler puts closures into the argument list as a marked JSON string.
+fn closure_arg(v: &Value) -> Result<CExpr, RuntimeError> {
+    let Value::Str(s) = v else {
+        return Err(RuntimeError::new("expected a closure argument"));
+    };
+    let text = s
+        .strip_prefix("@tv_closure:")
+        .ok_or_else(|| RuntimeError::new("invalid native closure argument"))?;
+    let json: Json = serde_json::from_str(text)
+        .map_err(|e| RuntimeError::new(format!("invalid native closure body: {e}")))?;
+    parse_cexpr(&json)
+}
+
+fn eval_cexpr(e: &CExpr, t: &TableVal, row: usize) -> Result<Value, RuntimeError> {
+    Ok(match e {
+        CExpr::Int(i) => Value::Int(*i),
+        CExpr::Float(x) => Value::Float(*x),
+        CExpr::Str(s) => Value::str(s.clone()),
+        CExpr::Bool(b) => Value::Bool(*b),
+        CExpr::Field(name) => {
+            let schema = t.batch.schema();
+            let field = schema
+                .field_with_name(name)
+                .map_err(|_| RuntimeError::new(format!("the table has no column `{name}`")))?;
+            let i = schema.index_of(name).expect("field by name");
+            field_cell(field, t.batch.column(i), row)?
+        }
+        CExpr::Un(op, inner) => {
+            let v = eval_cexpr(inner, t, row)?;
+            match (op, &v) {
+                (UnOp::Neg, Value::Int(i)) => i
+                    .checked_neg()
+                    .map(Value::Int)
+                    .ok_or_else(|| RuntimeError::new("integer overflow"))?,
+                (UnOp::Neg, Value::Float(x)) => Value::Float(-x),
+                (UnOp::BitNot, Value::Int(i)) => Value::Int(!i),
+                (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
+                (op, v) => {
+                    return Err(RuntimeError::new(format!(
+                        "cannot apply {op:?} to {}",
+                        v.type_name()
+                    )));
+                }
+            }
+        }
+        CExpr::If(cond, yes, no) => {
+            let Value::Bool(ok) = eval_cexpr(cond, t, row)? else {
+                return Err(RuntimeError::new("an `if` condition must be Bool"));
+            };
+            if ok {
+                eval_cexpr(yes, t, row)?
+            } else if let Some(no) = no {
+                eval_cexpr(no, t, row)?
+            } else {
+                Value::Unit
+            }
+        }
+        CExpr::Some(inner) => Value::some(eval_cexpr(inner, t, row)?),
+        CExpr::None => Value::none(),
+        CExpr::Bin(op, l, r) => {
+            // Short circuit `&&` / `||` exactly as the interpreter does.
+            let lv = eval_cexpr(l, t, row)?;
+            match (op, &lv) {
+                (BinOp::And, Value::Bool(false)) => Value::Bool(false),
+                (BinOp::Or, Value::Bool(true)) => Value::Bool(true),
+                _ => crate::interp::native_binary(*op, lv, eval_cexpr(r, t, row)?)?,
+            }
+        }
+    })
+}
+
+/// Native `filter`: one row predicate evaluation per row, then one Arrow filtering kernel.
+fn native_filter(t: &TableVal, ast: &CExpr) -> Result<Value, RuntimeError> {
+    let mut keep = Vec::with_capacity(t.rows());
+    for row in 0..t.rows() {
+        match eval_cexpr(ast, t, row)? {
+            Value::Bool(b) => keep.push(b),
+            other => {
+                return Err(RuntimeError::new(format!(
+                    "filter predicate returned {}",
+                    other.type_name()
+                )));
+            }
+        }
+    }
+    let mask = BooleanArray::from(keep);
+    let batch = filter_record_batch(&t.batch, &mask)
+        .map_err(|e| RuntimeError::new(format!("filtering: {e}")))?;
+    Ok(Value::Table(Arc::new(TableVal {
+        schema: t.schema.clone(),
+        batch,
+    })))
+}
+
+/// Native `with_column`: the same per-row closure evaluation, then the interpreter's column
+/// builder and schema checks so values, nulls and errors agree with `telvax run`.
+fn native_with_column(
+    t: &TableVal,
+    name: &str,
+    ast: &CExpr,
+    result: &Ty,
+    defs: &[StructDef],
+) -> Result<Value, RuntimeError> {
+    let Ty::Table(schema_name) = result else {
+        return Err(RuntimeError::new(
+            "`with_column` needs a statically known row type",
+        ));
+    };
+    let fields = defs
+        .iter()
+        .find(|d| d.name == *schema_name)
+        .map(|d| d.fields.as_slice())
+        .ok_or_else(|| RuntimeError::new(format!("unknown type `{schema_name}`")))?;
+    let Some((_, ty)) = fields.iter().find(|(n, _)| n == name) else {
+        return Err(RuntimeError::new(format!(
+            "`with_column` has no column `{name}` in its result"
+        )));
+    };
+    let mut cells = Vec::with_capacity(t.rows());
+    for row in 0..t.rows() {
+        cells.push(eval_cexpr(ast, t, row)?);
+    }
+    let added = build_column(ty, &cells)?;
+    let current = t.batch.schema();
+    let mut columns = Vec::with_capacity(fields.len());
+    for (field, _) in fields {
+        if field == name {
+            columns.push(added.clone());
+        } else {
+            let i = current
+                .index_of(field)
+                .map_err(|_| RuntimeError::new(format!("the table has no column `{field}`")))?;
+            columns.push(t.batch.column(i).clone());
+        }
+    }
+    let batch = RecordBatch::try_new(schema_of(fields)?, columns)
+        .map_err(|e| RuntimeError::new(format!("adding the column: {e}")))?;
+    Ok(Value::Table(Arc::new(TableVal {
+        schema: schema_name.clone(),
+        batch,
+    })))
+}
+
+// ---- capabilities -----------------------------------------------------------------------------
+
+/// The native path uses the same `fs.read` / `fs.write` rules as `telvax run`. The CLI sets
+/// `TELVAX_NATIVE_CAPS` from `--allow` for the JIT; an AOT executable reads it at run time.
+fn native_caps() -> Result<crate::Caps, RuntimeError> {
+    if let Some(caps) = CAPS.with(|c| *c.borrow()) {
+        return Ok(caps);
+    }
+    match std::env::var("TELVAX_NATIVE_CAPS") {
+        Ok(list) => crate::Caps::parse(&list).map_err(RuntimeError::new),
+        Err(_) => Ok(crate::Caps::ALL),
+    }
+}
+
+/// Set this thread's capabilities from the `--allow` list. Generated AOT code can call this at
+/// start-up; the JIT CLI calls it before invoking a function.
+///
+/// # Safety
+///
+/// `p` must point to `n` readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tv_nt_set_caps(p: *const u8, n: usize) {
+    let list = String::from_utf8_lossy(bytes(p, n));
+    let caps = crate::Caps::parse(&list).unwrap_or(crate::Caps::ALL);
+    CAPS.with(|c| *c.borrow_mut() = Some(caps));
+}
+
+fn make_interp(defs: &[StructDef], caps: crate::Caps) -> Result<Interp, RuntimeError> {
+    let program = Program {
+        imports: Vec::new(),
+        import_spans: Vec::new(),
+        structs: defs.to_vec(),
+        enums: Vec::new(),
+        globals: Vec::new(),
+        fns: Vec::new(),
+        serve: Vec::new(),
+        on_start: Vec::new(),
+        on_error: Vec::new(),
+        middleware: Vec::new(),
+        serve_env: Vec::new(),
+    };
+    Interp::with_caps(program, false, caps)
+}
+
+/// Enforce the same capability rule the interpreter applies to a std function, with the exact
+/// same error message.
+fn require_cap(
+    path: &str,
+    schemas_text: &str,
+    defs: &[StructDef],
+    caps: crate::Caps,
+) -> Result<(), RuntimeError> {
+    let key = (schemas_text.to_string(), caps.bits());
+    let mut found = None;
+    INTERPS.with(|map| {
+        let mut map = map.borrow_mut();
+        let interp = match map.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => match make_interp(defs, caps) {
+                Ok(i) => e.insert(i),
+                Err(err) => {
+                    found = Some(Err(err));
+                    return;
+                }
+            },
+        };
+        found = Some(interp.require(path));
+    });
+    found.unwrap_or(Ok(()))
+}
+
 // ---- the ABI ---------------------------------------------------------------------------------
 
 /// Copy the last error into `buf`; return the message length. Zero means no error.
@@ -571,6 +920,7 @@ pub unsafe extern "C" fn tv_nt_call(
         let schemas_text = text(schemas, schemas_len);
         let defs = parse_schemas(&schemas_text)?;
         let ty = result_ty(&result, &defs)?;
+        let caps = native_caps()?;
         let args_json: Json = serde_json::from_slice(bytes(args, args_len))
             .map_err(|e| RuntimeError::new(format!("invalid native table arguments: {e}")))?;
         let mut vals = match args_json {
@@ -588,8 +938,23 @@ pub unsafe extern "C" fn tv_nt_call(
                 return Err(RuntimeError::new("expected a Frame"));
             };
             let path = crate::table::want_str(&vals[1])?;
+            require_cap("std::frame::to_json", &schemas_text, &defs, caps)?;
             frame_to_json(t, &path)?;
             return Ok(Value::Unit);
+        }
+        if op == "filter" {
+            let Value::Table(t) = &vals[0] else {
+                return Err(RuntimeError::new("expected a Table"));
+            };
+            return native_filter(t, &closure_arg(&vals[1])?);
+        }
+        if op == "with_column" {
+            let Value::Table(t) = &vals[0] else {
+                return Err(RuntimeError::new("expected a Table"));
+            };
+            let name = crate::table::want_str(&vals[1])?;
+            let ast = closure_arg(&vals[2])?;
+            return native_with_column(t, &name, &ast, &ty, &defs);
         }
         if op == "group_by" {
             let Value::Table(t) = &vals[0] else {
@@ -599,34 +964,20 @@ pub unsafe extern "C" fn tv_nt_call(
             let aggs = crate::table::want_names(&vals[2])?;
             return native_group_by(t, &keys, &aggs, &ty, &defs);
         }
-        let path = format!("std::{op}");
+        let path = format!("std::table::{op}");
+        require_cap(&path, &schemas_text, &defs, caps)?;
         let mut outcome = Ok(Value::Unit);
         INTERPS.with(|map| {
             let mut map = map.borrow_mut();
-            let interp = match map.entry(schemas_text) {
+            let interp = match map.entry((schemas_text, caps.bits())) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let program = Program {
-                        imports: Vec::new(),
-                        import_spans: Vec::new(),
-                        structs: defs.clone(),
-                        enums: Vec::new(),
-                        globals: Vec::new(),
-                        fns: Vec::new(),
-                        serve: Vec::new(),
-                        on_start: Vec::new(),
-                        on_error: Vec::new(),
-                        middleware: Vec::new(),
-                        serve_env: Vec::new(),
-                    };
-                    match Interp::new(program) {
-                        Ok(i) => e.insert(i),
-                        Err(err) => {
-                            outcome = Err(err);
-                            return;
-                        }
+                std::collections::hash_map::Entry::Vacant(e) => match make_interp(&defs, caps) {
+                    Ok(i) => e.insert(i),
+                    Err(err) => {
+                        outcome = Err(err);
+                        return;
                     }
-                }
+                },
             };
             outcome = crate::table::call(interp, &path, &vals, &ty);
         });
