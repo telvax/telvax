@@ -44,7 +44,16 @@ A file on disk is loaded the same way, and the tensor goes straight into a model
 ```telvax ignore
 let img = std.image.load("train/apple/0.jpg")?
 let x = std.image.resize(img, 160, 160)
-let batch = std.onnx.floats(std.tensor.to_vec(x), [1, 160, 160, 3])
+let input = std.onnx.from_tensor(x)   # shares x's buffer; no copy of the pixels
+```
+
+Several images make one batch in one model call. `stack` joins their buffers once and the output rows come back in
+list order:
+
+```telvax ignore
+fn features(model: OnnxModel, images: List[Tensor[f32, H, W, 3]]) -> List[Float]:
+    let batch = std.tensor.stack(images)
+    return model.run_batch(batch).unwrap().floats()
 ```
 
 Both decoding functions return `Err` values naming the path or the bytes when the data is missing, corrupt, of an

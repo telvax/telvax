@@ -937,6 +937,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "A matrix with one row per list, when its size is only known as the program runs (`from_vec` takes the size from the annotation). Every row must have the same length. The elements are numbers: `Float` rows give `Tensor[Float, R, C]`, and an annotation `Tensor[f32, R, C]` makes them `f32`.",
     ),
     f(
+        "std::tensor::stack",
+        "std.tensor.stack(tensors: List[Tensor[f32, ..]]) -> Tensor[f32, N, ..]",
+        "One batch from tensors of the same shape: the new first dimension is their number, in list order. The f32 buffers are joined once and kept contiguous, for a model that takes several images in one call (`OnnxModel.run_batch`).",
+    ),
+    f(
         "std::tensor::reshape",
         "std.tensor.reshape(t: Tensor) -> Tensor[T, dims]",
         "The same elements in another shape, written in the annotation. The number of elements must not change; a mismatch that can be seen before running is a compile error.",
@@ -1637,6 +1642,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "A `float32` tensor of `shape` with `values` in row-major order, for a model.",
     ),
     f(
+        "std::onnx::from_tensor",
+        "std.onnx.from_tensor(t: Tensor[f32, ..], shape?: List[Int]) -> OnnxValue",
+        "A model input that shares `t`'s Arrow buffer: no element is copied when the tensor is handed over. The shape is the tensor's own, or the optional `shape` when the buffer has to be read with different dimensions (their sizes must still match). Use it for batches as well as single images.",
+    ),
+    f(
         "std::tokenize::load",
         "std.tokenize.load(path: Text) -> Result[Tokenizer, Text]",
         "A tokenizer from the `tokenizer.json` that Hugging Face models ship (WordPiece, BPE or unigram, with its normalization and special tokens), as `AutoTokenizer` loads it. In the build with the `onnx` feature only.",
@@ -2244,7 +2254,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "std::onnx::OnnxValue",
-        "A tensor for or from a model, kept as ONNX Runtime has it, so an output goes back in as an input (the cache of a decoder) without becoming a list. Made by `std.onnx.ints` and `std.onnx.floats`, or given by `run`.",
+        "A tensor for or from a model, kept as ONNX Runtime has it, so an output goes back in as an input (the cache of a decoder) without becoming a list. Made from a Tensor by `std.onnx.from_tensor` (sharing its buffer), from a list by `std.onnx.ints` and `std.onnx.floats`, or given by `run`.",
     ),
     (
         "std::tokenize::Tokenizer",
@@ -2656,6 +2666,12 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "run",
         "(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]",
         "Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other.",
+    ),
+    (
+        "OnnxModel",
+        "run_batch",
+        "(t: Tensor[f32, ..]) -> Result[OnnxValue, Text]",
+        "Runs the model once on an f32 tensor whose first dimension is a batch: `std.tensor.stack` makes one from a list of images. The first model output is returned, with one row per input in the same order as the images, so N images cost one ONNX Runtime call. A shape or element type the model does not take is a Text error.",
     ),
     (
         "OnnxValue",
