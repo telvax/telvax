@@ -56,11 +56,11 @@ def load_images(paths: list[str]) -> list[np.ndarray]:
 
 
 def extract(session: ort.InferenceSession, pixels: list[np.ndarray]) -> list[list[float]]:
-    """model.run({"input": ...}) -> the pooled "features" output, one row per image."""
-    return [
-        session.run(["features"], {"input": p.reshape(1, 160, 160, 3)})[0][0].tolist()
-        for p in pixels
-    ]
+    """One batched ONNX Runtime call -> "features", one row per image in input order."""
+    if not pixels:
+        return []
+    batch = np.stack(pixels).reshape(len(pixels), 160, 160, 3)
+    return session.run(["features"], {"input": batch})[0].tolist()
 
 
 def main() -> None:

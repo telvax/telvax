@@ -314,6 +314,56 @@ pub(crate) fn call(
                 shape, array,
             )?)))
         }
+        "stack" => {
+            // One contiguous f32 buffer for all the tensors, so a model can take them as a batch
+            // in a single call. Every tensor keeps its own shape; the new first dimension is the
+            // number of tensors.
+            let Value::Vec(items) = &args[0] else {
+                return err("`stack` needs a list of tensors");
+            };
+            let items = items.snapshot();
+            let Value::Tensor(head) = items
+                .first()
+                .ok_or_else(|| RuntimeError::new("`stack` needs at least one tensor"))?
+            else {
+                return err("`stack`: the items must be tensors");
+            };
+            if *head.dtype() != DataType::Float32 {
+                return err(format!(
+                    "`stack`: the tensors must be Tensor[f32, ..], found {}",
+                    head.dtype()
+                ));
+            }
+            let mut data = Vec::with_capacity(items.len() * head.len());
+            for (i, item) in items.iter().enumerate() {
+                let Value::Tensor(t) = item else {
+                    return err(format!("`stack`: item {i} is not a tensor"));
+                };
+                if *t.dtype() != DataType::Float32 {
+                    return err(format!(
+                        "`stack`: item {i} is {}, it has to be f32",
+                        t.dtype()
+                    ));
+                }
+                if t.shape != head.shape {
+                    return err(format!(
+                        "`stack`: item {i} has shape {:?} and item 0 has {:?}; all the shapes must match",
+                        t.shape, head.shape
+                    ));
+                }
+                let Some(slice) = t.f32_slice() else {
+                    return err(format!("`stack`: item {i} has no f32 buffer"));
+                };
+                data.extend_from_slice(slice);
+            }
+            let mut shape = Vec::with_capacity(head.shape.len() + 1);
+            shape.push(items.len());
+            shape.extend_from_slice(&head.shape);
+            let array = Arc::new(Float32Array::from(data)) as ArrayRef;
+            Ok(Value::Tensor(Arc::new(TensorVal::from_array(
+                shape, array,
+            )?)))
+        }
         "reshape" => {
             let t = want_tensor(&args[0])?;
             let (shape, _) = target(result, path)?;

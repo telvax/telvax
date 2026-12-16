@@ -672,3 +672,332 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         Ok((ok_blk, Flow::Value(vec![result])))
     }
 }
+
+// ---- std::image: native resize and normalize ------------------------------------------------
+//
+// These two operations are pure tensor kernels on `[H, W, 3]` f32 tensors, so the native backend
+// emits the loops directly instead of falling back to the interpreter. Every arithmetic step is
+// done in f64 and rounded to the element type exactly once, the same way `runtime/src/image.rs`
+// computes it; the differential JIT tests check that the two agree within f32 precision.
+//
+// The dimensions of the source tensor must be statically known (the interpreter accepts any
+// runtime shape). A decoded image has symbolic `H` and `W` and stays on the interpreter path.
+impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
+    pub(super) fn image_call(
+        &mut self,
+        name: &str,
+        e: &hir::Expr,
+        args: &[hir::Expr],
+        v: &[Value<'c, 'b>],
+        blk: BlockRef<'c, 'b>,
+    ) -> Out<'c, 'b> {
+        match name {
+            "normalize" => self.image_normalize(e, args, v, blk),
+            "resize" => self.image_resize(e, args, v, blk),
+            other => Err(self.unsupported(
+                &format!("`std::image::{other}`; only `resize` and `normalize` are native"),
+                &e.span,
+            )),
+        }
+    }
+
+    /// Source height and width of an image tensor argument. The checker has already established
+    /// the element type and the trailing `3`; only the static dimensions remain to be checked.
+    fn image_dims(&self, e: &hir::Expr) -> Result<(usize, usize), Diagnostic> {
+        match tensor_info(&e.ty) {
+            Some((Prim::F32, dims)) if dims.len() == 3 && dims[2] == 3 => Ok((dims[0], dims[1])),
+            _ => Err(self.unsupported(
+                "image tensors with symbolic dimensions or non-f32 elements",
+                &e.span,
+            )),
+        }
+    }
+
+    /// Branch to `ok` when `cond` holds, otherwise report `message` on stderr and abort. The
+    /// interpreter reports an `Err` value instead; the native backend has no `Result`, so this is
+    /// the closest equivalent of its "never a panic" contract (the message still names the call).
+    fn image_require(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        cond: Value<'c, 'b>,
+        message: &str,
+    ) -> BlockRef<'c, 'b> {
+        let ok = self.new_block(&[]);
+        let bad = self.new_block(&[]);
+        blk.append_operation(cf::cond_br(
+            self.cx.ctx,
+            cond,
+            &ok,
+            &bad,
+            &[],
+            &[],
+            self.loc,
+        ));
+        self.trap(bad, message);
+        ok
+    }
+
+    fn image_finite(&self, blk: BlockRef<'c, 'b>, x: Value<'c, 'b>) -> Value<'c, 'b> {
+        let max = self.float_const(blk, self.f64t(), f64::MAX);
+        let min = self.float_const(blk, self.f64t(), -f64::MAX);
+        let hi = self.push(
+            blk,
+            arith::cmpf(self.cx.ctx, CmpfPredicate::Ole, x, max, self.loc),
+        );
+        let lo = self.push(
+            blk,
+            arith::cmpf(self.cx.ctx, CmpfPredicate::Oge, x, min, self.loc),
+        );
+        self.push(blk, arith::andi(hi, lo, self.loc))
+    }
+
+    /// `(t - mean[c]) / std[c]` for every channel. `mean` and `std` arrive as native
+    /// `Vec<f64>` values, i.e. `(ptr, len)` pairs.
+    fn image_normalize(
+        &mut self,
+        e: &hir::Expr,
+        args: &[hir::Expr],
+        v: &[Value<'c, 'b>],
+        blk: BlockRef<'c, 'b>,
+    ) -> Out<'c, 'b> {
+        let (h, w) = self.image_dims(&args[0])?;
+        let (src, mean, mean_len, std, std_len) = (v[0], v[1], v[2], v[3], v[4]);
+        // Allocate before the guard blocks: `blk` must not receive operations after its branch.
+        let n = h * w;
+        let out = self.alloc(blk, n * 3, 4);
+        let count = self.i64c(blk, n as i64);
+        let three = self.i64c(blk, 3);
+        let is_three = |at: BlockRef<'c, 'b>, len: Value<'c, 'b>| {
+            self.push(
+                at,
+                arith::cmpi(self.cx.ctx, CmpiPredicate::Eq, len, three, self.loc),
+            )
+        };
+        let mut cur = self.image_require(
+            blk,
+            is_three(blk, mean_len),
+            "std.image.normalize: argument 2 (mean) needs exactly 3 values\n",
+        );
+        cur = self.image_require(
+            cur,
+            is_three(cur, std_len),
+            "std.image.normalize: argument 3 (std) needs exactly 3 values\n",
+        );
+        let f64t = self.f64t();
+        let zero = self.float_const(cur, f64t, 0.0);
+        for c in 0..3 {
+            let ci = self.i64c(cur, c);
+            let m = self.load(cur, mean, ci, f64t);
+            let s = self.load(cur, std, ci, f64t);
+            let good_m = self.image_finite(cur, m);
+            cur = self.image_require(
+                cur,
+                good_m,
+                "std.image.normalize: argument 2 (mean) must be finite\n",
+            );
+            let good_s = self.image_finite(cur, s);
+            cur = self.image_require(
+                cur,
+                good_s,
+                "std.image.normalize: argument 3 (std) must be positive and finite\n",
+            );
+            let pos = self.push(
+                cur,
+                arith::cmpf(self.cx.ctx, CmpfPredicate::Ogt, s, zero, self.loc),
+            );
+            cur = self.image_require(
+                cur,
+                pos,
+                "std.image.normalize: argument 3 (std) must be positive and finite\n",
+            );
+        }
+
+        let (exit, _) = self.counted_loop(cur, count, &[], |this, bb, i, _| {
+            let base = this.push(bb, arith::muli(i, this.i64c(bb, 3), this.loc));
+            for c in 0..3 {
+                let idx = if c == 0 {
+                    base
+                } else {
+                    this.push(bb, arith::addi(base, this.i64c(bb, c), this.loc))
+                };
+                let ci = this.i64c(bb, c);
+                let x = this.load(bb, src, idx, this.et(Prim::F32));
+                let m = this.load(bb, mean, ci, this.f64t());
+                let s = this.load(bb, std, ci, this.f64t());
+                let d = this.push(bb, arith::subf(this.to_f64(bb, x, Prim::F32), m, this.loc));
+                let q = this.push(bb, arith::divf(d, s, this.loc));
+                let r = this.narrow(bb, q, Prim::F32);
+                this.store(bb, out, idx, r);
+            }
+            Ok((bb, vec![]))
+        })?;
+        let _ = e;
+        Ok((exit, Flow::Value(vec![out])))
+    }
+
+    /// Source coordinate of one output pixel, following the interpreter exactly:
+    /// `(i + 0.5) * len / out - 0.5`, clamped to the edge pixels. Returns `(lo, hi, frac)`.
+    fn image_axis(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        i: Value<'c, 'b>,
+        len: usize,
+        out: Value<'c, 'b>,
+    ) -> (Value<'c, 'b>, Value<'c, 'b>, Value<'c, 'b>) {
+        let f = self.f64t();
+        let half = self.float_const(blk, f, 0.5);
+        let fi = self.push(blk, arith::sitofp(i, f, self.loc));
+        let flen = self.float_const(blk, f, len as f64);
+        let fout = self.push(blk, arith::sitofp(out, f, self.loc));
+        let p = self.push(blk, arith::addf(fi, half, self.loc));
+        let p = self.push(blk, arith::mulf(p, flen, self.loc));
+        let p = self.push(blk, arith::divf(p, fout, self.loc));
+        let p = self.push(blk, arith::subf(p, half, self.loc));
+        let zero = self.float_const(blk, f, 0.0);
+        let last = self.float_const(blk, f, (len - 1) as f64);
+        let below = self.push(
+            blk,
+            arith::cmpf(self.cx.ctx, CmpfPredicate::Olt, p, zero, self.loc),
+        );
+        let p = self.push(blk, arith::select(below, zero, p, self.loc));
+        let above = self.push(
+            blk,
+            arith::cmpf(self.cx.ctx, CmpfPredicate::Ogt, p, last, self.loc),
+        );
+        let p = self.push(blk, arith::select(above, last, p, self.loc));
+        let floor = OperationBuilder::new("math.floor", self.loc)
+            .add_operands(&[p])
+            .add_results(&[f])
+            .build()
+            .expect("math.floor");
+        let floor = self.push(blk, floor);
+        let lo = self.push(blk, arith::fptosi(floor, self.cx.i(64), self.loc));
+        let hi = self.push(blk, arith::addi(lo, self.i64c(blk, 1), self.loc));
+        let hi = self.push(
+            blk,
+            arith::minsi(hi, self.i64c(blk, (len - 1) as i64), self.loc),
+        );
+        let frac = self.push(blk, arith::subf(p, floor, self.loc));
+        (lo, hi, frac)
+    }
+
+    /// Row-major `[y, x, c]` offset of a `[H, W, 3]` buffer. `w` is a value so the same helper
+    /// works for the source (static width) and the destination (the requested width).
+    fn image_offset(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        y: Value<'c, 'b>,
+        x: Value<'c, 'b>,
+        w: Value<'c, 'b>,
+        c: i64,
+    ) -> Value<'c, 'b> {
+        let row = self.push(blk, arith::muli(y, w, self.loc));
+        let pixel = self.push(blk, arith::addi(row, x, self.loc));
+        let off = self.push(blk, arith::muli(pixel, self.i64c(blk, 3), self.loc));
+        self.push(blk, arith::addi(off, self.i64c(blk, c), self.loc))
+    }
+
+    /// Bilinear resize with pixel centres. The four taps and the order of the f64 additions are
+    /// the ones in `runtime/src/image.rs`, so the f32 results are identical.
+    fn image_resize(
+        &mut self,
+        e: &hir::Expr,
+        args: &[hir::Expr],
+        v: &[Value<'c, 'b>],
+        blk: BlockRef<'c, 'b>,
+    ) -> Out<'c, 'b> {
+        let (h, w) = self.image_dims(&args[0])?;
+        let (src, width, height) = (v[0], v[1], v[2]);
+        let nw = self.widen_index(blk, width, &args[1].ty);
+        let nh = self.widen_index(blk, height, &args[2].ty);
+        let zero_i = self.i64c(blk, 0);
+        let ok_w = self.push(
+            blk,
+            arith::cmpi(self.cx.ctx, CmpiPredicate::Sgt, nw, zero_i, self.loc),
+        );
+        let mut cur = self.image_require(
+            blk,
+            ok_w,
+            "std.image.resize: `width` and `height` must be positive\n",
+        );
+        let ok_h = self.push(
+            cur,
+            arith::cmpi(self.cx.ctx, CmpiPredicate::Sgt, nh, zero_i, self.loc),
+        );
+        cur = self.image_require(
+            cur,
+            ok_h,
+            "std.image.resize: `width` and `height` must be positive\n",
+        );
+        // 100 MB / (3 channels * 4 bytes), the same limit as the interpreter's `pixel_count`.
+        let pixels = self.push(cur, arith::muli(nw, nh, self.loc));
+        let under = self.push(
+            cur,
+            arith::cmpi(
+                self.cx.ctx,
+                CmpiPredicate::Ult,
+                pixels,
+                self.i64c(cur, (100 * 1024 * 1024 / 12) as i64),
+                self.loc,
+            ),
+        );
+        cur = self.image_require(
+            cur,
+            under,
+            "std.image.resize: result is over the 100 MB image limit\n",
+        );
+        let bytes = self.push(cur, arith::muli(pixels, self.i64c(cur, 12), self.loc));
+        let out = self.call_libc(cur, Libc::Malloc, &[bytes], self.cx.ptr());
+        let et = self.et(Prim::F32);
+        let f = self.f64t();
+        let w_src = self.i64c(cur, w as i64);
+        let three = self.i64c(cur, 3);
+
+        let (exit, _) = self.counted_loop(cur, nh, &[], |this, bb, y, _| {
+            let (y0, y1, fy) = this.image_axis(bb, y, h, nh);
+            let (exit, _) = this.counted_loop(bb, nw, &[], |this, b2, x, _| {
+                let (x0, x1, fx) = this.image_axis(b2, x, w, nw);
+                let one = this.float_const(b2, f, 1.0);
+                let wx0 = this.push(b2, arith::subf(one, fx, this.loc));
+                let wy0 = this.push(b2, arith::subf(one, fy, this.loc));
+                let a = this.push(b2, arith::mulf(wx0, wy0, this.loc));
+                let b = this.push(b2, arith::mulf(fx, wy0, this.loc));
+                let c = this.push(b2, arith::mulf(wx0, fy, this.loc));
+                let d = this.push(b2, arith::mulf(fx, fy, this.loc));
+                for channel in 0..3 {
+                    let p00 = {
+                        let i = this.image_offset(b2, y0, x0, w_src, channel);
+                        this.to_f64(b2, this.load(b2, src, i, et), Prim::F32)
+                    };
+                    let p01 = {
+                        let i = this.image_offset(b2, y0, x1, w_src, channel);
+                        this.to_f64(b2, this.load(b2, src, i, et), Prim::F32)
+                    };
+                    let p10 = {
+                        let i = this.image_offset(b2, y1, x0, w_src, channel);
+                        this.to_f64(b2, this.load(b2, src, i, et), Prim::F32)
+                    };
+                    let p11 = {
+                        let i = this.image_offset(b2, y1, x1, w_src, channel);
+                        this.to_f64(b2, this.load(b2, src, i, et), Prim::F32)
+                    };
+                    let v00 = this.push(b2, arith::mulf(a, p00, this.loc));
+                    let v01 = this.push(b2, arith::mulf(b, p01, this.loc));
+                    let v10 = this.push(b2, arith::mulf(c, p10, this.loc));
+                    let v11 = this.push(b2, arith::mulf(d, p11, this.loc));
+                    let sum = this.push(b2, arith::addf(v00, v01, this.loc));
+                    let sum = this.push(b2, arith::addf(sum, v10, this.loc));
+                    let sum = this.push(b2, arith::addf(sum, v11, this.loc));
+                    let r = this.narrow(b2, sum, Prim::F32);
+                    let i = this.image_offset(b2, y, x, nw, channel);
+                    this.store(b2, out, i, r);
+                }
+                let _ = three;
+                Ok((b2, vec![]))
+            })?;
+            Ok((exit, vec![]))
+        })?;
+        let _ = e;
+        Ok((exit, Flow::Value(vec![out])))
+    }
+}

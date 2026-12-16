@@ -14,6 +14,7 @@ let MEAN: List[Float] = [0.485, 0.456, 0.406]
 let STD: List[Float] = [0.229, 0.224, 0.225]
 let C: Float = 1.0
 let ITERATIONS: Int = 200
+let FEATURES: Int = 32
 
 type Row:
     file: Text
@@ -42,18 +43,36 @@ type PredictResponse:
     path: Text
     label: Text
 
-# std.image.load -> resize(160,160) -> normalize(ImageNet mean/std) -> flat f32 pixels.
-fn preprocess(path: Text) -> Result[List[f32], Text]:
+# std.image.load -> resize(160,160) -> normalize(ImageNet mean/std). The result stays a Tensor:
+# std.onnx.from_tensor hands its f32 buffer to ONNX Runtime without copying it.
+fn preprocess(path: Text) -> Result[Tensor[f32, H, W, 3], Text]:
     let img = std.image.load(path)?
     let small = std.image.resize(img, 160, 160)
-    let x = std.image.normalize(small, MEAN, STD)
-    Ok(std.tensor.to_vec(x))
+    Ok(std.image.normalize(small, MEAN, STD))
 
-# model.run({"input": ...}) -> the pooled "features" output, one row per image.
-fn features(model: OnnxModel, pixels: List[f32]) -> Result[List[Float], Text]:
-    let value = std.onnx.floats(pixels, [1, 160, 160, 3])
+# One image: the same zero-copy handoff, with a batch of one. Kept for the /predict endpoint.
+fn features(model: OnnxModel, pixels: Tensor[f32, H, W, 3]) -> Result[List[Float], Text]:
+    let value = std.onnx.from_tensor(pixels, [1, 160, 160, 3])
     let out = model.run({"input": value})?
     Ok(out.get("features").unwrap().floats())
+
+# Every image of a split, preprocessed before any inference starts.
+fn preprocess_all(paths: List[Text]) -> Result[List[Tensor[f32, H, W, 3]], Text]:
+    var xs: List[Tensor[f32, H, W, 3]] = []
+    for p in paths:
+        xs.push(preprocess(p)?)
+    Ok(xs)
+
+# Stack the images into one [N, 160, 160, 3] tensor and classify them in ONE ONNX Runtime call.
+# The output rows are in the same order as `xs`; each is split into its own feature row.
+fn infer_all(model: OnnxModel, xs: List[Tensor[f32, H, W, 3]]) -> Result[List[List[Float]], Text]:
+    let batch = std.tensor.stack(xs)
+    let out = model.run_batch(batch)?
+    let flat = out.floats()
+    var rows: List[List[Float]] = []
+    for i in range(0, xs.len()):
+        rows.push(flat.slice(i * FEATURES, (i + 1) * FEATURES))
+    Ok(rows)
 
 # The rows of a CSV: paths first, labels second, in file order.
 fn rows_of(path: Text) -> (List[Text], List[Text]):
@@ -65,16 +84,6 @@ fn rows_of(path: Text) -> (List[Text], List[Text]):
         labels.push(r.label)
     (paths, labels)
 
-# Every image of a split: preprocessing and inference are separate stages.
-fn extract_all(model: OnnxModel, paths: List[Text]) -> Result[List[List[Float]], Text]:
-    var pixels: List[List[f32]] = []
-    for p in paths:
-        pixels.push(preprocess(p)?)
-    var rows: List[List[Float]] = []
-    for px in pixels:
-        rows.push(features(model, px)?)
-    Ok(rows)
-
 # Train the head on the frozen features, predict the test features, report the metrics.
 fn main(train_csv: Text = "train.csv", test_csv: Text = "test.csv", backbone: Text = "backbone.onnx", out: Text = "telvax_result.json") -> Result[Text, Text]:
     let t0 = std.time.now()
@@ -83,20 +92,12 @@ fn main(train_csv: Text = "train.csv", test_csv: Text = "test.csv", backbone: Te
     let (test_paths, y_test) = rows_of(test_csv)
 
     let t1 = std.time.now()
-    var train_pixels: List[List[f32]] = []
-    for p in train_paths:
-        train_pixels.push(preprocess(p)?)
-    var test_pixels: List[List[f32]] = []
-    for p in test_paths:
-        test_pixels.push(preprocess(p)?)
+    let train_xs = preprocess_all(train_paths)?
+    let test_xs = preprocess_all(test_paths)?
 
     let t2 = std.time.now()
-    var train_features: List[List[Float]] = []
-    for px in train_pixels:
-        train_features.push(features(model, px)?)
-    var test_features: List[List[Float]] = []
-    for px in test_pixels:
-        test_features.push(features(model, px)?)
+    let train_features = infer_all(model, train_xs)?
+    let test_features = infer_all(model, test_xs)?
 
     let t3 = std.time.now()
     let head = fit_logistic(sparse_rows(train_features), y_train, C, ITERATIONS)

@@ -27,6 +27,20 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STAGES = ["load_s", "inference_s", "train_s", "metrics_s"]
 
+# Measured before the zero-copy tensor handoff and batch inference (commit 27a635f7,
+# 2026-12-15 23:05:48 UTC): the same machine and data, but a fixed `[1,160,160,3]`
+# backbone and one ONNX Runtime call per image. Kept only as a labelled "Before" table.
+BEFORE = {
+    "Python": {
+        "total": 1.8075, "load_s": 0.1185, "inference_s": 0.3582,
+        "train_s": 0.0244, "metrics_s": 0.0120,
+    },
+    "Telvax": {
+        "total": 0.7730, "load_s": 0.1903, "inference_s": 0.4565,
+        "train_s": 0.0218, "metrics_s": 0.0001,
+    },
+}
+
 
 def machine_details(telvax: Path, python: Path) -> list[str]:
     details = [f"Date (UTC): {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())}"]
@@ -140,8 +154,9 @@ def main() -> int:
         "",
         *[f"- {d}" for d in machine_details(telvax, python)],
         "- Dataset: 50 train + 25 test PNGs, 5 classes, 200x200 source resized to 160x160",
-        "- Backbone: frozen CNN stand-in for MobileNetV2, input `input:float32[1,160,160,3]` "
-        "(NHWC, as `std.image` produces), output `features:float32[1,32]` (global average pooling)",
+        "- Backbone: frozen CNN stand-in for MobileNetV2, input `input:float32[batch,160,160,3]` "
+        "(NHWC, as `std.image` produces), output `features:float32[batch,32]` (global average pooling); "
+        "one ONNX Runtime call per split",
         "- Head: logistic regression / softmax, C=1.0, L-BFGS, at most 200 iterations",
         "",
         "## Results",
@@ -159,8 +174,31 @@ def main() -> int:
     speedup = measured["Python"]["total"] / measured["Telvax"]["total"]
     lines.append("")
     lines.append(f"Python / Telvax total-time ratio: **{speedup:.2f}x** (a ratio above 1 means Telvax is faster).")
-    lines.append("")
-    lines.append("## Correctness on the same data")
+    lines += [
+        "",
+        "## Before (pre-optimization)",
+        "",
+        "Measured on the same machine and data **before** the zero-copy tensor handoff and batch "
+        "inference: the backbone then had a fixed `[1,160,160,3]` input and each side called ONNX "
+        "Runtime once per image (commit 27a635f7, 2026-12-15 23:05:48 UTC). The numbers below are "
+        "the earlier measurements, not estimates; the table above is the current run.",
+        "",
+        header,
+        "|" + "|".join(["---"] * 6) + "|",
+    ]
+    for name in ("Python", "Telvax"):
+        m = BEFORE[name]
+        lines.append(
+            f"| {name} | {fmt(m['total'])} | {fmt(m['load_s'])} | "
+            f"{fmt(m['inference_s'])} | {fmt(m['train_s'])} | {fmt(m['metrics_s'])} |"
+        )
+    before_speedup = BEFORE["Python"]["total"] / BEFORE["Telvax"]["total"]
+    lines += [
+        "",
+        f"Python / Telvax total-time ratio then: **{before_speedup:.2f}x**.",
+        "",
+        "## Correctness on the same data",
+    ]
     lines.append("")
     lines.append(f"- Match: **{'yes' if ok else 'no'}**. {'; '.join(notes)}.")
     py_report = measured["Python"]["payload"]["classification_report"].strip()
