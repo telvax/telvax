@@ -740,10 +740,19 @@ impl Checker {
                 let mut base: Vec<String> = i.path.iter().map(|s| s.node.clone()).collect();
                 // `import http.Status` and `from onnx import OnnxModel` name a std module without
                 // writing `std.`: resolve the first segment against std (RFC 0032, issue #479).
-                if base.first().is_some_and(|f| f != "std")
-                    && stdlib::is_module(&format!("std::{}", base[0]))
-                {
-                    base.insert(0, "std".to_string());
+                if base.first().is_some_and(|f| f != "std") && telvax_ast::is_std_module(&base[0]) {
+                    let mut candidate: Vec<String> = vec!["std".to_string()];
+                    candidate.extend(base.iter().cloned());
+                    if !i.group.is_empty() {
+                        candidate.push(i.group[0].node.clone());
+                    }
+                    let joined = candidate.join("::");
+                    if stdlib::function(&joined).is_some()
+                        || stdlib::is_type(&joined)
+                        || stdlib::is_module(&joined)
+                    {
+                        base.insert(0, "std".to_string());
+                    }
                 }
                 let mut bring_in =
                     |this: &mut Self, name: &ast::Ident, local: &ast::Ident, full: Vec<String>| {
