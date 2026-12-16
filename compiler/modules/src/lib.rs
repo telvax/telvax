@@ -393,7 +393,11 @@ impl Loader<'_> {
             .items
             .iter()
             .filter_map(|i| match i {
-                Item::Import(imp) if imp.path.first().is_some_and(|s| s.node != "std") => {
+                Item::Import(imp)
+                    if imp.path.first().is_some_and(|s| {
+                        s.node != "std" && !telvax_ast::is_std_module(&s.node)
+                    }) =>
+                {
                     Some(imp.clone())
                 }
                 _ => None,
@@ -590,13 +594,20 @@ impl Loader<'_> {
             for mut item in items {
                 match &item {
                     Item::Import(imp) => {
-                        if imp.path.first().is_some_and(|s| s.node == "std") {
-                            let full: Vec<String> = imp
+                        let is_std = imp
+                            .path
+                            .first()
+                            .is_some_and(|s| s.node == "std" || telvax_ast::is_std_module(&s.node));
+                        if is_std {
+                            let mut full: Vec<String> = imp
                                 .path
                                 .iter()
                                 .chain(&imp.group)
                                 .map(|s| s.node.clone())
                                 .collect();
+                            if full.first().is_some_and(|f| f != "std") {
+                                full.insert(0, "std".to_string());
+                            }
                             let key = format!(
                                 "{}|{}",
                                 imp.path
