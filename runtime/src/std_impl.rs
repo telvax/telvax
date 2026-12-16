@@ -863,7 +863,7 @@ pub(crate) fn call_function(
         return crate::ml::call(path, &args);
     }
     if let Some(f) = path.strip_prefix("std::onnx::")
-        && matches!(f, "ints" | "floats")
+        && matches!(f, "ints" | "floats" | "from_tensor")
     {
         return crate::onnx::make(f, &args);
     }

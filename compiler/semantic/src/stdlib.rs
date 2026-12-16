@@ -1542,6 +1542,26 @@ fn ints_ty() -> Ty {
     vec_of(Ty::Prim(Prim::I64))
 }
 
+/// `std.onnx.from_tensor(t, shape?)`: an f32 Tensor becomes an OnnxValue without copying its buffer.
+fn onnx_from_tensor(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 or 2 argument(s), found {}", args.len()));
+    }
+    match want_tensor(args, 0)? {
+        Some((elem, _)) if !matches!(elem, Ty::Prim(Prim::F32)) => {
+            return Err(format!(
+                "std.onnx.from_tensor: argument 1 must be a `Tensor[f32, ..]`, found `Tensor[{elem}, ..]`"
+            ));
+        }
+        None => return Ok(Ty::Unknown),
+        _ => {}
+    }
+    if args.len() == 2 {
+        want(args, 1, &ints_ty())?;
+    }
+    Ok(onnx_value())
+}
+
 /// `std.onnx.ints(values, shape)` / `floats(values, shape)`.
 fn onnx_make_ints(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
@@ -1661,6 +1681,21 @@ fn onnx_run(args: &[Ty]) -> Result<Ty, String> {
     let inputs = Ty::Map(Box::new(s()), Box::new(onnx_value()));
     want(args, 0, &inputs)?;
     Ok(result_of(inputs, s()))
+}
+
+/// `OnnxModel.run_batch(t)`: one Runtime call for a tensor whose first dimension is the batch.
+fn onnx_run_batch(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match want_tensor(args, 0)? {
+        Some((elem, _)) if !matches!(elem, Ty::Prim(Prim::F32)) => {
+            return Err(format!(
+                "OnnxModel.run_batch: argument 1 must be a `Tensor[f32, ..]`, found `Tensor[{elem}, ..]`"
+            ));
+        }
+        None => return Ok(result_of(Ty::Unknown, s())),
+        _ => {}
+    }
+    Ok(result_of(onnx_value(), s()))
 }
 
 fn onnx_shape(args: &[Ty]) -> Result<Ty, String> {
@@ -2791,6 +2826,39 @@ fn from_rows_result(args: &[Ty], expected: &Ty) -> Result<Ty, String> {
         }
         _ => Ok(made),
     }
+}
+
+/// `std.tensor.stack(ts: List[Tensor[f32, ..]])`: a batch with one more leading dimension.
+fn tensor_stack(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    let Ty::Vec(item) = &args[0] else {
+        if is_dynamic(&args[0]) {
+            return Ok(Ty::Unknown);
+        }
+        return Err(format!(
+            "std.tensor.stack: argument 1 must be a list of tensors, found {}",
+            args[0]
+        ));
+    };
+    let Some((elem, dims)) = tensor_of(item) else {
+        if is_dynamic(item) {
+            return Ok(Ty::Unknown);
+        }
+        return Err(format!(
+            "std.tensor.stack: the items must be tensors, found {item}"
+        ));
+    };
+    if !matches!(elem, Ty::Prim(Prim::F32)) {
+        return Err(format!(
+            "std.tensor.stack: the tensors must be Tensor[f32, ..], found Tensor[{elem}, ..]"
+        ));
+    }
+    let mut shape = vec![Dim::Named("N".into())];
+    shape.extend(dims);
+    Ok(Ty::Tensor {
+        elem: Box::new(elem),
+        shape,
+    })
 }
 
 fn reshape_check(args: &[Ty]) -> Result<Ty, String> {
@@ -4281,6 +4349,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::onnx::load", sig(onnx_load)),
     ("std::onnx::ints", sig(onnx_make_ints)),
     ("std::onnx::floats", sig(onnx_make_floats)),
+    ("std::onnx::from_tensor", sig(onnx_from_tensor)),
     ("std::tokenize::load", sig(tokenize_load)),
     ("std::tokenize::sentencepiece", sig(tokenize_spm)),
     ("std::ml::lbfgs_direction", sig(ml_lbfgs_direction)),
@@ -4411,6 +4480,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         "std::tensor::from_rows",
         sig_expected(from_rows_check, from_rows_result),
     ),
+    ("std::tensor::stack", sig(tensor_stack)),
     (
         "std::tensor::reshape",
         sig_expected(reshape_check, reshape_result),
@@ -4715,6 +4785,7 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("OnnxModel", "inputs", sig(onnx_io)),
     ("OnnxModel", "outputs", sig(onnx_io)),
     ("OnnxModel", "run", sig(onnx_run)),
+    ("OnnxModel", "run_batch", sig(onnx_run_batch)),
     ("OnnxValue", "shape", sig(onnx_shape)),
     ("OnnxValue", "kind", sig(onnx_kind)),
     ("OnnxValue", "floats", sig(onnx_floats)),

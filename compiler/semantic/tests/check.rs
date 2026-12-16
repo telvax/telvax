@@ -5026,3 +5026,56 @@ fn bad(t: Table[Row]):
         "`Int`",
     );
 }
+
+#[test]
+fn onnx_tensor_handoff_is_checked() {
+    assert_clean(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn wrap(t: Tensor[f32, 2, 3]) -> OnnxValue:
+    return std.onnx.from_tensor(t)
+
+fn reshaped(t: Tensor[f32, 6]) -> OnnxValue:
+    return std.onnx.from_tensor(t, [2, 3])
+
+fn stacked(ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return std.onnx.from_tensor(std.tensor.stack(ts))
+
+fn infer(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> List[Float]:
+    let batch = std.tensor.stack(ts)
+    return m.run_batch(batch).unwrap().floats()
+"#,
+    );
+}
+
+#[test]
+fn onnx_tensor_handoff_rejects_wrong_types() {
+    assert_err(
+        r#"
+from std.onnx import OnnxValue
+
+fn wrap(t: Tensor[i64, 2, 3]) -> OnnxValue:
+    return std.onnx.from_tensor(t)
+"#,
+        "Tensor[f32, ..]",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn infer(m: OnnxModel, t: List[Float]) -> OnnxValue:
+    return m.run_batch(t).unwrap()
+"#,
+        "must be a `Tensor`",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxValue
+
+fn wrap(t: Tensor[f32, 2, 3]) -> OnnxValue:
+    return std.onnx.from_tensor(t, [2.0, 3.0])
+"#,
+        "Int",
+    );
+}
