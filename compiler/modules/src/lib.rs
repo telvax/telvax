@@ -386,20 +386,46 @@ impl Loader<'_> {
             .join(".")
     }
 
+    /// Whether an import names a std item rather than a module file. A short std module name
+    /// (`import http.Status`) is sugar for `std.http.Status`, but a local module with the same
+    /// name (`model.tvx`) wins over the std module alias (RFC 0032, issue #479).
+    fn std_import(&self, imp: &Import, current_pkg: usize) -> bool {
+        let Some(first) = imp.path.first() else {
+            return false;
+        };
+        if first.node == "std" {
+            return true;
+        }
+        if !telvax_ast::is_std_module(&first.node) {
+            return false;
+        }
+        let segs: Vec<String> = imp.path.iter().map(|s| s.node.clone()).collect();
+        let (pkg, rest) = match segs[0].as_str() {
+            "crate" => (current_pkg, &segs[1..]),
+            name => match self.deps.iter().position(|d| d.name == name) {
+                Some(i) => (i + 1, &segs[1..]),
+                None => (current_pkg, &segs[..]),
+            },
+        };
+        self.module_file(&ModKey {
+            pkg,
+            path: rest.to_vec(),
+        })
+        .is_none()
+    }
+
     /// Resolves the `import`s of module `idx`, loading what they refer to.
     fn process(&mut self, idx: usize) {
+        let current_pkg = self.modules[idx].key.pkg;
         let imports: Vec<Import> = self.modules[idx]
             .program
             .items
             .iter()
             .filter_map(|i| match i {
-                Item::Import(imp) if imp.path.first().is_some_and(|s| s.node != "std") => {
-                    Some(imp.clone())
-                }
+                Item::Import(imp) if !self.std_import(imp, current_pkg) => Some(imp.clone()),
                 _ => None,
             })
             .collect();
-        let current_pkg = self.modules[idx].key.pkg;
         for imp in imports {
             let segs: Vec<String> = imp.path.iter().map(|s| s.node.clone()).collect();
             let (pkg, rest) = match segs[0].as_str() {
@@ -590,13 +616,17 @@ impl Loader<'_> {
             for mut item in items {
                 match &item {
                     Item::Import(imp) => {
-                        if imp.path.first().is_some_and(|s| s.node == "std") {
-                            let full: Vec<String> = imp
+                        let is_std = self.std_import(imp, self.modules[idx].key.pkg);
+                        if is_std {
+                            let mut full: Vec<String> = imp
                                 .path
                                 .iter()
                                 .chain(&imp.group)
                                 .map(|s| s.node.clone())
                                 .collect();
+                            if full.first().is_some_and(|f| f != "std") {
+                                full.insert(0, "std".to_string());
+                            }
                             let key = format!(
                                 "{}|{}",
                                 imp.path

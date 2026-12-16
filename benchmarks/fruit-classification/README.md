@@ -32,6 +32,7 @@ this folder's `telvax.toml`.
 |---|---|
 | `prepare.py` | Generates 5 classes of deterministic coloured shapes (50 train, 25 test PNGs), `train.csv`/`test.csv` with `file,label`, and exports the frozen backbone to `backbone.onnx`. |
 | `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.load`/`run` for pooled features, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
+| `classify_light.tvx` | The same program in the light syntax of RFC 0032: short std module names and inferred parameter/result types. Running `main` writes an identical `telvax_result.json`. |
 | `baseline.py` | The Python equivalent: Pillow, ONNX Runtime, `sklearn.LogisticRegression` and the same metrics, timed end to end. |
 | `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` and checks predictions/metrics. |
 | `head.tvmodel` | Written by `main` with `std.model.save`; loaded once by `serve` in `on_start`. |

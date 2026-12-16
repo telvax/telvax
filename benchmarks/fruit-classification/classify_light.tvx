@@ -1,0 +1,142 @@
+# Fruit classification, written with the light syntax of RFC 0032.
+#
+# Same pipeline and output as `classify.tvx`: the short forms `image.load`, `table.read_csv`,
+# `time.now`, `ml.accuracy`, `fs.write`, ... stand for their `std.*` paths, and parameter and
+# generic-argument types are inferred from uses. The type declarations and the `?` on fallible
+# calls are kept (they are what the program means); the `std.model.save` prefix is required
+# because the local `model` shadows the `model` module.
+
+import http.Status
+from onnx import OnnxModel
+from learn.linear import LogisticRegression, fit_logistic, predict_logistic, sparse_rows
+
+let MEAN = [0.485, 0.456, 0.406]
+let STD = [0.229, 0.224, 0.225]
+let C = 1.0
+let ITERATIONS: Int = 200
+
+type Row:
+    file: Text
+    label: Text
+
+type Stages:
+    load_s: Float
+    inference_s: Float
+    train_s: Float
+    metrics_s: Float
+
+type Report:
+    labels: List[Text]
+    predictions: List[Text]
+    accuracy: Float
+    precision_macro: Float
+    recall_macro: Float
+    f1_macro: Float
+    classification_report: Text
+    stages_s: Stages
+
+type PredictRequest:
+    path: Text
+
+type PredictResponse:
+    path: Text
+    label: Text
+
+fn preprocess(path) -> Result:
+    let img = image.load(path)?
+    let small = image.resize(img, 160, 160)
+    let x = image.normalize(small, MEAN, STD)
+    Ok(tensor.to_vec(x))
+
+fn features(model: OnnxModel, pixels) -> Result:
+    let value = onnx.floats(pixels, [1, 160, 160, 3])
+    let out = model.run({"input": value})?
+    Ok(out.get("features").unwrap().floats())
+
+fn rows_of(path) -> (List, List):
+    let t: Table[Row] = table.read_csv(path)
+    var paths = []
+    var labels = []
+    for r in table.to_rows(t):
+        paths.push(r.file)
+        labels.push(r.label)
+    (paths, labels)
+
+fn extract_all(model: OnnxModel, paths) -> Result:
+    var pixels = []
+    for p in paths:
+        pixels.push(preprocess(p)?)
+    var rows = []
+    for px in pixels:
+        rows.push(features(model, px)?)
+    Ok(rows)
+
+fn main(train_csv = "train.csv", test_csv = "test.csv", backbone = "backbone.onnx", out = "telvax_result.json") -> Result:
+    let t0 = time.now()
+    let model = onnx.load(backbone)?
+    let (train_paths, y_train) = rows_of(train_csv)
+    let (test_paths, y_test) = rows_of(test_csv)
+
+    let t1 = time.now()
+    var train_pixels = []
+    for p in train_paths:
+        train_pixels.push(preprocess(p)?)
+    var test_pixels = []
+    for p in test_paths:
+        test_pixels.push(preprocess(p)?)
+
+    let t2 = time.now()
+    var train_features = []
+    for px in train_pixels:
+        train_features.push(features(model, px)?)
+    var test_features = []
+    for px in test_pixels:
+        test_features.push(features(model, px)?)
+
+    let t3 = time.now()
+    let head = fit_logistic(sparse_rows(train_features), y_train, C, ITERATIONS)
+    # The local `model` shadows the `model` module: the RFC requires the full path here.
+    std.model.save(head, "head.tvmodel")?
+    let predicted = predict_logistic(head, sparse_rows(test_features))
+
+    let t4 = time.now()
+    let report = Report(
+        labels: y_test,
+        predictions: predicted,
+        accuracy: ml.accuracy(y_test, predicted),
+        precision_macro: ml.precision(y_test, predicted, "macro"),
+        recall_macro: ml.recall(y_test, predicted, "macro"),
+        f1_macro: ml.f1(y_test, predicted, "macro"),
+        classification_report: ml.classification_report(y_test, predicted),
+        stages_s: Stages(load_s: t2 - t1, inference_s: t3 - t2, train_s: t4 - t3, metrics_s: time.now() - t4),
+    )
+    fs.write(out, json.stringify(report, 2))?
+    print(f"wrote {out}; accuracy {report.accuracy:.6f}")
+    Ok(out)
+
+serve:
+    on_start: [load_assets]
+
+let ASSETS = []
+let HEADS = []
+
+fn load_assets() -> Result:
+    ASSETS.push(onnx.load("backbone.onnx")?)
+    let saved = model.load("head.tvmodel")?
+    HEADS.push(saved)
+    Ok(())
+
+@endpoint(POST, "/predict")
+fn predict(req: PredictRequest) -> Result:
+    if ASSETS.is_empty() or HEADS.is_empty():
+        return Err(Status.Internal("the model is not loaded; run main first"))
+    match preprocess(req.path):
+        case Err(e):
+            Err(Status.Internal(e))
+        case Ok(pixels):
+            match features(ASSETS.get(0).unwrap(), pixels):
+                case Err(e):
+                    Err(Status.Internal(e))
+                case Ok(feat):
+                    let labels = predict_logistic(HEADS.get(0).unwrap(), sparse_rows([feat]))
+                    Ok(PredictResponse(path: req.path, label: labels.get(0).unwrap()))
