@@ -1169,15 +1169,14 @@ impl Interp {
             } else {
                 payload
             };
-            args.push(
-                from_json(&p.ty, source, &self.structs, &self.enums).map_err(|e| {
-                    EndpointError {
-                        status: 400,
-                        message: e,
-                        log: None,
-                    }
-                })?,
-            );
+            let arg = from_json(&p.ty, source, &self.structs, &self.enums).map_err(|e| {
+                EndpointError {
+                    status: 400,
+                    message: e,
+                    log: None,
+                }
+            })?;
+            args.push(arg);
         }
         let plain = |body: Json| EndpointReply {
             status: 200,
@@ -1796,6 +1795,12 @@ impl Interp {
                         .ok_or_else(|| {
                             Ctrl::Fail(RuntimeError::new(format!("tuple has no part `{name}`")))
                         }),
+                    Some(Value::Native(Native::Json(j))) => j
+                        .get(name)
+                        .map(crate::value::generic_from_json)
+                        .ok_or_else(|| {
+                            Ctrl::Fail(RuntimeError::new(format!("Value has no field `{name}`")))
+                        }),
                     Some(other) => fail(format!("{} has no field `{name}`", other.type_name())),
                     None => Err(Ctrl::Fail(RuntimeError::new("unbound local"))),
                 }
@@ -1819,6 +1824,12 @@ impl Interp {
                     .and_then(|i| items.get(i).cloned())
                     .ok_or_else(|| {
                         Ctrl::Fail(RuntimeError::new(format!("tuple has no part `{name}`")))
+                    }),
+                Value::Native(Native::Json(j)) => j
+                    .get(name)
+                    .map(crate::value::generic_from_json)
+                    .ok_or_else(|| {
+                        Ctrl::Fail(RuntimeError::new(format!("Value has no field `{name}`")))
                     }),
                 other => fail(format!("{} has no field `{name}`", other.type_name())),
             },
@@ -2110,6 +2121,9 @@ impl Interp {
                     let client = client.clone();
                     return Ok(std_impl::llm_method(self, &client, name, &args)?);
                 }
+                if name == "save" && matches!(receiver, Value::Native(Native::OnnxModel(_))) {
+                    self.require("std::model::save")?;
+                }
                 Ok(std_impl::call_method(receiver, name, args)?)
             }
             ExprKind::Field { base, name } => {
@@ -2126,6 +2140,9 @@ impl Interp {
                 }
                 if let Value::Native(Native::Llm(client)) = &receiver {
                     return Ok(std_impl::llm_method(self, client, name, &args)?);
+                }
+                if name == "save" && matches!(&receiver, Value::Native(Native::OnnxModel(_))) {
+                    self.require("std::model::save")?;
                 }
                 Ok(std_impl::call_method(&receiver, name, args)?)
             }

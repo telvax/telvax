@@ -849,6 +849,17 @@ fn status(code: u16, args: &[Value]) -> Res {
     Ok(Value::Status(code, want_str(&args[0])?))
 }
 
+/// `std.model.save(value, path)` and the `OnnxModel.save(value, path)` method (RFC 0034) share
+/// exactly this implementation: same bytes, same `Result`, same error messages.
+pub(crate) fn model_save_value(value: &Value, path: &str) -> Value {
+    let written = crate::model::to_bytes(value)
+        .and_then(|b| std::fs::write(path, b).map_err(|e| format!("cannot write {path}: {e}")));
+    match written {
+        Ok(()) => Value::Ok(Box::new(Value::Unit)),
+        Err(e) => Value::Err(Box::new(Value::str(e))),
+    }
+}
+
 pub(crate) fn call_function(
     interp: &Interp,
     path: &str,
@@ -1479,15 +1490,60 @@ pub(crate) fn call_function(
                 .map(|f| Value::str(f.name().clone()))
                 .collect(),
         )),
+        "std::frame::read_csv" => {
+            let path = want_str(&args[0])?;
+            Ok(match crate::table::frame_read_csv(&path) {
+                Ok(batch) => Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
+                    schema: String::new(),
+                    batch,
+                })))),
+                Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
+            })
+        }
+        "std::frame::rows" => {
+            let t = want_frame(&args[0])?;
+            let rows = t.to_json();
+            Ok(Value::vec(
+                rows.as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|j| Value::Native(Native::Json(Arc::new(j.clone()))))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ))
+        }
+        "std::frame::column" => {
+            let t = want_frame(&args[0])?;
+            let name = want_str(&args[1])?;
+            let schema = t.batch.schema();
+            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+            let Some(idx) = names.iter().position(|n| *n == &*name) else {
+                return Err(RuntimeError::new(format!(
+                    "the frame has no column `{name}`; its columns are {}",
+                    names.join(", ")
+                )));
+            };
+            let rows = t.to_json();
+            Ok(Value::vec(
+                rows.as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|r| {
+                                let cell = r
+                                    .get(names[idx])
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null);
+                                Value::Native(Native::Json(Arc::new(cell)))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ))
+        }
         "std::model::save" => {
             let path = want_str(&args[1])?;
-            let written = crate::model::to_bytes(&args[0]).and_then(|b| {
-                std::fs::write(&*path, b).map_err(|e| format!("cannot write {path}: {e}"))
-            });
-            Ok(match written {
-                Ok(()) => Value::Ok(Box::new(Value::Unit)),
-                Err(e) => Value::Err(Box::new(Value::str(e))),
-            })
+            Ok(model_save_value(&args[0], &path))
         }
         "std::model::to_bytes" => Ok(match crate::model::to_bytes(&args[0]) {
             Ok(b) => Value::Ok(Box::new(bytes_value(b))),
@@ -3621,6 +3677,11 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
         },
         Value::Native(Native::Sparse(m)) => crate::sparse::method(m, name, &args),
         Value::Native(Native::OnnxValue(t)) => crate::onnx::value_method(t, name, &args),
+        Value::Native(Native::OnnxModel(_)) if name == "save" => {
+            // `model.save(value, path)` is exactly `std.model.save(value, path)` (RFC 0034).
+            let path = want_str(&args[1])?;
+            Ok(model_save_value(&args[0], &path))
+        }
         Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
         Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
         Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
@@ -4644,5 +4705,37 @@ mod tests {
         let e = some.require("std::fs::copy").unwrap_err();
         assert!(e.to_string().contains("`fs.read`"), "{e}");
         assert!(some.require("std::fs::create_dir").is_ok());
+    }
+
+    #[test]
+    fn model_save_method_and_std_function_share_bytes_and_errors() {
+        let dir = std::env::temp_dir().join(format!("telvax-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("method.tvmodel");
+        let b = dir.join("std.tvmodel");
+        let value = Value::vec(vec![Value::Float(1.0), Value::Float(2.0)]);
+        let via_helper = model_save_value(&value, a.to_str().unwrap());
+        let interp = Interp::new(telvax_hir::hir::Program::default()).unwrap();
+        let via_std = call_function(
+            &interp,
+            "std::model::save",
+            vec![value.clone(), Value::str(b.to_str().unwrap())].into(),
+            &Ty::Result(Box::new(Ty::Unit), Box::new(Ty::str())),
+        )
+        .unwrap();
+        assert_eq!(via_helper.to_json(), via_std.to_json());
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        // An unsavable value gives the same error from both.
+        let map = Value::map(vec![(MapKey::Str("x".into()), Value::Int(1))]);
+        let e1 = model_save_value(&map, a.to_str().unwrap()).to_json();
+        let e2 = call_function(
+            &interp,
+            "std::model::save",
+            vec![map, Value::str(b.to_str().unwrap())].into(),
+            &Ty::Result(Box::new(Ty::Unit), Box::new(Ty::str())),
+        )
+        .unwrap()
+        .to_json();
+        assert_eq!(e1, e2);
     }
 }

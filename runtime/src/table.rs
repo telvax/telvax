@@ -751,6 +751,13 @@ fn read_csv(path: &str, fields: &[(String, Ty)]) -> Result<RecordBatch, RuntimeE
     conform(&all, fields)
 }
 
+/// `std.frame.read_csv(path)`: the columns and their types are read from the file itself, so a
+/// program needs no declared row type (RFC 0034).
+pub fn frame_read_csv(path: &str) -> Result<RecordBatch, RuntimeError> {
+    let fields = infer_schema(path)?;
+    read_csv(path, &fields)
+}
+
 fn write_csv(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let file = File::create(path).map_err(io(&format!("cannot create `{path}`")))?;
     let mut w = arrow::csv::WriterBuilder::new()

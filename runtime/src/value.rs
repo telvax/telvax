@@ -1908,7 +1908,7 @@ fn flatten(
         .try_for_each(|j| flatten(j, rank, depth + 1, dims, data))
 }
 
-fn generic_from_json(json: &Json) -> Value {
+pub(crate) fn generic_from_json(json: &Json) -> Value {
     match json {
         Json::Null => Value::Unit,
         Json::Bool(b) => Value::Bool(*b),
