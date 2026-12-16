@@ -1,0 +1,12 @@
+import std.http.Status
+
+type PredictRequest:
+    path: Text
+
+@endpoint(POST, "/a")
+fn a(req: std.json.Value) -> Result:
+    Ok("x")
+
+@endpoint(POST, "/b")
+fn b(req: PredictRequest) -> Result:
+    Ok(PredictRequest(path: req.path))

@@ -31,6 +31,11 @@ fn scratch(name: &str) -> String {
         .into_owned()
 }
 
+/// A Windows path inside a Telvax text literal needs its backslashes doubled.
+fn tvx_path(path: &str) -> String {
+    path.replace('\\', "\\\\")
+}
+
 #[test]
 fn implicit_propagation_unwraps_success() {
     let v = run(
@@ -99,10 +104,11 @@ fn outer() -> Result[Int, Text]:
 fn dynamic_csv_rows_and_column() {
     let path = scratch("fruit.csv");
     std::fs::write(&path, "file,label\na.png,apple\nb.png,pear\n").unwrap();
+    let path_lit = tvx_path(&path);
     let src = format!(
         r#"
 fn f() -> Result:
-    fr = frame.read_csv("{path}")
+    fr = frame.read_csv("{path_lit}")
     labels = fr.column("label")
     rows = fr.rows()
     Ok((labels, rows))
@@ -134,10 +140,11 @@ fn f() -> Result:
 fn dynamic_csv_missing_column_names_the_available_ones() {
     let path = scratch("cols.csv");
     std::fs::write(&path, "a,b\n1,2\n").unwrap();
+    let path_lit = tvx_path(&path);
     let src = format!(
         r#"
 fn f() -> Result:
-    fr = frame.read_csv("{path}")
+    fr = frame.read_csv("{path_lit}")
     fr.column("missing")
     Ok(())
 "#
@@ -197,11 +204,12 @@ fn str_of(v: &Value) -> std::sync::Arc<str> {
 #[test]
 fn model_save_and_load_roundtrip() {
     let path = scratch("head.tvmodel");
+    let path_lit = tvx_path(&path);
     let src = format!(
         r#"
 fn f() -> Result:
-    std.model.save([1.0, 2.0], "{path}")
-    let m: Result[List[Float], Text] = model.load("{path}")
+    std.model.save([1.0, 2.0], "{path_lit}")
+    let m: Result[List[Float], Text] = model.load("{path_lit}")
     Ok(m?)
 "#
     );
