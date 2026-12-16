@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::RuntimeError;
-use crate::value::{Native, Value};
+use crate::value::{Native, TensorVal, Value};
 
 fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
     Err(RuntimeError::new(msg))
@@ -21,6 +21,10 @@ fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
 #[derive(Debug, Clone)]
 pub enum Data {
     F32(Arc<Vec<f32>>),
+    /// A `float32` tensor that shares its Arrow buffer with a `Tensor` (`std.onnx.from_tensor`).
+    /// Nothing is copied when a Telvax tensor is handed to a model: the buffer is borrowed as an
+    /// ONNX Runtime tensor view for the duration of the run.
+    F32Shared(Arc<TensorVal>),
     I64(Arc<Vec<i64>>),
     Bool(Arc<Vec<bool>>),
 }
@@ -36,6 +40,7 @@ impl OnnxValue {
     fn len(&self) -> usize {
         match &self.data {
             Data::F32(v) => v.len(),
+            Data::F32Shared(t) => t.len(),
             Data::I64(v) => v.len(),
             Data::Bool(v) => v.len(),
         }
@@ -43,9 +48,19 @@ impl OnnxValue {
 
     fn kind(&self) -> &'static str {
         match &self.data {
-            Data::F32(_) => "float32",
+            Data::F32(_) | Data::F32Shared(_) => "float32",
             Data::I64(_) => "int64",
             Data::Bool(_) => "bool",
+        }
+    }
+
+    /// The `float32` elements, without copying, when this is a float32 tensor. Shared tensors
+    /// return the very slice of the Arrow buffer that the source `Tensor` holds.
+    pub fn f32_slice(&self) -> Option<&[f32]> {
+        match &self.data {
+            Data::F32(v) => Some(v.as_slice()),
+            Data::F32Shared(t) => t.f32_slice(),
+            _ => None,
         }
     }
 }
@@ -65,9 +80,9 @@ fn value(v: OnnxValue) -> Value {
 }
 
 #[cfg(feature = "onnx")]
-fn want_onnx(v: &Value) -> Result<Arc<OnnxValue>, RuntimeError> {
+fn want_onnx(v: &Value) -> Result<&Arc<OnnxValue>, RuntimeError> {
     match v {
-        Value::Native(Native::OnnxValue(t)) => Ok(t.clone()),
+        Value::Native(Native::OnnxValue(t)) => Ok(t),
         other => err(format!(
             "expected an OnnxValue, found {}",
             other.type_name()
@@ -91,9 +106,36 @@ fn want_shape(v: &Value, len: usize, what: &str) -> Result<Vec<usize>, RuntimeEr
     Ok(dims)
 }
 
-/// `std.onnx.ints(values, shape)` and `std.onnx.floats(values, shape)`: the inputs of a model.
+/// `std.onnx.ints(values, shape)`, `std.onnx.floats(values, shape)` and
+/// `std.onnx.from_tensor(t, shape?)`: the inputs of a model.
 pub fn make(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     match name {
+        "from_tensor" => {
+            if !(1..=2).contains(&args.len()) {
+                return err("std.onnx.from_tensor takes a tensor and an optional shape");
+            }
+            let Value::Tensor(t) = &args[0] else {
+                return err(format!(
+                    "std.onnx.from_tensor: expected a Tensor, found {}",
+                    args[0].type_name()
+                ));
+            };
+            let Some(slice) = t.f32_slice() else {
+                return err(format!(
+                    "std.onnx.from_tensor: the tensor is {}, it has to be Tensor[f32, ..]",
+                    t.dtype()
+                ));
+            };
+            let shape = match args.len() {
+                1 => t.shape.clone(),
+                2 => want_shape(&args[1], slice.len(), "std.onnx.from_tensor")?,
+                _ => unreachable!(),
+            };
+            Ok(value(OnnxValue {
+                shape,
+                data: Data::F32Shared(t.clone()),
+            }))
+        }
         "ints" => {
             let v = crate::std_impl::want_ints(&args[0])?;
             let shape = want_shape(&args[1], v.len(), "std.onnx.ints")?;
@@ -123,16 +165,16 @@ pub fn value_method(t: &OnnxValue, name: &str, args: &[Value]) -> Result<Value, 
     match name {
         "shape" => Ok(ints(t.shape.iter().map(|d| *d as i64).collect())),
         "kind" => Ok(Value::str(t.kind())),
-        "floats" => match &t.data {
-            Data::F32(v) => Ok(Value::vec(
+        "floats" => match t.f32_slice() {
+            Some(v) => Ok(Value::vec(
                 v.iter().map(|x| Value::Float(f64::from(*x))).collect(),
             )),
-            _ => err(format!("OnnxValue.floats: the tensor is {}", t.kind())),
+            None => err(format!("OnnxValue.floats: the tensor is {}", t.kind())),
         },
         "ints" => match &t.data {
             Data::I64(v) => Ok(ints(v.to_vec())),
             Data::Bool(v) => Ok(ints(v.iter().map(|b| i64::from(*b)).collect())),
-            Data::F32(_) => err("OnnxValue.ints: the tensor is float32"),
+            Data::F32(_) | Data::F32Shared(_) => err("OnnxValue.ints: the tensor is float32"),
         },
         "top_k" => {
             let k = crate::std_impl::want_i64(&args[0])?;
@@ -150,7 +192,7 @@ pub fn value_method(t: &OnnxValue, name: &str, args: &[Value]) -> Result<Value, 
 /// For every vector along the last dimension, the `k` largest values and their positions, largest first (a tie goes
 /// to the lower position). `normalize` is "none", "softmax" or "log_softmax", applied to each vector first.
 fn top_k(t: &OnnxValue, k: i64, normalize: &str) -> Result<Value, RuntimeError> {
-    let Data::F32(data) = &t.data else {
+    let Some(data) = t.f32_slice() else {
         return err(format!(
             "OnnxValue.top_k: the tensor is {}, it has to be float32",
             t.kind()
@@ -218,6 +260,12 @@ fn take_rows(t: &OnnxValue, rows: &[i64]) -> Result<Value, RuntimeError> {
     }
     let data = match &t.data {
         Data::F32(v) => Data::F32(Arc::new(pick(v, rows, size))),
+        Data::F32Shared(t) => {
+            let slice = t.f32_slice().ok_or_else(|| {
+                RuntimeError::new("OnnxValue.take_rows: the shared tensor is not f32")
+            })?;
+            Data::F32(Arc::new(pick(slice, rows, size)))
+        }
         Data::I64(v) => Data::I64(Arc::new(pick(v, rows, size))),
         Data::Bool(v) => Data::Bool(Arc::new(pick(v, rows, size))),
     };
@@ -277,9 +325,9 @@ mod enabled {
     use super::*;
     use std::sync::{Mutex, OnceLock};
 
-    use ort::session::Session;
     use ort::session::builder::GraphOptimizationLevel;
-    use ort::value::{DynValue, Tensor, TensorElementType, ValueType};
+    use ort::session::{Session, SessionInputValue};
+    use ort::value::{DynValue, TensorElementType, TensorRef, ValueType};
 
     /// A model loaded by ONNX Runtime. `run` takes `&mut Session`, so calls on one model wait for each other; a
     /// service that needs more at once loads the model more than once.
@@ -517,16 +565,33 @@ mod enabled {
         )
     }
 
-    fn to_ort(v: &OnnxValue) -> Result<DynValue, RuntimeError> {
+    /// An ONNX Runtime input that borrows the value's buffer: no element is copied here. The
+    /// returned value keeps a reference to `v`'s data, so `v` has to live until `session.run`.
+    fn to_ort<'a>(v: &'a OnnxValue) -> Result<SessionInputValue<'a>, RuntimeError> {
         let shape: Vec<i64> = v.shape.iter().map(|d| *d as i64).collect();
-        let made = match &v.data {
-            Data::F32(d) => Tensor::from_array((shape, d.to_vec())).map(|t| t.into_dyn()),
-            Data::I64(d) => Tensor::from_array((shape, d.to_vec())).map(|t| t.into_dyn()),
-            Data::Bool(d) => Tensor::from_array((shape, d.to_vec())).map(|t| t.into_dyn()),
-        };
-        made.map_err(|e| {
+        let made = |e: ort::Error| {
             RuntimeError::new(format!("OnnxModel.run: an input could not be made: {e}"))
-        })
+        };
+        let input = match &v.data {
+            Data::F32(d) => TensorRef::from_array_view((shape.clone(), d.as_slice()))
+                .map(SessionInputValue::from)
+                .map_err(made)?,
+            Data::F32Shared(t) => {
+                let Some(slice) = t.f32_slice() else {
+                    return err("OnnxModel.run: the shared tensor is not float32");
+                };
+                TensorRef::from_array_view((shape.clone(), slice))
+                    .map(SessionInputValue::from)
+                    .map_err(made)?
+            }
+            Data::I64(d) => TensorRef::from_array_view((shape.clone(), d.as_slice()))
+                .map(SessionInputValue::from)
+                .map_err(made)?,
+            Data::Bool(d) => TensorRef::from_array_view((shape, d.as_slice()))
+                .map(SessionInputValue::from)
+                .map_err(made)?,
+        };
+        Ok(input)
     }
 
     fn from_ort(name: &str, v: &DynValue) -> Result<OnnxValue, String> {
@@ -570,13 +635,16 @@ mod enabled {
                 let Value::Map(map) = &args[0] else {
                     return err("OnnxModel.run takes a Map[Text, OnnxValue]");
                 };
-                let mut inputs: Vec<(String, DynValue)> = Vec::new();
-                for (k, v) in map.entries() {
+                let entries = map.entries();
+                let mut inputs: Vec<(String, SessionInputValue<'_>)> = Vec::new();
+                for (k, v) in &entries {
                     let crate::value::MapKey::Str(key) = k else {
                         return err("OnnxModel.run: the names of the inputs are Text");
                     };
-                    let key = key.to_string();
-                    inputs.push((key, to_ort(&*want_onnx(&v)?)?));
+                    // `entries` lives until after the run; the inputs borrow the buffers of its
+                    // OnnxValues, so no element is copied on the way into ONNX Runtime.
+                    let onnx = want_onnx(v)?;
+                    inputs.push((key.to_string(), to_ort(onnx)?));
                 }
                 let mut session = m.session.lock().unwrap_or_else(|e| e.into_inner());
                 let ran = session.run(inputs);
@@ -594,6 +662,43 @@ mod enabled {
                     }
                     Err(e) => fail(Value::str(format!("the model failed: {e}"))),
                 })
+            }
+            "run_batch" => {
+                // A batch is one ONNX Runtime call: the tensor keeps its batch dimension, and the
+                // output rows keep the order of the images that made them.
+                let Value::Tensor(t) = &args[0] else {
+                    return err(format!(
+                        "OnnxModel.run_batch takes a Tensor[f32, ..], found {}",
+                        args[0].type_name()
+                    ));
+                };
+                let Some(slice) = t.f32_slice() else {
+                    return err(format!(
+                        "OnnxModel.run_batch: the tensor is {}, it has to be Tensor[f32, ..]",
+                        t.dtype()
+                    ));
+                };
+                let shape: Vec<i64> = t.shape.iter().map(|d| *d as i64).collect();
+                let Some((name, _, _)) = m.inputs.first() else {
+                    return err("OnnxModel.run_batch: the model has no input");
+                };
+                let input = TensorRef::from_array_view((shape, slice))
+                    .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
+                let mut session = m.session.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(
+                    match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
+                        Ok(outputs) => match outputs.iter().next() {
+                            Some((name, v)) => match from_ort(name, &v) {
+                                Ok(t) => ok(value(t)),
+                                Err(e) => fail(Value::str(e)),
+                            },
+                            None => fail(Value::str(
+                                "OnnxModel.run_batch: the model produced no output",
+                            )),
+                        },
+                        Err(e) => fail(Value::str(format!("the model failed: {e}"))),
+                    },
+                )
             }
             _ => err(format!("OnnxModel has no method `{name}`")),
         }
