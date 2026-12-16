@@ -59,8 +59,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, lto: "", ext: "", shasum: "shasum -a 256" }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, lto: "", ext: "", shasum: "shasum -a 256" }
+          # Built on the oldest supported Ubuntu: a binary needs at least the glibc of the system that built it.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, lto: "", ext: "", shasum: "shasum -a 256" }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, lto: "", ext: "", shasum: "shasum -a 256" }
           # The static ONNX Runtime needs ___isPlatformVersionAtLeast, which is in the clang runtime library that Rust does
           # not link (undefined symbol with rust-lld in run 47206241664 and with the linker of Apple in run 47215244298).
           - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, clang_rt: true, ext: "", shasum: "shasum -a 256" }
@@ -110,6 +111,15 @@ jobs:
           out="$(target/${{ matrix.target }}/dist/telvax${{ matrix.ext }} run probe.tvx main)"
           echo "$out"
           case "$out" in *"is in the telvax-onnx build"*|*"are in the telvax-onnx build"*) echo "::error::std.onnx is not in this build"; exit 1;; esac
+      - name: The binaries run on glibc 2.35 and newer
+        if: runner.os == 'Linux'
+        run: |
+          out=target/${{ matrix.target }}/dist
+          for f in $out/telvax $out/tvpm; do
+            need="$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | cut -d_ -f2 | sort -uV | tail -n 1)"
+            echo "$f needs glibc $need"
+            [ "$(printf '%s\n2.35\n' "$need" | sort -V | tail -n 1)" = 2.35 ]
+          done
       - name: Package
         run: |
           out=target/${{ matrix.target }}/dist
