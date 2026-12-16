@@ -1,6 +1,22 @@
 //! Semantic types.
 
+use std::cell::RefCell;
 use std::fmt;
+
+thread_local! {
+    /// Constraints gathered while a std signature checks an argument that is an inference
+    /// variable (RFC 0032). Drained by the checker at each std call.
+    static INFER_CONSTRAINTS: RefCell<Vec<(u32, Ty)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Take the inference constraints recorded since the last call.
+pub fn infer_take() -> Vec<(u32, Ty)> {
+    INFER_CONSTRAINTS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+fn infer_record(id: u32, ty: &Ty) {
+    INFER_CONSTRAINTS.with(|c| c.borrow_mut().push((id, ty.clone())));
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Prim {
@@ -150,6 +166,9 @@ pub enum Ty {
     IntVar(u32),
     /// Like `IntVar`, for float literals; defaults to `f64`.
     FloatVar(u32),
+    /// An omitted annotation waiting to be determined by uses in the body (RFC 0032). Unlike a
+    /// literal variable this has no default: a required one that stays open is an error.
+    Infer(u32),
     /// Not known (opaque std items) or already reported as an error; compatible with everything.
     #[default]
     Unknown,
@@ -169,6 +188,13 @@ impl Ty {
         use Ty::*;
         match (self, actual) {
             (Unknown, _) | (_, Unknown) | (_, Never) | (Never, _) => true,
+            // An open inference variable is compatible with whatever the use asks for; record the
+            // demand so the checker can give the variable that type.
+            (Infer(_), _) => true,
+            (_, Infer(v)) => {
+                infer_record(*v, self);
+                true
+            }
             (IntVar(_), IntVar(_)) | (FloatVar(_), FloatVar(_)) => true,
             (IntVar(_), Prim(p)) | (Prim(p), IntVar(_)) => p.is_int(),
             (FloatVar(_), Prim(p)) | (Prim(p), FloatVar(_)) => p.is_float(),
@@ -273,6 +299,7 @@ impl fmt::Display for Ty {
             }
             Ty::IntVar(_) => f.write_str("{integer}"),
             Ty::FloatVar(_) => f.write_str("{float}"),
+            Ty::Infer(_) => f.write_str("{infer}"),
             Ty::Never => f.write_str("Never"),
             Ty::Unknown => f.write_str("_"),
         }

@@ -2823,15 +2823,16 @@ where
         .map(|p| (p, Vec::new()))
         .or(tuple_param)
         .or(ident()
-            .then_ignore(just(Token::Colon))
-            .then(type_())
+            // RFC 0032: the type may be left out and inferred from uses in the body.
+            .then(just(Token::Colon).ignore_then(type_()).or_not())
             .then(just(Token::Eq).ignore_then(expr.clone()).or_not())
             .map(|((name, ty), default)| {
+                let span = name.span.clone();
                 (
                     Param {
                         mutable: true,
                         name,
-                        ty,
+                        ty: ty.unwrap_or_else(|| telvax_ast::infer_type(span)),
                         default,
                     },
                     Vec::new(),
