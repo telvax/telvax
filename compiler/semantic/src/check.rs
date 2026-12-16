@@ -7020,6 +7020,21 @@ impl Checker {
         // Typing rules that check an argument against a known type record the demand made on an
         // inference variable (RFC 0032). Bind it now so later uses see the concrete type.
         self.drain_infer_constraints();
+        // `std.image.resize` knows its output shape when both dimensions are literals. Keeping
+        // that precision in the HIR lets the native backend lower the result as a static tensor;
+        // with runtime dimensions the shape stays symbolic and the call is interpreter-only.
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && path.joined() == "std::image::resize"
+            && let [_, w, h] = &checked[..]
+            && let hir::ExprKind::Lit(ast::Lit::Int(wv)) = w.kind
+            && let hir::ExprKind::Lit(ast::Lit::Int(hv)) = h.kind
+            && matches!(ty, Ty::Tensor { .. })
+        {
+            ty = Ty::Tensor {
+                elem: Box::new(Ty::Prim(Prim::F32)),
+                shape: vec![Dim::Lit(hv), Dim::Lit(wv), Dim::Lit(3)],
+            };
+        }
         if let Some(from_expected) = sig.from_expected {
             let want = expected.map(|e| self.resolve(e));
             // `read_csv("file.csv")` with no row type asked for: the columns of the file.

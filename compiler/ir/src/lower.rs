@@ -1476,6 +1476,12 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 let name = path.last().cloned().unwrap_or_default();
                 self.tensor_call(&name, e, args, &vals, cur)
             }
+            ExprKind::Extern(path)
+                if path.starts_with(&["std".to_string(), "image".to_string()]) =>
+            {
+                let name = path.last().cloned().unwrap_or_default();
+                self.image_call(&name, e, args, &vals, cur)
+            }
             ExprKind::Extern(path) if path.join("::") == "std::iter::count" => {
                 Ok((cur, Flow::Value(vec![vals[1]])))
             }

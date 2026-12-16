@@ -1620,13 +1620,19 @@ fn image_resize(args: &[Ty]) -> Result<Ty, String> {
 }
 
 /// `std.image.normalize(t, mean, std)`: three finite means and positive standard deviations are
-/// checked when the program runs.
+/// checked when the program runs. The shape is the input's, so a statically known one stays known
+/// to the native backend.
 fn image_normalize(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 3)?;
     want_image_tensor(args, 0, "normalize")?;
     want(args, 1, &vec_of(float()))?;
     want(args, 2, &vec_of(float()))?;
-    Ok(image_tensor_ty())
+    Ok(match &args[0] {
+        Ty::Tensor { elem, shape } if matches!(&**elem, Ty::Prim(Prim::F32)) => {
+            f32_tensor(shape.clone())
+        }
+        _ => image_tensor_ty(),
+    })
 }
 
 /// `std.onnx.load(path)`.
