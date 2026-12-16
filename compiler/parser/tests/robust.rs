@@ -128,7 +128,9 @@ fn within_a_minute(body: impl FnOnce() + Send + 'static) {
     });
     match rx.recv_timeout(Duration::from_secs(180)) {
         Ok(()) => {}
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the parser did not finish in three minutes"),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the parser did not finish in three minutes")
+        }
         Err(e) => panic!("the parser panicked ({e})"),
     }
 }
