@@ -59,6 +59,33 @@ fn main() -> i32:
   for any Unicode character by its hex code (one to six digits). Any other backslash is an error that names it, so
   `"\d+"` is refused: write `r"\d+"` or `"\\d+"`.
 
+## Script mode (RFC 0034)
+
+A data program can read like a script: no `let`, no `var`, no `?` and no `type` declarations.
+A bare assignment declares a new binding; inside a function that returns `Result`, a `Result`
+used where its `Ok` type is wanted propagates the error automatically, with the span of the
+call that produced it. An explicit `?` still works and is useful when the propagation should
+be visible. Outside a `Result` function, using a `Result` as its `Ok` value stays a type error.
+
+```telvax
+fn preprocess(path):  # the `Ok(..)` tail infers a Result return
+    img = image.load(path)  # Result[Image, Text] -> Image, error propagates
+    small = image.resize(img, 160, 160)
+    Ok(tensor.to_vec(small))
+
+fn demo():
+    fr = frame.read_csv("data.csv")  # Result[Frame, Text] -> Frame
+    for row in fr.rows():  # List[Value], JSON keyed by column name
+        print(row.get("label").unwrap().as_text().unwrap())
+    Ok(())
+```
+
+`@endpoint` payloads may be untyped or `Value`: the body is still validated as JSON, and a
+missing or wrongly typed field is reported by name. A declared struct payload keeps its stronger
+checks. `std.json.stringify` accepts `Frame`, `Value`, `Map` and structs, so a report can be
+built dynamically. See `benchmarks/fruit-classification/classify_script.tvx` for the full
+fruit-classification pipeline written this way.
+
 ## Operators
 
 `+`, `-`, `*`, `/`, `//`, `%` and `**` work on numbers; `and`, `or` and `not` are logical on `Bool`.
