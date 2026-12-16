@@ -17,6 +17,42 @@ pub struct Spanned<T> {
 pub type Ident = Spanned<String>;
 pub type Expr = Spanned<ExprKind>;
 
+/// Marker written by the parser for a parameter whose type was left out (RFC 0032). The checker
+/// replaces it with an inference variable; it cannot be written by a program (`?` is not an
+/// identifier character).
+pub const INFER_TYPE: &str = "?Infer";
+
+/// A type annotation standing for "infer this from uses in the body".
+pub fn infer_type(span: Span) -> Type {
+    Type {
+        path: vec![Ident {
+            node: INFER_TYPE.to_string(),
+            span: span.clone(),
+        }],
+        args: Vec::new(),
+        span,
+    }
+}
+
+/// Whether `t` is the marker for an omitted annotation.
+pub fn is_infer(t: &Type) -> bool {
+    t.path.len() == 1 && t.path[0].node == INFER_TYPE
+}
+
+/// The short names of the standard library modules. `image.load` is sugar for
+/// `std.image.load` (RFC 0032); kept here so the parser, module loader and checker agree.
+pub const STD_MODULES: &[&str] = &[
+    "ai", "bytes", "cache", "collect", "crypto", "db", "debug", "dist", "encoding", "env", "frame",
+    "fs", "http", "image", "io", "iter", "json", "log", "map", "math", "metrics", "ml", "model",
+    "onnx", "option", "path", "plot", "process", "random", "result", "set", "sparse", "string",
+    "table", "task", "tensor", "test", "text", "time", "tokenize", "vecstore",
+];
+
+/// Whether `name` is a std module that may be written without the `std.` prefix.
+pub fn is_std_module(name: &str) -> bool {
+    STD_MODULES.contains(&name)
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
     pub items: Vec<Item>,
