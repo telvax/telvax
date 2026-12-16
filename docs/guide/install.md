@@ -37,7 +37,7 @@ by hand, and has no native backend.
 |---|---|---|
 | macOS | Apple silicon | macOS 11 or newer |
 | macOS | Intel | macOS 10.12 or newer |
-| Linux | x86_64, arm64 | glibc 2.35 or newer (Ubuntu 22.04, Debian 12). In 1.0.0: 2.39, and 2.43 for the full x86_64 build |
+| Linux | x86_64, arm64 | glibc 2.35 or newer (Ubuntu 22.04, Debian 12+) |
 | Windows | x86_64 | |
 
 On another system the macOS and Linux script builds from source, which needs [Rust](https://rustup.rs).
