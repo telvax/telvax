@@ -17,6 +17,9 @@ on:
       tag:
         description: "The release to add the build to (v1.0.0)"
         required: true
+      ref:
+        description: "Git ref to build from (default: the tag). Use main to rebuild a tag with a fixed workflow."
+        required: false
 
 permissions:
   contents: write
@@ -75,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ inputs.ref || needs.plan.outputs.tag }}
       - uses: dtolnay/rust-toolchain@nightly
         with:
           targets: ${{ matrix.target }}
@@ -167,7 +170,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.plan.outputs.tag }}
+          ref: ${{ inputs.ref || needs.plan.outputs.tag }}
       - name: Build with the release version
         run: scripts/set-version.sh "${TAG#v}"
         env:
