@@ -5026,3 +5026,192 @@ fn bad(t: Table[Row]):
         "`Int`",
     );
 }
+
+// ---- RFC 0032: light std imports and inferred types -----------------------------------------
+
+fn extern_paths(e: &hir::Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        hir::ExprKind::Extern(p) => out.push(p.joined().to_string()),
+        hir::ExprKind::Call { callee, args } => {
+            extern_paths(callee, out);
+            for a in args {
+                extern_paths(a, out);
+            }
+        }
+        hir::ExprKind::Field { base, .. }
+        | hir::ExprKind::Unary { expr: base, .. }
+        | hir::ExprKind::Try(base)
+        | hir::ExprKind::Await(base) => extern_paths(base, out),
+        hir::ExprKind::Binary { lhs, rhs, .. } => {
+            extern_paths(lhs, out);
+            extern_paths(rhs, out);
+        }
+        hir::ExprKind::Block(b) | hir::ExprKind::If { then: b, .. } => block_paths(b, out),
+        _ => {}
+    }
+}
+
+fn block_paths(b: &hir::Block, out: &mut Vec<String>) {
+    for s in &b.stmts {
+        match s {
+            hir::Stmt::Let { init, .. } => extern_paths(init, out),
+            hir::Stmt::Expr(e) => extern_paths(e, out),
+        }
+    }
+    if let Some(t) = &b.tail {
+        extern_paths(t, out);
+    }
+}
+
+#[test]
+fn light_imports_resolve_std_modules_and_types() {
+    let (hir, errs) = check(
+        r#"
+import http.Status
+from onnx import OnnxModel
+
+fn load(p: Text) -> Result[OnnxModel, Text]:
+    onnx.load(p)
+
+fn fail() -> Result[Text, Status]:
+    Err(Status.Internal("nope"))
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert!(
+        hir.imports
+            .contains(&vec!["std".into(), "http".into(), "Status".into()])
+    );
+    assert!(
+        hir.imports
+            .contains(&vec!["std".into(), "onnx".into(), "OnnxModel".into()])
+    );
+    let load = hir.fns.iter().find(|f| f.name == "load").unwrap();
+    let mut paths = Vec::new();
+    block_paths(&load.body, &mut paths);
+    assert!(paths.iter().any(|p| p == "std::onnx::load"), "{paths:?}");
+}
+
+#[test]
+fn duplicate_import_names_are_reported() {
+    assert_err(
+        "import http.Status\nimport std.text.Status\n",
+        "imported twice",
+    );
+}
+
+#[test]
+fn short_std_modules_resolve_to_full_paths_in_hir() {
+    let (hir, errs) = check(
+        r#"
+fn f(p) -> Text:
+    fs.write(p, json.stringify(p))
+    time.now()
+    p
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    let mut paths = Vec::new();
+    block_paths(&hir.fns[0].body, &mut paths);
+    assert!(paths.iter().any(|p| p == "std::fs::write"), "{paths:?}");
+    assert!(
+        paths.iter().any(|p| p == "std::json::stringify"),
+        "{paths:?}"
+    );
+    assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
+}
+
+#[test]
+fn a_local_binding_shadows_a_std_module() {
+    // `image` is a parameter here, so `image.load` is a method call on it, not `std.image.load`.
+    assert_err(
+        r#"
+fn f(image: Text) -> Text:
+    image.load("x")
+"#,
+        "no method `load`",
+    );
+}
+
+#[test]
+fn omitted_parameter_types_are_inferred_and_written_into_hir() {
+    let (hir, errs) = check(
+        r#"
+fn f(p) -> Text:
+    let x = onnx.load(p)
+    p
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert_eq!(hir.fns[0].params[0].ty, Ty::str());
+}
+
+#[test]
+fn an_unconstrained_parameter_is_an_error_naming_it() {
+    assert_err(
+        r#"
+fn f(p, q) -> Text:
+    let x = onnx.load(q)
+    q
+"#,
+        "cannot infer the type of parameter `p`",
+    );
+}
+
+#[test]
+fn a_bare_result_infers_its_value_type_from_ok() {
+    let (hir, errs) = check("fn f() -> Result:\n    Ok(\"done\")\n");
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert_eq!(
+        hir.fns[0].ret,
+        Ty::Result(Box::new(Ty::str()), Box::new(Ty::str()))
+    );
+}
+
+#[test]
+fn bare_lists_and_empty_literals_infer_from_push() {
+    let (hir, errs) = check(
+        r#"
+type Row:
+    file: Text
+    label: Text
+
+fn rows_of(path) -> (List, List):
+    let t: Table[Row] = table.read_csv(path)
+    var paths = []
+    var labels = []
+    for r in table.to_rows(t):
+        paths.push(r.file)
+        labels.push(r.label)
+    (paths, labels)
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    let f = &hir.fns[0];
+    assert_eq!(f.params[0].ty, Ty::str());
+    assert_eq!(
+        f.ret,
+        Ty::Tuple(vec![
+            Ty::Vec(Box::new(Ty::str())),
+            Ty::Vec(Box::new(Ty::str()))
+        ])
+    );
+}
+
+#[test]
+fn a_bare_result_defaults_its_error_type_to_text() {
+    let (hir, errs) = check("fn f() -> Result:\n    Ok(())\n");
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert_eq!(
+        hir.fns[0].ret,
+        Ty::Result(Box::new(Ty::Unit), Box::new(Ty::str()))
+    );
+}
+
+#[test]
+fn an_imported_name_cannot_be_declared_locally() {
+    assert_err(
+        "import http.Status\ntype Status:\n    code: Int\n",
+        "both imported and declared",
+    );
+}

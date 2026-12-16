@@ -716,7 +716,9 @@ fn imports_can_be_renamed() {
 fn mistakes_in_a_function_header_say_what_to_write() {
     let message = |src: &str| first_message(src);
     assert!(message("fn f(x: Int) -> Int {\n    x\n}\n").contains("not `{ }`"));
-    assert!(message("fn f(x) -> Int:\n    x\n").contains("needs a type"));
+    // RFC 0032: an omitted parameter type is now allowed and inferred from the body.
+    let (_, errs) = parse("fn f(x) -> Int:\n    x\n");
+    assert!(errs.is_empty(), "{errs:?}");
     assert!(message("fn f(x: Int): Int:\n    x\n").contains("`-> Type`"));
     // The word's own message replaces the generic one.
     let (_, errs) = parse("def f():\n    pass\n");
@@ -1401,4 +1403,26 @@ fn the_escapes_of_a_string_and_an_unknown_one_is_an_error() {
     // A raw text keeps every backslash, and an f-string decodes `\u{...}` too.
     assert!(matches!(ok_expr(r#"r"\d+\q""#), ExprKind::Lit(Lit::Str(s)) if s == r"\d+\q"));
     assert!(first_error("fn f() -> Text:\n    f\"\\u{5c} {1}\"\n").is_empty());
+}
+
+#[test]
+fn omitted_parameter_types_parse_as_inference_markers() {
+    let (p, errs) = parse("fn f(path, n = 1) -> Result:\n    path\n");
+    assert!(errs.is_empty(), "{errs:?}");
+    let Some(Item::Fn(f)) = p.unwrap().items.into_iter().next() else {
+        panic!("expected a function");
+    };
+    assert_eq!(f.params.len(), 2);
+    assert!(f.params.iter().all(|p| telvax_ast::is_infer(&p.ty)));
+    assert!(f.params[1].default.is_some());
+}
+
+#[test]
+fn short_std_imports_parse() {
+    let (p, errs) = parse("import http.Status\nfrom onnx import OnnxModel\n");
+    assert!(errs.is_empty(), "{errs:?}");
+    let items = p.unwrap().items;
+    assert_eq!(items.len(), 2);
+    assert!(matches!(&items[0], Item::Import(i) if i.path.len() == 2 && i.group.is_empty()));
+    assert!(matches!(&items[1], Item::Import(i) if i.path.len() == 1 && i.group.len() == 1));
 }
