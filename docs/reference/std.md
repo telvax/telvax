@@ -1739,6 +1739,30 @@ std.frame.columns(frame: Frame) -> List[Text]
 
 The names of the frame's columns, in order. Needs no capability.
 
+#### `std.frame.read_csv`
+
+```text
+std.frame.read_csv(path: Text) -> Result[Frame, Text]
+```
+
+Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.
+
+#### `std.frame.rows`
+
+```text
+std.frame.rows(frame: Frame) -> List[Value]
+```
+
+One dynamic JSON object per row, keyed by column name (RFC 0034). A field is read with `row.get("name").unwrap().as_text().unwrap()`; wrong types and missing fields give an empty `Option`. Needs no capability.
+
+#### `std.frame.column`
+
+```text
+std.frame.column(frame: Frame, name: Text) -> List[Value]
+```
+
+One dynamic JSON value per cell of a column (RFC 0034). The element type is `Value` rather than a static `List[T?]`: the frame's schema is only known at run time when the path is a variable. A missing column is an error naming the column and the available ones. Needs no capability.
+
 ### `task`
 
 `Task[T]`, what an `async fn` gives. `await` runs one; these run several.
@@ -3527,6 +3551,7 @@ Made by `std.onnx.load(path)`: a model run by ONNX Runtime. In the build with th
 | `inputs() -> List[(Text, Text, List[Int])]` | The inputs of the model: name, element type (`float32`, `int64`...) and shape, `-1` for a dimension that is given at run time. |
 | `outputs() -> List[(Text, Text, List[Int])]` | The outputs of the model, as `inputs`. |
 | `run(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]` | Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other. |
+| `save(value, path: Text) -> Result[None, Text]` | Writes `value` with the safetensors format to `path`, exactly as `std.model.save(value, path)` does (same bytes, same errors; RFC 0034). Load it back with `std.model.load`/`model.load`. Needs `fs.write`. |
 | `run_batch(t: Tensor[f32, ..]) -> Result[OnnxValue, Text]` | Runs the model once on an f32 tensor whose first dimension is a batch: `std.tensor.stack` makes one from a list of images. The first model output is returned, with one row per input in the same order as the images, so N images cost one ONNX Runtime call. A shape or element type the model does not take is a Text error. |
 
 ### `std.onnx.OnnxValue`

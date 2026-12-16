@@ -58,7 +58,8 @@ impl Capability {
             | "std::fs::permissions"
             | "std::fs::read_lines"
             | "std::fs::glob" => Capability::FsRead,
-            "std::table::read_csv"
+            "std::frame::read_csv"
+            | "std::table::read_csv"
             | "std::table::read_parquet"
             | "std::table::read_ipc"
             | "std::table::read_csv_batches"

@@ -1093,6 +1093,21 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The names of the frame's columns, in order. Needs no capability.",
     ),
     f(
+        "std::frame::read_csv",
+        "std.frame.read_csv(path: Text) -> Result[Frame, Text]",
+        "Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.",
+    ),
+    f(
+        "std::frame::rows",
+        "std.frame.rows(frame: Frame) -> List[Value]",
+        "One dynamic JSON object per row, keyed by column name (RFC 0034). A field is read with `row.get(\"name\").unwrap().as_text().unwrap()`; wrong types and missing fields give an empty `Option`. Needs no capability.",
+    ),
+    f(
+        "std::frame::column",
+        "std.frame.column(frame: Frame, name: Text) -> List[Value]",
+        "One dynamic JSON value per cell of a column (RFC 0034). The element type is `Value` rather than a static `List[T?]`: the frame's schema is only known at run time when the path is a variable. A missing column is an error naming the column and the available ones. Needs no capability.",
+    ),
+    f(
         "std::table::read_parquet",
         "std.table.read_parquet(path: Text) -> Table[Row]",
         "Reads a Parquet file. The columns are matched to the fields of `Row` by name and converted to their types. Not in `telvax-lite`. Needs `fs.read`.",
@@ -2666,6 +2681,12 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "run",
         "(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]",
         "Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other.",
+    ),
+    (
+        "OnnxModel",
+        "save",
+        "(value, path: Text) -> Result[None, Text]",
+        "Writes `value` with the safetensors format to `path`, exactly as `std.model.save(value, path)` does (same bytes, same errors; RFC 0034). Load it back with `std.model.load`/`model.load`. Needs `fs.write`.",
     ),
     (
         "OnnxModel",

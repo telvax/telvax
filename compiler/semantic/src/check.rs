@@ -485,7 +485,7 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
         {
             Some("vecstore")
         }
-        Ty::Frame if matches!(name, "to_json" | "columns") => Some("frame"),
+        Ty::Frame if matches!(name, "to_json" | "columns" | "rows" | "column") => Some("frame"),
         Ty::Vec(_) if name == "join" => Some("string"),
         Ty::Vec(_) if name == "slice" => Some("iter"),
         Ty::Prim(p) if p.is_text() && name == "slice" => Some("string"),
@@ -1121,11 +1121,15 @@ impl Checker {
             if light {
                 self.light_fns.insert(f.name.node.clone());
             }
+            let is_endpoint = f.attrs.iter().any(|a| a.name.node == "endpoint");
             let params = f
                 .params
                 .iter()
                 .map(|p| {
-                    if telvax_ast::is_infer(&p.ty) {
+                    if is_endpoint && telvax_ast::is_infer(&p.ty) {
+                        // RFC 0034: an `@endpoint` payload may be dynamic JSON (`Value`).
+                        Ty::Named("Value".to_string())
+                    } else if telvax_ast::is_infer(&p.ty) {
                         self.fresh_infer(
                             Some((
                                 format!("the type of parameter `{}`", p.name.node),
@@ -1471,8 +1475,10 @@ impl Checker {
                         continue;
                     };
                     let shown = id.node.rsplit("::").next().unwrap_or(&id.node);
+                    // Script mode (RFC 0034) infers the `Result[(), Text]` of an unannotated
+                    // `on_start` body, so any Result of unit is accepted here.
                     let unit_or_result = f.ret == Ty::Unit
-                        || f.ret == Ty::Result(Box::new(Ty::Unit), Box::new(Ty::str()));
+                        || matches!(&f.ret, Ty::Result(ok, _) if matches!(**ok, Ty::Unit | Ty::Unknown));
                     if !f.params.is_empty() || f.is_async || !unit_or_result {
                         self.err(
                             entry.span.clone(),
@@ -1615,18 +1621,37 @@ impl Checker {
     /// nothing. It runs before the globals, which may call these functions, and again after them,
     /// for the functions that read a global.
     fn infer_returns(&mut self, fns: &mut [(ast::Fn, Option<String>)]) {
+        /// A body that ends in `Ok(..)`/`Err(..)` returns a `Result`; seed that shape while probing
+        /// so RFC 0034 implicit propagation applies before the exact type is known.
+        fn tail_is_result(body: &ast::Block) -> bool {
+            body.tail.as_ref().is_some_and(|e| match &e.node {
+                ast::ExprKind::Call { callee, .. } => matches!(
+                    &callee.node,
+                    ast::ExprKind::Path(p)
+                        if p.len() == 1 && (p[0].node == "Ok" || p[0].node == "Err")
+                ),
+                _ => false,
+            })
+        }
         let mut open: Vec<usize> = (0..fns.len())
             .filter(|&i| {
                 let (f, impl_ty) = &fns[i];
                 let own_method = impl_ty.as_ref().is_none_or(|t| {
                     !self.traits.contains_key(t) && !self.impl_of_fn.contains_key(&f.name.node)
                 });
+                let result_tail = {
+                    let mut body = f.body.clone();
+                    telvax_ast::tail::tailify_block(&mut body);
+                    tail_is_result(&body)
+                };
+                let attrs_ok = f.attrs.is_empty()
+                    || (result_tail && f.attrs.iter().all(|a| a.name.node == "endpoint"));
                 own_method
                     && f.ret.is_none()
                     && !f.required
                     && f.generics.is_empty()
-                    && f.attrs.is_empty()
-                    && f.name.node != "main"
+                    && attrs_ok
+                    && (f.name.node != "main" || result_tail)
                     && !f.name.node.starts_with("test_")
                     && self
                         .fn_sigs
@@ -1642,7 +1667,11 @@ impl Checker {
                 let mut copy = self.clone();
                 let known = copy.diags.len();
                 if let Some(sig) = copy.fn_sigs.get_mut(&f.name.node) {
-                    sig.1 = Ty::Unknown;
+                    sig.1 = if tail_is_result(&f.body) {
+                        Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::str()))
+                    } else {
+                        Ty::Unknown
+                    };
                 }
                 copy.impl_ty = fns[i].1.clone();
                 let ty = copy.lower_fn(&f).body.ty;
@@ -1784,6 +1813,10 @@ impl Checker {
             return Ty::Prim(p);
         }
         match name {
+            "Frame" => {
+                no_args(self);
+                Ty::Frame
+            }
             "Tensor" => self.resolve_tensor(t),
             "Table" if matches!(t.args.as_slice(), [ast::TypeArg::Row(_)]) => {
                 let ast::TypeArg::Row(fields) = &t.args[0] else {
@@ -3255,7 +3288,8 @@ impl Checker {
                 .collect();
             match rest.as_slice() {
                 [] => {}
-                [p] if matches!(p.ty, Ty::Struct(_) | Ty::Unknown) => {}
+                [p] if matches!(p.ty, Ty::Struct(_) | Ty::Unknown)
+                    || matches!(&p.ty, Ty::Named(n) if n == "Value" || n == "std::json::Value") => {}
                 _ => self.err(
                     f.name.span.clone(),
                     "an endpoint takes at most one parameter that is not in the path and not a `Request`, which must be a `type` (the request payload)",
@@ -3297,7 +3331,7 @@ impl Checker {
                     let init = self.expr(&l.init, annotated.as_ref());
                     let init = match &annotated {
                         Some(t) => self.coerce(init, t),
-                        None => init,
+                        None => self.maybe_auto_try(init, None),
                     };
                     let ty = annotated.unwrap_or_else(|| init.ty.clone());
                     // The binding is only visible after its initializer.
@@ -3306,6 +3340,7 @@ impl Checker {
                 }
                 ast::Stmt::Expr(e) => {
                     let e = self.expr(e, None);
+                    let e = self.maybe_auto_try(e, None);
                     diverges |= e.ty == Ty::Never;
                     stmts.push(hir::Stmt::Expr(e));
                 }
@@ -3332,6 +3367,15 @@ impl Checker {
 
     /// Reports a mismatch if `e` cannot be used as `expected`.
     fn coerce(&mut self, e: hir::Expr, expected: &Ty) -> hir::Expr {
+        // RFC 0034: inside a function returning `Result`, a `Result` value used where its `Ok`
+        // type is wanted propagates the error automatically, just as an explicit `?` would.
+        let e = self.maybe_auto_try(e, Some(expected));
+        self.coerce_plain(e, expected)
+    }
+
+    /// `coerce` without implicit propagation. The `Ok`/`Err` constructors use this: their
+    /// argument is a payload, not a use of the `Ok` value.
+    fn coerce_plain(&mut self, e: hir::Expr, expected: &Ty) -> hir::Expr {
         if !self.unify(expected, &e.ty) {
             let (want, found) = (self.resolve(expected), self.resolve(&e.ty));
             let mut diag = Diagnostic::error(
@@ -3348,6 +3392,56 @@ impl Checker {
             self.diags.push(diag);
         }
         e
+    }
+
+    /// The `Ok` type of `value` when it should propagate implicitly where `expected` is wanted.
+    /// Only inside a function that returns `Result`, and only when the error fits that function's
+    /// error type. `expected = None` is a bare binding, which propagates any `Result`.
+    fn implicit_try_ty(&mut self, value: &Ty, expected: Option<&Ty>) -> Option<Ty> {
+        let ret = self.resolve(&self.ret.clone());
+        let Ty::Result(_, ret_err) = ret else {
+            return None;
+        };
+        let operand = self.resolve(value);
+        let Ty::Result(ok, err) = operand else {
+            return None;
+        };
+        if let Some(want) = expected
+            && !self.resolve(want).accepts(&ok)
+        {
+            return None;
+        }
+        if !ret_err.accepts(&err) && self.error_conversion(&ret_err, &err).is_none() {
+            return None;
+        }
+        Some((*ok).clone())
+    }
+
+    /// Wrap `e` in an implicit `?` when [`Self::implicit_try_ty`] applies. The new node keeps the
+    /// span of `e`, so a propagated error is reported at the call that produced it.
+    fn maybe_auto_try(&mut self, e: hir::Expr, expected: Option<&Ty>) -> hir::Expr {
+        if self.probing {
+            return e;
+        }
+        let Some(ok) = self.implicit_try_ty(&e.ty, expected) else {
+            return e;
+        };
+        let ret = self.resolve(&self.ret.clone());
+        let operand = self.resolve(&e.ty);
+        if let (Ty::Result(_, ret_err), Ty::Result(_, err)) = (&ret, &operand)
+            && !ret_err.accepts(err)
+        {
+            // Error-enum conversion is only supported by an explicit `?`.
+            self.err(
+                e.span.clone(),
+                format!(
+                    "cannot propagate the error `{err}` as `{ret_err}` implicitly; write `?` to convert it"
+                ),
+            );
+            return e;
+        }
+        let span = e.span.clone();
+        Self::mk(hir::ExprKind::Try(Box::new(e)), ok, &span)
     }
 
     fn mk(kind: hir::ExprKind, ty: Ty, span: &Span) -> hir::Expr {
@@ -3995,6 +4089,7 @@ impl Checker {
             && !self.imports.contains_key(&p[0].node)
         {
             let value = self.expr(value, None);
+            let value = self.maybe_auto_try(value, None);
             let local = self.declare(&p[0], value.ty.clone());
             let block = hir::Block {
                 stmts: vec![hir::Stmt::Let { local, init: value }],
@@ -7205,7 +7300,7 @@ impl Checker {
         let want = if is_ok { &want_ok } else { &want_err };
         let arg = self.expr(arg, Some(want));
         let errors = self.diags.len();
-        let arg = self.coerce(arg, want);
+        let arg = self.coerce_plain(arg, want);
         let ty = if is_ok {
             Ty::Result(Box::new(arg.ty.clone()), Box::new(want_err))
         } else {

@@ -36,6 +36,7 @@ this folder's `telvax.toml`.
 | `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` (with a labelled "Before" table from before the batch/zero-copy work) and checks predictions/metrics. |
 | `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.load`/`run` for pooled features, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
 | `classify_light.tvx` | The same program in the light syntax of RFC 0032: short std module names and inferred parameter/result types. Running `main` writes an identical `telvax_result.json`. |
+| `classify_script.tvx` | The same pipeline in the script syntax of RFC 0034: no `let`, `var`, `?`, return-type annotations or `type` blocks; bare assignments, implicit error propagation, dynamic `frame.read_csv`, a dynamic endpoint payload and `model.save`. Its predictions and metrics match `classify_light.tvx` (the pasted script form omits the timing-only `stages_s` field). |
 | `baseline.py` | The Python equivalent: Pillow, ONNX Runtime, `sklearn.LogisticRegression` and the same metrics, timed end to end. |
 | `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` and checks predictions/metrics. |
 | `head.tvmodel` | Written by `main` with `std.model.save`; loaded once by `serve` in `on_start`. |

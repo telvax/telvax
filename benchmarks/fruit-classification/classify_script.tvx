@@ -1,0 +1,92 @@
+# Fruit classification in script mode (RFC 0034). Same pipeline and JSON as `classify_light.tvx`,
+# with no `let`, no `var`, no `?`, no function return-type annotations and no `type` blocks.
+#
+# Deviations from the pasted source (all required to make it check and run):
+#   * `train`/`test`: `Table[Row] = table.read_csv(..)` uses an undeclared `Row`. There is no
+#     static schema to check, so the dynamic reader is used: `frame.read_csv(..) -> Result[Frame, Text]`.
+#   * `labels_of`/`pixels_of`: their parameter is annotated `: Frame` (parameter annotations are
+#     still allowed; only return types are omitted), and rows come from `frame.rows() -> List[Value]`,
+#     so fields are read with `get(..).unwrap().as_text().unwrap()` instead of `.file`/`.label`.
+#   * `features(..., pixels: List[Float])`: this one parameter needs an explicit type; the untyped
+#     form could not be inferred through `onnx.floats`.
+#   * The report is the pasted source's seven-field JSON. `classify_light.tvx` also writes a
+#     timing-only `stages_s` object, which the pasted source omits (and which varies per run).
+#   Bare assignments and implicit `Result` propagation carry all the fallible calls.
+
+import http.Status
+from onnx import OnnxModel
+from learn.linear import fit_logistic, predict_logistic, sparse_rows
+
+MEAN = [0.485, 0.456, 0.406]
+STD = [0.229, 0.224, 0.225]
+C = 1.0
+ITERATIONS: Int = 200
+
+fn preprocess(path):
+    img = image.load(path)
+    small = image.resize(img, 160, 160)
+    x = image.normalize(small, MEAN, STD)
+    Ok(tensor.to_vec(x))
+
+fn features(model: OnnxModel, pixels: List[Float]):
+    value = onnx.floats(pixels, [1, 160, 160, 3])
+    out = model.run({"input": value})
+    Ok(out.get("features").unwrap().floats())
+
+fn labels_of(t: Frame):
+    ys = []
+    for r in t.rows():
+        ys.push(r.get("label").unwrap().as_text().unwrap())
+    ys
+
+fn pixels_of(model: OnnxModel, t: Frame):
+    out = []
+    for r in t.rows():
+        px = preprocess(r.get("file").unwrap().as_text().unwrap())
+        out.push(features(model, px))
+    Ok(out)
+
+fn main(train_csv = "train.csv", test_csv = "test.csv", backbone = "backbone.onnx", out = "telvax_result.json"):
+    train = frame.read_csv(train_csv)
+    test = frame.read_csv(test_csv)
+    model = onnx.load(backbone)
+    x_train = pixels_of(model, train)
+    x_test = pixels_of(model, test)
+    y_train = labels_of(train)
+    y_test = labels_of(test)
+
+    head = fit_logistic(sparse_rows(x_train), y_train, C, ITERATIONS)
+    model.save(head, "head.tvmodel")
+    predicted = predict_logistic(head, sparse_rows(x_test))
+
+    acc = ml.accuracy(y_test, predicted)
+    pre = ml.precision(y_test, predicted, "macro")
+    rec = ml.recall(y_test, predicted, "macro")
+    f1 = ml.f1(y_test, predicted, "macro")
+    rep = ml.classification_report(y_test, predicted)
+    json_text = f"""{{\n  "labels": {json.stringify(y_test)},\n  "predictions": {json.stringify(predicted)},\n  "accuracy": {acc},\n  "precision_macro": {pre},\n  "recall_macro": {rec},\n  "f1_macro": {f1},\n  "classification_report": {json.stringify(rep)}\n}}"""
+    fs.write(out, json_text)
+    print(f"wrote {out}; accuracy {acc:.6f}")
+    Ok(out)
+
+serve:
+    on_start: [load_assets]
+
+ASSETS = []
+HEADS = []
+
+fn load_assets():
+    ASSETS.push(onnx.load("backbone.onnx"))
+    saved = model.load("head.tvmodel")
+    HEADS.push(saved)
+    Ok(())
+
+@endpoint(POST, "/predict")
+fn predict(req):
+    model = onnx.load("backbone.onnx")
+    head = HEADS.get(0).unwrap()
+    path = req.path
+    px = preprocess(path)
+    feat = features(model, px)
+    labels = predict_logistic(head, sparse_rows([feat]))
+    Ok({"path": path, "label": labels.get(0).unwrap()})
