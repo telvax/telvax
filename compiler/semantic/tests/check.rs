@@ -5268,3 +5268,167 @@ fn an_imported_name_cannot_be_declared_locally() {
         "both imported and declared",
     );
 }
+
+// ---- RFC 0034: script mode ----------------------------------------------------------------
+
+#[test]
+fn rfc0034_bare_binding_propagates_a_result_implicitly() {
+    let (hir, errs) = check(
+        r#"
+fn inner() -> Result[Int, Text]:
+    Ok(1)
+
+fn outer() -> Result[Int, Text]:
+    x = inner()
+    Ok(x)
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    let outer = hir.fns.iter().find(|f| f.name == "outer").unwrap();
+    let hir::Stmt::Expr(first) = &outer.body.stmts[0] else {
+        panic!("{:?}", outer.body.stmts[0])
+    };
+    let hir::ExprKind::Block(block) = &first.kind else {
+        panic!("{:?}", first.kind)
+    };
+    let hir::Stmt::Let { local, init } = &block.stmts[0] else {
+        panic!("{:?}", block.stmts[0])
+    };
+    assert!(
+        matches!(init.kind, hir::ExprKind::Try(_)),
+        "{:?}",
+        init.kind
+    );
+    assert_eq!(local.ty, Ty::Prim(telvax_hir::Prim::I64));
+}
+
+#[test]
+fn rfc0034_explicit_question_mark_still_works() {
+    assert_clean(
+        r#"
+fn inner() -> Result[Int, Text]:
+    Ok(1)
+
+fn outer() -> Result[Int, Text]:
+    let x = inner()?
+    Ok(x)
+"#,
+    );
+}
+
+#[test]
+fn rfc0034_implicit_propagation_in_nested_calls() {
+    assert_clean(
+        r#"
+fn inner() -> Result[Int, Text]:
+    Ok(1)
+
+fn use_it(x: Int) -> Int:
+    x
+
+fn outer() -> Result[Int, Text]:
+    v = use_it(inner())
+    Ok(v)
+"#,
+    );
+}
+
+#[test]
+fn rfc0034_no_propagation_in_a_non_result_function() {
+    assert_err(
+        r#"
+fn inner() -> Result[Int, Text]:
+    Ok(1)
+
+fn outer() -> Int:
+    x = inner()
+    x
+"#,
+        "mismatched types",
+    );
+}
+
+#[test]
+fn rfc0034_untyped_function_returning_ok_is_inferred_as_result() {
+    assert_clean(
+        r#"
+fn inner() -> Result[Int, Text]:
+    Ok(1)
+
+fn outer():
+    x = inner()
+    Ok(x)
+"#,
+    );
+}
+
+#[test]
+fn rfc0034_dynamic_frame_csv_checks() {
+    let (hir, errs) = check(
+        r#"
+fn f() -> Result:
+    fr = frame.read_csv("data.csv")
+    rows = fr.rows()
+    col = fr.column("label")
+    Ok(rows)
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    let f = hir.fns.iter().find(|f| f.name == "f").unwrap();
+    let hir::Stmt::Expr(first) = &f.body.stmts[0] else {
+        panic!("{:?}", f.body.stmts[0])
+    };
+    let hir::ExprKind::Block(block) = &first.kind else {
+        panic!("{:?}", first.kind)
+    };
+    let hir::Stmt::Let { local, init } = &block.stmts[0] else {
+        panic!("{:?}", block.stmts[0])
+    };
+    assert_eq!(local.ty, Ty::Frame);
+    assert!(matches!(init.kind, hir::ExprKind::Try(_)));
+}
+
+#[test]
+fn rfc0034_dynamic_endpoint_payload_checks() {
+    let (hir, errs) = check(
+        r#"
+@endpoint(POST, "/predict")
+fn predict(req):
+    Ok(req.path)
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    let f = hir.fns.iter().find(|f| f.name == "predict").unwrap();
+    assert!(
+        matches!(&f.params[0].ty, Ty::Named(n) if n == "Value"),
+        "{:?}",
+        f.params[0].ty
+    );
+}
+
+#[test]
+fn rfc0034_onnx_model_has_a_save_method() {
+    assert_clean(
+        r#"
+from onnx import OnnxModel
+
+fn f(m: OnnxModel) -> Result:
+    m.save(1, "head.tvmodel")
+    Ok(())
+"#,
+    );
+}
+
+#[test]
+fn rfc0034_json_stringify_accepts_dynamic_values() {
+    assert_clean(
+        r#"
+fn f(fr: Frame, m: Map[Text, Int]) -> Result:
+    v = json.parse("{\"a\": 1}")
+    a = json.stringify(fr)
+    b = json.stringify(m)
+    c = json.stringify(v)
+    Ok(a)
+"#,
+    );
+}

@@ -3132,8 +3132,10 @@ where
             })]
         });
 
-    // A name set at the top of the file: `embedder = OllamaEmbedder.new("x")`.
+    // A name set at the top of the file: `embedder = OllamaEmbedder.new("x")`, or the same
+    // without `let` in script mode (RFC 0034).
     let global = just(Token::Let)
+        .or_not()
         .ignore_then(ident())
         .then(just(Token::Colon).ignore_then(type_()).or_not())
         .then_ignore(just(Token::Eq))

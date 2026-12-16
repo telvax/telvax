@@ -3023,6 +3023,28 @@ fn frame_columns_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(s()))
 }
 
+/// `std.frame.read_csv(path) -> Result[Frame, Text]` (RFC 0034): a CSV whose schema is read at
+/// run time instead of a declared row type. `frame.column` returns dynamic JSON values rather
+/// than a static `List[T?]` because the frame's schema is not known while the program is checked.
+fn frame_read_csv_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(Ty::Frame, s()))
+}
+
+fn frame_rows_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_frame(args, 0)?;
+    Ok(vec_of(json_value_ty()))
+}
+
+fn frame_column_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_frame(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(vec_of(json_value_ty()))
+}
+
 fn read_check(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -3581,6 +3603,14 @@ fn model_save(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Result(Box::new(Ty::Unit), Box::new(s())))
 }
 
+/// `model.save(value, path)` on an `OnnxModel` (RFC 0034). The receiver is a convenience handle;
+/// the call means exactly `std.model.save(value, path)`.
+fn onnx_model_save(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Result(Box::new(Ty::Unit), Box::new(s())))
+}
+
 fn model_to_bytes(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     Ok(Ty::Result(Box::new(bytes()), Box::new(s())))
@@ -3602,7 +3632,8 @@ fn model_describe(args: &[Ty]) -> Result<Ty, String> {
 fn model_load_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     match expected {
         Ty::Result(_, e) if e.accepts(&s()) => Ok(expected.clone()),
-        Ty::Unknown => Ok(Ty::Unknown),
+        // No annotation (a bare binding): still a Result, so RFC 0034 propagation can unwrap it.
+        Ty::Unknown => Ok(result_of(Ty::Unknown, s())),
         _ => Err(
             "cannot infer what the model file holds; annotate the result, e.g. \
                   `let m: Result[Model, Text] = std.model.load(path)`"
@@ -4523,6 +4554,9 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::table::describe", sig(describe_check)),
     ("std::frame::to_json", sig(frame_to_json_check)),
     ("std::frame::columns", sig(frame_columns_check)),
+    ("std::frame::read_csv", sig(frame_read_csv_check)),
+    ("std::frame::rows", sig(frame_rows_check)),
+    ("std::frame::column", sig(frame_column_check)),
     (
         "std::table::read_parquet",
         sig_expected(read_check, read_result),
@@ -4791,6 +4825,7 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("OnnxModel", "inputs", sig(onnx_io)),
     ("OnnxModel", "outputs", sig(onnx_io)),
     ("OnnxModel", "run", sig(onnx_run)),
+    ("OnnxModel", "save", sig(onnx_model_save)),
     ("OnnxModel", "run_batch", sig(onnx_run_batch)),
     ("OnnxValue", "shape", sig(onnx_shape)),
     ("OnnxValue", "kind", sig(onnx_kind)),

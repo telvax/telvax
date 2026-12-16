@@ -722,7 +722,12 @@ fn mistakes_in_a_function_header_say_what_to_write() {
     assert!(message("fn f(x: Int): Int:\n    x\n").contains("`-> Type`"));
     // The word's own message replaces the generic one.
     let (_, errs) = parse("def f():\n    pass\n");
-    assert_eq!(errs.len(), 1, "{errs:?}");
+    // A bare `name = value` global is now valid (RFC 0034), so recovery may also report a
+    // second error for the `f():` that follows the bad `def`. The word's message is primary.
+    assert!(
+        errs.iter().any(|e| e.message.contains("`def` is not used")),
+        "{errs:?}"
+    );
     let (_, errs) = parse("use util::clamp\n");
     assert!(errs.iter().any(|e| e.message.contains("from a.b import C")));
 }
