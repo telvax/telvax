@@ -86,12 +86,29 @@ jobs:
         run: scripts/set-version.sh "${TAG#v}"
         env:
           TAG: ${{ needs.plan.outputs.tag }}
+      - name: Install a C++ runtime new enough for the prebuilt ONNX Runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-13 g++-13 libstdc++-13-dev
       - name: Build with the onnx feature
         run: |
           if [ "${{ matrix.clang_rt }}" = true ]; then
             rt="$(clang --print-file-name=libclang_rt.osx.a)"
             test -f "$rt" || { echo "::error::no libclang_rt.osx.a ($rt)"; exit 1; }
             export RUSTFLAGS="-C link-arg=$rt"
+          fi
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # ort's prebuilt ONNX Runtime references libstdc++ 13 symbols that Ubuntu 22.04's
+            # shared libstdc++ does not export. Link that library statically: the result still
+            # uses glibc 2.35, which is the oldest system we support.
+            arch="${{ matrix.target }}"
+            case "$arch" in
+              x86_64-*) gccdir=/usr/lib/gcc/x86_64-linux-gnu/13 ;;
+              aarch64-*) gccdir=/usr/lib/gcc/aarch64-linux-gnu/13 ;;
+              *) echo "::error::no gcc-13 path for $arch"; exit 1 ;;
+            esac
+            export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-static-libstdc++ -C link-arg=-L$gccdir"
           fi
           cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --features telvax_cli/onnx --target ${{ matrix.target }} $LTO
         env:
