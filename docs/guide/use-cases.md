@@ -145,6 +145,29 @@ telvax run examples/basics/primes.tvx main
 telvax build examples/basics/primes.tvx -o primes     # native, needs --features llvm
 ```
 
+## 7b. Script mode: shorter data programs
+
+When the schema is in the file rather than in the source, write the pipeline with bare
+assignments and let errors propagate:
+
+```telvax
+fn preprocess(path):
+    img = image.load(path)
+    Ok(img)
+
+@endpoint(POST, "/predict")
+fn predict(req):  # dynamic JSON payload
+    model = onnx.load("backbone.onnx")
+    path = req.path
+    px = preprocess(path)
+    Ok({"path": path, "model": model})
+```
+
+`frame.read_csv(path)`, `frame.rows()` and `frame.column(name)` read a CSV without declaring
+a row type; `Table[Row]` and struct payloads remain available when you want static checks.
+`model.save(value, path)` saves with `std.model.save` semantics. The complete example is
+`benchmarks/fruit-classification/classify_script.tvx`.
+
 ## Beyond one file
 
 * **Several files and packages:** `from util import helper` and `tvpm`, see the [tour](tour.md#modules-and-packages).

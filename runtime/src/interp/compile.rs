@@ -127,6 +127,10 @@ fn field_of(v: &Value, name: &str) -> Eval {
             .ok()
             .and_then(|i| items.get(i).cloned())
             .ok_or_else(|| Ctrl::Fail(RuntimeError::new(format!("tuple has no part `{name}`")))),
+        Value::Native(Native::Json(j)) => j
+            .get(name)
+            .map(crate::value::generic_from_json)
+            .ok_or_else(|| Ctrl::Fail(RuntimeError::new(format!("Value has no field `{name}`")))),
         other => fail(format!("{} has no field `{name}`", other.type_name())),
     }
 }

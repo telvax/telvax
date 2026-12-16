@@ -1,0 +1,84 @@
+import http.Status
+from onnx import OnnxModel
+from learn.linear import fit_logistic, predict_logistic, sparse_rows
+
+type Row:
+    file: Text
+    label: Text
+
+type PredictRequest:
+    path: Text
+
+let MEAN = [0.485, 0.456, 0.406]
+let STD = [0.229, 0.224, 0.225]
+let C = 1.0
+let ITERATIONS: Int = 200
+
+fn preprocess(path) -> Result:
+    let img = image.load(path)?
+    let small = image.resize(img, 160, 160)
+    let x = image.normalize(small, MEAN, STD)
+    Ok(tensor.to_vec(x))
+
+fn features(model: OnnxModel, pixels) -> Result:
+    let value = onnx.floats(pixels, [1, 160, 160, 3])
+    let out = model.run({"input": value})?
+    Ok(out.get("features").unwrap().floats())
+
+fn labels_of(t: Table[Row]) -> List:
+    let ys = []
+    for r in table.to_rows(t):
+        ys.push(r.label)
+    ys
+
+fn pixels_of(model: OnnxModel, t: Table[Row]) -> Result:
+    let out = []
+    for r in table.to_rows(t):
+        let px = preprocess(r.file)?
+        out.push(features(model, px)?)
+    Ok(out)
+
+fn main(train_csv: Text = "train.csv", test_csv: Text = "test.csv", backbone: Text = "backbone.onnx", out: Text = "telvax_result.json") -> Result:
+    let train: Table[Row] = table.read_csv("train.csv")
+    let test: Table[Row] = table.read_csv("test.csv")
+    let model = onnx.load(backbone)?
+    let x_train = pixels_of(model, train)?
+    let x_test = pixels_of(model, test)?
+    let y_train = labels_of(train)
+    let y_test = labels_of(test)
+
+    let head = fit_logistic(sparse_rows(x_train), y_train, C, ITERATIONS)
+    std.model.save(head, "head.tvmodel")?
+    let predicted = predict_logistic(head, sparse_rows(x_test))
+
+    let acc = ml.accuracy(y_test, predicted)
+    let pre = ml.precision(y_test, predicted, "macro")
+    let rec = ml.recall(y_test, predicted, "macro")
+    let f1 = ml.f1(y_test, predicted, "macro")
+    let rep = ml.classification_report(y_test, predicted)
+    let json_text = f"""{{\n  "labels": {json.stringify(y_test)},\n  "predictions": {json.stringify(predicted)},\n  "accuracy": {acc},\n  "precision_macro": {pre},\n  "recall_macro": {rec},\n  "f1_macro": {f1},\n  "classification_report": {json.stringify(rep)}\n}}"""
+    fs.write(out, json_text)?
+    print(f"wrote {out}; accuracy {acc:.6f}")
+    Ok(out)
+
+serve:
+    on_start: [load_assets]
+
+let ASSETS = []
+let HEADS = []
+
+fn load_assets() -> Result:
+    ASSETS.push(onnx.load("backbone.onnx")?)
+    let saved = std.model.load("head.tvmodel")
+    HEADS.push(saved?)
+    Ok(())
+
+@endpoint(POST, "/predict")
+fn predict(req: PredictRequest) -> Result:
+    let model = onnx.load("backbone.onnx")?
+    let head = HEADS.get(0).unwrap()
+    let path = req.path
+    let px = preprocess(path)?
+    let feat = features(model, px)?
+    let labels = predict_logistic(head, sparse_rows([feat]))
+    Ok({"path": path, "label": labels.get(0).unwrap()})
