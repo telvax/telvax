@@ -1,3 +1,5 @@
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/telvax/telvax/blob/main/benchmarks/fruit-classification/colab.ipynb)
+
 # Fruit classification: from the Kaggle notebook to Telvax
 
 The notebook freezes MobileNetV2 (`MobileNetV2(weights="imagenet", include_top=False,
