@@ -38,3 +38,36 @@ source ~/.venvs/telvax-dev/bin/activate
 python prepare.py
 python benchmark.py --telvax /home/ubuntu/repos/telvax/target/release/telvax
 ```
+
+## Native image kernels: old (interpreter) vs new (`telvax build`)
+
+`std.image.resize` and `std.image.normalize` now lower to native MLIR kernels. The full
+`classify.tvx` program cannot be built with `telvax build` (ONNX, tables, `Result`, `?` and the
+symbolic shape of a decoded image are interpreter-only), so this measures the two kernels directly
+on real fruit pixels instead of inventing a number for the end-to-end pipeline. `benchmark_native.py`
+generates a program whose source tensor is a 32x32 thumbnail of `data/test/apple_00.png` (the
+output of both kernels is still 160x160x3, as in the pipeline), runs `resize(160, 160)` followed by
+`normalize(ImageNet mean/std)` 75 times — once per image of the benchmark dataset — and times one
+discarded warm-up plus the median of 5 runs. Both sides compile/parse once and execute the same
+program; only the execution backend differs. Measured on this machine at 2026-12-16 03:53:08 UTC,
+Linux aarch64, 2 cores, with `telvax` built with `--features llvm`.
+
+| Path | Median of 5 (s) | 5 runs (s) |
+|---|---|---|
+| Old — interpreter (`telvax run`) | 1.5269 | 1.4559, 1.7237, 1.5111, 1.5269, 1.8670 |
+| New — native AOT (`telvax build`) | 0.0796 | 0.0796, 0.0800, 0.0795, 0.0795, 0.0862 |
+
+Interpreter / native median ratio: **19.18x**. This is the preprocessing-kernel stage only; it
+does not include JPEG/PNG decoding (`std.image.load`/`decode` are still interpreted) or the
+`std.tensor.to_vec`/ONNX hand-off, and it is **not** a claim about the 0.1903 s end-to-end image
+stage in the table above. The two paths were checked to produce the same f32 output in
+`compiler/ir/tests/image.rs` on PNG and JPEG pixels.
+
+Reproduce:
+
+```sh
+cd benchmarks/fruit-classification
+source ~/.venvs/telvax-dev/bin/activate
+python prepare.py
+python benchmark_native.py --telvax /path/to/telvax-with-llvm
+```
