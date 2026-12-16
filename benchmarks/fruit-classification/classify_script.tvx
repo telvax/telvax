@@ -7,6 +7,10 @@
 #   * `labels_of`/`pixels_of`: their parameter is annotated `: Frame` (parameter annotations are
 #     still allowed; only return types are omitted), and rows come from `frame.rows() -> List[Value]`,
 #     so fields are read with `get(..).unwrap().as_text().unwrap()` instead of `.file`/`.label`.
+#   * `features(..., pixels: List[Float])`: this one parameter needs an explicit type; the untyped
+#     form could not be inferred through `onnx.floats`.
+#   * The report is the pasted source's seven-field JSON. `classify_light.tvx` also writes a
+#     timing-only `stages_s` object, which the pasted source omits (and which varies per run).
 #   Bare assignments and implicit `Result` propagation carry all the fallible calls.
 
 import http.Status
