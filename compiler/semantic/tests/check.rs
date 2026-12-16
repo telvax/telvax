@@ -5077,6 +5077,8 @@ fn wrap(t: Tensor[f32, 2, 3]) -> OnnxValue:
     return std.onnx.from_tensor(t, [2.0, 3.0])
 "#,
         "Int",
+    );
+}
 
 // ---- RFC 0032: light std imports and inferred types -----------------------------------------
 
