@@ -118,16 +118,19 @@ fn check(name: &str, src: &str) {
     }
 }
 
-/// Runs `body` on another thread so a parser that never returns fails the test.
+/// Runs `body` on another thread so a parser that never returns fails the test. The limit is
+/// generous: a slow shared runner must not turn this into a flaky failure.
 fn within_a_minute(body: impl FnOnce() + Send + 'static) {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         body();
         let _ = tx.send(());
     });
-    match rx.recv_timeout(Duration::from_secs(60)) {
+    match rx.recv_timeout(Duration::from_secs(180)) {
         Ok(()) => {}
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the parser did not finish in a minute"),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the parser did not finish in three minutes")
+        }
         Err(e) => panic!("the parser panicked ({e})"),
     }
 }

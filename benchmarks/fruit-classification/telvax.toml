@@ -1,0 +1,8 @@
+[package]
+name = "fruit_classification"
+version = "0.1.0"
+edition = "2026"
+description = "The Kaggle frozen-backbone fruit classifier, ported to Telvax, with a Python benchmark"
+
+[dependencies]
+learn = "^0.1"
