@@ -178,6 +178,8 @@ pub(crate) struct Checker {
     edition: crate::Edition,
     /// Imported name -> its full path.
     imports: HashMap<String, Vec<String>>,
+    /// Where each imported name was brought in, for duplicate/conflict diagnostics (RFC 0032).
+    import_origins: HashMap<String, Span>,
     struct_fields: HashMap<String, Vec<(String, Ty)>>,
     /// Enum name -> its variants and their payload types.
     enums: HashMap<String, Vec<(String, Vec<Ty>)>>,
@@ -231,8 +233,23 @@ pub(crate) struct Checker {
     /// scope below that floor was captured by value.
     closure_floors: Vec<usize>,
     endpoints: HashSet<(HttpMethod, String)>,
-    /// Bindings of literal type variables (`Ty::IntVar`/`Ty::FloatVar`), indexed by id.
+    /// Bindings of literal and inference variables (`Ty::IntVar`, `Ty::FloatVar`, `Ty::Infer`),
+    /// indexed by id.
     subst: Vec<Option<Ty>>,
+    /// Inference variables that must be determined (omitted parameter and generic arguments),
+    /// with a description and span for the error if they stay open (RFC 0032).
+    required_infers: Vec<(u32, String, Span)>,
+    /// Inference variables for bare `Result`'s error type: default to `Text` when unconstrained.
+    default_text_infers: Vec<u32>,
+    /// Which light function each inference variable belongs to.
+    infer_owner: HashMap<u32, String>,
+    /// Functions with omitted annotations, whose bodies may introduce inference variables.
+    light_fns: HashSet<String>,
+    /// True while resolving a light function's signature or checking its body: bare `List` and
+    /// an empty `[]` get inference variables instead of `Unknown`.
+    light_current: bool,
+    /// While probing a light function's body, do not report unbound inference variables.
+    probing: bool,
     /// Set once every struct's fields are known (table schemas are validated from then on).
     structs_resolved: bool,
 }
@@ -241,6 +258,8 @@ pub(crate) fn lower(
     program: &ast::Program,
     edition: crate::Edition,
 ) -> (hir::Program, Vec<Diagnostic>) {
+    // Inference constraints are per-checker; drop any left over from a previous one on this thread.
+    let _ = crate::ty::infer_take();
     let mut c = Checker {
         edition,
         ..Default::default()
@@ -718,7 +737,23 @@ impl Checker {
 
         for item in &program.items {
             if let ast::Item::Import(i) = item {
-                let base: Vec<String> = i.path.iter().map(|s| s.node.clone()).collect();
+                let mut base: Vec<String> = i.path.iter().map(|s| s.node.clone()).collect();
+                // `import http.Status` and `from onnx import OnnxModel` name a std module without
+                // writing `std.`: resolve the first segment against std (RFC 0032, issue #479).
+                if base.first().is_some_and(|f| f != "std") && telvax_ast::is_std_module(&base[0]) {
+                    let mut candidate: Vec<String> = vec!["std".to_string()];
+                    candidate.extend(base.iter().cloned());
+                    if !i.group.is_empty() {
+                        candidate.push(i.group[0].node.clone());
+                    }
+                    let joined = candidate.join("::");
+                    if stdlib::function(&joined).is_some()
+                        || stdlib::is_type(&joined)
+                        || stdlib::is_module(&joined)
+                    {
+                        base.insert(0, "std".to_string());
+                    }
+                }
                 let mut bring_in =
                     |this: &mut Self, name: &ast::Ident, local: &ast::Ident, full: Vec<String>| {
                         let joined = full.join("::");
@@ -738,6 +773,18 @@ impl Checker {
                         if is_std && !known {
                             this.err(name.span.clone(), format!("unresolved import `{joined}`"));
                         }
+                        if let Some(previous) = this.import_origins.get(&local.node) {
+                            this.diags.push(
+                                Diagnostic::error(
+                                    name.span.clone(),
+                                    format!("the name `{}` is imported twice", local.node),
+                                )
+                                .with_label(previous.clone(), "first imported here")
+                                .with_note(format!("the first import is `{}`", joined)),
+                            );
+                        }
+                        this.import_origins
+                            .insert(local.node.clone(), name.span.clone());
                         this.imports.insert(local.node.clone(), full.clone());
                         out.imports.push(full);
                         out.import_spans.push(local.span.clone());
@@ -1070,8 +1117,36 @@ impl Checker {
                 );
             }
             self.impl_ty = impl_ty.clone();
-            let params = f.params.iter().map(|p| self.resolve_type(&p.ty)).collect();
-            let mut ret = f.ret.as_ref().map_or(Ty::Unit, |t| self.resolve_type(t));
+            let light = Self::is_light_fn(f);
+            if light {
+                self.light_fns.insert(f.name.node.clone());
+            }
+            let params = f
+                .params
+                .iter()
+                .map(|p| {
+                    if telvax_ast::is_infer(&p.ty) {
+                        self.fresh_infer(
+                            Some((
+                                format!("the type of parameter `{}`", p.name.node),
+                                p.name.span.clone(),
+                            )),
+                            &f.name.node,
+                        )
+                    } else {
+                        // A written `List` keeps its old `List[_]` meaning; only a return type
+                        // in a light function infers the element type of a bare `List`.
+                        self.resolve_type(&p.ty)
+                    }
+                })
+                .collect();
+            let mut ret = f.ret.as_ref().map_or(Ty::Unit, |t| {
+                if light {
+                    self.resolve_light_type(t, &f.name.node)
+                } else {
+                    self.resolve_type(t)
+                }
+            });
             self.impl_ty = None;
             // Calling an `async fn` gives a task; its body is checked against what it gives.
             if f.is_async {
@@ -1080,6 +1155,7 @@ impl Checker {
             }
             self.fn_sigs.insert(f.name.node.clone(), (params, ret));
         }
+        self.infer_light(&fns);
         self.adopt_trait_returns(&mut fns);
         self.check_trait_impls(&fns);
 
@@ -1150,6 +1226,32 @@ impl Checker {
         }
         if wants_on_error {
             out.on_error = self.on_error_functions(program, &out.fns);
+        }
+        // Issue #479: a name imported into the file may not also be declared here.
+        for item in &program.items {
+            let (name, span) = match item {
+                ast::Item::Let(l) => (&l.name.node, &l.name.span),
+                ast::Item::Struct(s) => (&s.name.node, &s.name.span),
+                ast::Item::Enum(e) => (&e.name.node, &e.name.span),
+                ast::Item::Alias(a) => (&a.name.node, &a.name.span),
+                ast::Item::Trait(t) => (&t.name.node, &t.name.span),
+                ast::Item::Fn(f) => (&f.name.node, &f.name.span),
+                _ => continue,
+            };
+            if let Some(imported_at) = self.import_origins.get(name) {
+                let path = self
+                    .imports
+                    .get(name)
+                    .map(|p| p.join("."))
+                    .unwrap_or_default();
+                self.diags.push(
+                    Diagnostic::error(
+                        span.clone(),
+                        format!("`{name}` is both imported and declared in this file"),
+                    )
+                    .with_label(imported_at.clone(), format!("imported from `{path}`")),
+                );
+            }
         }
         self.warn_unlisted_middleware(&out);
         out
@@ -1428,6 +1530,83 @@ impl Checker {
         }
     }
 
+    /// Whether a function uses the light syntax of RFC 0032: an omitted parameter type, or a
+    /// return type whose generic arguments were left out (`-> Result`, `-> (List, List)`).
+    fn is_light_fn(f: &ast::Fn) -> bool {
+        // Bare `List` alone is old syntax for `List[_]` (the RAG example uses it), so it must not
+        // opt a function into inference. A bare `Result` return or an omitted parameter type does.
+        fn bare_result(t: &ast::Type) -> bool {
+            let names: Vec<&str> = t.path.iter().map(|i| i.node.as_str()).collect();
+            (names.as_slice() == ["Result"] && t.args.is_empty())
+                || t.args.iter().any(|a| match a {
+                    ast::TypeArg::Type(a) => bare_result(a),
+                    _ => false,
+                })
+        }
+        f.params.iter().any(|p| telvax_ast::is_infer(&p.ty))
+            || f.ret.as_ref().is_some_and(bare_result)
+    }
+
+    /// Probe each light function's body with its omitted types as inference variables, then write
+    /// the determined signatures back into `fn_sigs` so checking, codegen and docs all see the
+    /// same explicit types. A required variable that stays open is reported here (RFC 0032).
+    fn infer_light(&mut self, fns: &[(ast::Fn, Option<String>)]) {
+        let names: Vec<String> = self.light_fns.iter().cloned().collect();
+        let refresh = |this: &mut Self, name: &str| {
+            let resolved = this.fn_sigs.get(name).map(|(params, ret)| {
+                (
+                    params.iter().map(|t| this.resolve(t)).collect::<Vec<_>>(),
+                    this.resolve(ret),
+                )
+            });
+            if let (Some(sig), Some((params, ret))) = (this.fn_sigs.get_mut(name), resolved) {
+                *sig = (params, ret);
+            }
+        };
+        // Several rounds: a call may constrain a parameter of a function probed earlier.
+        for _ in 0..3 {
+            for name in &names {
+                let Some((f, impl_ty)) = fns.iter().find(|(f, _)| f.name.node == *name) else {
+                    continue;
+                };
+                let f = f.clone();
+                let mut copy = self.clone();
+                copy.probing = true;
+                copy.diags.clear();
+                copy.impl_ty = impl_ty.clone();
+                let _ = copy.lower_fn(&f);
+                copy.drain_infer_constraints();
+                // The probe's bindings are shared with the real pass below.
+                self.subst = copy.subst;
+                refresh(self, name);
+            }
+        }
+        // The `E` of a bare `Result` defaults to `Text` only when no use constrained it.
+        for id in self.default_text_infers.clone() {
+            if self.subst[id as usize].is_none() {
+                self.subst[id as usize] = Some(Ty::str());
+            }
+        }
+        let open: Vec<(u32, String, Span)> = self
+            .required_infers
+            .iter()
+            .filter(|(id, _, _)| matches!(self.resolve(&Ty::Infer(*id)), Ty::Infer(_)))
+            .cloned()
+            .collect();
+        for (id, what, span) in open {
+            // Leave the variable in `Unknown` so the rest of checking stays quiet: the error
+            // above is the one the user needs.
+            self.subst[id as usize] = Some(Ty::Unknown);
+            self.err(
+                span,
+                format!("cannot infer {what}, write it explicitly (RFC 0032)"),
+            );
+        }
+        for name in &names {
+            refresh(self, name);
+        }
+    }
+
     /// Gives a function that has no `->` the type of its final expression, so `fn double(x: Int):
     /// x * 2` returns an `Int`. Each body is checked in a copy of the checker; a function that
     /// calls another one without `->` waits for it, so this repeats until nothing changes.
@@ -1484,6 +1663,47 @@ impl Checker {
 
     // ---- types -------------------------------------------------------------------------
 
+    /// A signature type in a light function: bare `Result` and bare `List` get inference
+    /// variables instead of `Unknown`, recursing into tuple arguments (RFC 0032).
+    fn resolve_light_type(&mut self, t: &ast::Type, owner: &str) -> Ty {
+        let names: Vec<&str> = t.path.iter().map(|i| i.node.as_str()).collect();
+        match names.as_slice() {
+            ["Result"] if t.args.is_empty() => {
+                let ok = self.fresh_infer_id(
+                    Some(("the value type of `Result`".to_string(), t.span.clone())),
+                    owner,
+                );
+                let err = self.fresh_infer_id(None, owner);
+                self.default_text_infers.push(err);
+                Ty::Result(Box::new(Ty::Infer(ok)), Box::new(Ty::Infer(err)))
+            }
+            ["List" | "Vec" | "Vector"] if t.args.is_empty() => {
+                let elem = self.fresh_infer_id(
+                    Some((
+                        format!("the element type of `{}`", names[0]),
+                        t.span.clone(),
+                    )),
+                    owner,
+                );
+                Ty::Vec(Box::new(Ty::Infer(elem)))
+            }
+            ["(tuple)"] => {
+                let parts = t
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        ast::TypeArg::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .map(|a| self.resolve_light_type(a, owner))
+                    .collect();
+                Ty::Tuple(parts)
+            }
+            _ if telvax_ast::is_infer(t) => self.fresh_infer(None, owner),
+            _ => self.resolve_type(t),
+        }
+    }
+
     fn resolve_type(&mut self, t: &ast::Type) -> Ty {
         let names: Vec<&str> = t.path.iter().map(|i| i.node.as_str()).collect();
         if names.len() > 1 {
@@ -1503,6 +1723,9 @@ impl Checker {
             return Ty::Unknown;
         }
         let name = names[0];
+        if telvax_ast::is_infer(t) {
+            return Ty::Infer(self.fresh_infer_id(None, ""));
+        }
         if let Some(t) = self.type_params.get(name) {
             return t.clone();
         }
@@ -2448,10 +2671,45 @@ impl Checker {
         }
     }
 
+    /// A new general inference variable for an omitted annotation (RFC 0032).
+    fn fresh_infer_id(&mut self, what: Option<(String, Span)>, owner: &str) -> u32 {
+        self.subst.push(None);
+        let id = (self.subst.len() - 1) as u32;
+        self.infer_owner.insert(id, owner.to_string());
+        if let Some((what, span)) = what {
+            self.required_infers.push((id, what, span));
+        }
+        id
+    }
+
+    fn fresh_infer(&mut self, what: Option<(String, Span)>, owner: &str) -> Ty {
+        Ty::Infer(self.fresh_infer_id(what, owner))
+    }
+
+    /// Bind an inference variable, keeping the first demand when several uses disagree only in
+    /// how specific they are.
+    fn bind_infer(&mut self, id: u32, ty: &Ty) {
+        if self.subst[id as usize].is_some() {
+            return;
+        }
+        let ty = self.resolve(ty);
+        if matches!(ty, Ty::Infer(x) if x == id) {
+            return;
+        }
+        self.subst[id as usize] = Some(ty);
+    }
+
+    /// Apply the constraints a std signature recorded while checking its arguments.
+    fn drain_infer_constraints(&mut self) {
+        for (id, ty) in crate::ty::infer_take() {
+            self.bind_infer(id, &ty);
+        }
+    }
+
     /// Replaces bound variables (recursively) by what they stand for.
     fn resolve(&self, ty: &Ty) -> Ty {
         match ty {
-            Ty::IntVar(v) | Ty::FloatVar(v) => match &self.subst[*v as usize] {
+            Ty::IntVar(v) | Ty::FloatVar(v) | Ty::Infer(v) => match &self.subst[*v as usize] {
                 Some(t) => self.resolve(t),
                 None => ty.clone(),
             },
@@ -2515,6 +2773,9 @@ impl Checker {
                 self.subst[v as usize] = Some(Ty::Prim(Prim::F64));
                 Ty::Prim(Prim::F64)
             }
+            // Any inference variable still open here is either optional (an untyped `[]`) or
+            // already reported by `infer_light`; leave no `Infer` in the HIR.
+            Ty::Infer(_) => Ty::Unknown,
             Ty::Vec(t) => Ty::Vec(Box::new(self.finalize_ty(&t))),
             Ty::Option(t) => Ty::Option(Box::new(self.finalize_ty(&t))),
             Ty::Task(t) => Ty::Task(Box::new(self.finalize_ty(&t))),
@@ -2557,6 +2818,16 @@ impl Checker {
             }
             (Ty::FloatVar(x), Ty::Prim(p)) | (Ty::Prim(p), Ty::FloatVar(x)) if p.is_float() => {
                 self.subst[*x as usize] = Some(Ty::Prim(*p));
+                true
+            }
+            (Ty::Infer(x), Ty::Infer(y)) => {
+                if x != y {
+                    self.subst[*x as usize] = Some(b.clone());
+                }
+                true
+            }
+            (Ty::Infer(x), other) | (other, Ty::Infer(x)) => {
+                self.subst[*x as usize] = Some(other.clone());
                 true
             }
             (Ty::Vec(x), Ty::Vec(y)) => self.unify(x, y),
@@ -2751,6 +3022,8 @@ impl Checker {
             .get(&f.name.node)
             .cloned()
             .unwrap_or(signature_ret);
+        let saved_light = self.light_current;
+        self.light_current = self.light_fns.contains(&f.name.node);
         self.in_async = f.is_async;
         self.scopes = vec![HashMap::new()];
         self.ret = ret.clone();
@@ -2788,6 +3061,7 @@ impl Checker {
         let is_middleware = self.middleware_marker(f, &params, &ret);
         self.scopes.clear();
         self.in_async = false;
+        self.light_current = saved_light;
         let defaults = f
             .params
             .iter()
@@ -3195,7 +3469,13 @@ impl Checker {
                 }
                 let elem = want
                     .or_else(|| out.first().map(|f| f.ty.clone()))
-                    .unwrap_or(Ty::Unknown);
+                    .unwrap_or_else(|| {
+                        if self.light_current {
+                            Ty::Infer(self.fresh_infer_id(None, ""))
+                        } else {
+                            Ty::Unknown
+                        }
+                    });
                 Self::mk(hir::ExprKind::Array(out), Ty::Vec(Box::new(elem)), span)
             }
             K::Lit(l) => {
@@ -3261,6 +3541,9 @@ impl Checker {
                 Self::mk(hir::ExprKind::FString(parts), Ty::str(), span)
             }
             K::Field { base, name } => {
+                if let Some(path) = self.short_module_field(base, name) {
+                    return self.path(&path, expected, span);
+                }
                 let base = self.expr(base, None);
                 let ty = self.field_ty(&base, name);
                 Self::mk(
@@ -3822,10 +4105,18 @@ impl Checker {
                     };
                     v = self.expr(&keys, None);
                 }
-                let ty = match &v.ty {
+                let iter_ty = self.resolve(&v.ty);
+                let ty = match &iter_ty {
                     Ty::Vec(t) => (**t).clone(),
                     Ty::Table(s) => Ty::Struct(s.clone()),
                     Ty::Unknown | Ty::Never => Ty::Unknown,
+                    // A parameter of a light function may be used as a list before its element
+                    // type is known: make it a list of inference variables (RFC 0032).
+                    Ty::Infer(id) if self.light_current => {
+                        let elem = self.fresh_infer_id(None, "");
+                        self.bind_infer(*id, &Ty::Vec(Box::new(Ty::Infer(elem))));
+                        Ty::Infer(elem)
+                    }
                     other => {
                         let other = other.clone();
                         self.err(
@@ -5897,6 +6188,35 @@ impl Checker {
             .collect()
     }
 
+    /// `image.load` is sugar for `std.image.load` when no local binding shadows `image`
+    /// (RFC 0032). The parser reads such a name as a field access on a one-segment path; this
+    /// turns it back into a path the importer can resolve, keeping the full path in HIR.
+    fn short_module_field(&self, base: &ast::Expr, name: &ast::Ident) -> Option<Vec<ast::Ident>> {
+        let ast::ExprKind::Path(p) = &base.node else {
+            return None;
+        };
+        if p.len() != 1 {
+            return None;
+        }
+        let first = &p[0].node;
+        if self.lookup_local(first).is_some()
+            || self.globals.contains_key(first)
+            || self.fn_sigs.contains_key(first)
+            || self.generic_fns.contains_key(first)
+            || self.imports.contains_key(first)
+            || self.struct_fields.contains_key(first)
+            || self.enums.contains_key(first)
+            || self.traits.contains_key(first)
+            || self.aliases.contains_key(first)
+        {
+            return None;
+        }
+        if !stdlib::is_module(&format!("std::{first}")) {
+            return None;
+        }
+        Some(vec![p[0].clone(), name.clone()])
+    }
+
     fn path(&mut self, p: &[ast::Ident], expected: Option<&Ty>, span: &Span) -> hir::Expr {
         let mut names: Vec<String> = p.iter().map(|i| i.node.clone()).collect();
         // `Self::new` inside an `impl` is `Type::new`.
@@ -5960,12 +6280,18 @@ impl Checker {
             && let Some(full) = prelude(first)
         {
             Some(full)
+        } else if let Some(base) = self.imports.get(first) {
+            let mut full = base.clone();
+            full.extend(names[1..].iter().cloned());
+            Some(full)
+        } else if names.len() >= 2 && telvax_ast::is_std_module(first) {
+            // `image.load` is sugar for `std.image.load` (RFC 0032). A local binding with the
+            // module's name wins; that case is turned into a field access before we get here.
+            let mut full = vec!["std".to_string(), first.to_string()];
+            full.extend(names[1..].iter().cloned());
+            Some(full)
         } else {
-            self.imports.get(first).map(|base| {
-                let mut full = base.clone();
-                full.extend(names[1..].iter().cloned());
-                full
-            })
+            None
         };
         if let Some(full) = resolved {
             if full[0] == "std" && !self.std_in_edition(&full, span) {
@@ -6691,6 +7017,24 @@ impl Checker {
                 Ty::Unknown
             }
         };
+        // Typing rules that check an argument against a known type record the demand made on an
+        // inference variable (RFC 0032). Bind it now so later uses see the concrete type.
+        self.drain_infer_constraints();
+        // `std.image.resize` knows its output shape when both dimensions are literals. Keeping
+        // that precision in the HIR lets the native backend lower the result as a static tensor;
+        // with runtime dimensions the shape stays symbolic and the call is interpreter-only.
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && path.joined() == "std::image::resize"
+            && let [_, w, h] = &checked[..]
+            && let hir::ExprKind::Lit(ast::Lit::Int(wv)) = w.kind
+            && let hir::ExprKind::Lit(ast::Lit::Int(hv)) = h.kind
+            && matches!(ty, Ty::Tensor { .. })
+        {
+            ty = Ty::Tensor {
+                elem: Box::new(Ty::Prim(Prim::F32)),
+                shape: vec![Dim::Lit(hv), Dim::Lit(wv), Dim::Lit(3)],
+            };
+        }
         if let Some(from_expected) = sig.from_expected {
             let want = expected.map(|e| self.resolve(e));
             // `read_csv("file.csv")` with no row type asked for: the columns of the file.

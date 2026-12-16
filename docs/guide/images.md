@@ -22,6 +22,23 @@ fn main():
 three channels. `normalize` applies `(t - mean[c]) / std[c]` to each channel, with three finite means and three
 positive standard deviations.
 
+## Native and interpreted execution
+
+`resize` and `normalize` are also **native tensor kernels**: with `telvax build` they compile to
+MLIR loops and run without the interpreter. Both kernels do their sampling and arithmetic in `f64`
+and round once to `f32`, so their results agree with `telvax run` within `f32` precision; the
+differential JIT tests check this on real PNG and JPEG pixels. The checker keeps the output shape
+static when the resize dimensions are literals, which is what lets the result flow into other
+native tensor operations.
+
+`telvax run` keeps the interpreter path unchanged: it still returns `Err` values for bad
+dimensions, list lengths and non-finite values, and still enforces `fs.read` for `load` and the
+100 MB limit for both decoding functions. On the native path those guards abort with a message
+naming the call, since the native backend has no `Result`. `load` and `decode` themselves are not
+lowered yet — their `Result` and symbolic `[H, W, 3]` shape are not native types — so a program
+that reads image files still runs in the interpreter. Resize on a tensor whose dimensions are
+known only at run time is diagnosed by `telvax build` rather than miscompiled.
+
 A file on disk is loaded the same way, and the tensor goes straight into a model:
 
 ```telvax ignore

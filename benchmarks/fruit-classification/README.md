@@ -34,6 +34,10 @@ this folder's `telvax.toml`.
 | `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.from_tensor` for a zero-copy handoff, `std.tensor.stack` + `OnnxModel.run_batch` to classify a whole split in one ONNX Runtime call, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
 | `baseline.py` | The Python equivalent: Pillow, one batched ONNX Runtime `run`, `sklearn.LogisticRegression` and the same metrics, timed end to end. |
 | `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` (with a labelled "Before" table from before the batch/zero-copy work) and checks predictions/metrics. |
+| `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.load`/`run` for pooled features, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
+| `classify_light.tvx` | The same program in the light syntax of RFC 0032: short std module names and inferred parameter/result types. Running `main` writes an identical `telvax_result.json`. |
+| `baseline.py` | The Python equivalent: Pillow, ONNX Runtime, `sklearn.LogisticRegression` and the same metrics, timed end to end. |
+| `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` and checks predictions/metrics. |
 | `head.tvmodel` | Written by `main` with `std.model.save`; loaded once by `serve` in `on_start`. |
 
 ## Exporting the frozen backbone from your notebook

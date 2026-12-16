@@ -7,3 +7,5 @@ head.tvmodel
 telvax_result.json
 baseline_result.json
 benchmark_raw.json
+native_preprocess.tvx
+native_preprocess

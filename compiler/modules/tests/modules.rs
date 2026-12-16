@@ -749,3 +749,28 @@ fn record(name: Text):
         loaded.diagnostics
     );
 }
+
+#[test]
+fn a_local_module_named_after_a_std_module_wins_over_the_light_alias() {
+    // `model` is a std module name, but a local `model.tvx` must still win when a file does
+    // `from model import ...` (RFC 0032, issue #479 regression).
+    let p = Project::new("local-model");
+    p.file(
+        "main.tvx",
+        r#"
+from model import Predictor
+
+fn main() -> Text:
+    Predictor(scale: 2.5, names: ["a"]).names[0]
+"#,
+    )
+    .file(
+        "model.tvx",
+        r#"
+type Predictor:
+    scale: Float
+    names: List[Text]
+"#,
+    );
+    assert_eq!(ok(&load(&p.path("main.tvx"), &[]).unwrap()), "a");
+}
