@@ -24,6 +24,24 @@ A statically typed, compiled language for data, ML pipelines and AI serving.
 
 </div>
 
+## Install — precompiled, no build step
+
+Download the stable binary for your system (macOS, Linux x86_64/arm64 or Windows x86_64). Nothing is compiled on your machine.
+
+```sh
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.ps1 | iex
+```
+
+Open a new terminal and run `telvax --version`. For an `std.onnx` build, see the
+[models guide](docs/guide/models.md); for Docker and Colab see [Install](docs/guide/install.md) and the
+[Colab notebook](benchmarks/fruit-classification/colab.ipynb).
+
 Telvax is a programming language. You write programs in text files that end in `.tvx` and run them with
 the `telvax` command, which you install once. It is made for programs that work with data (tables, CSV,
 Parquet), machine learning (tensors) and AI services (a web server that answers JSON requests).
