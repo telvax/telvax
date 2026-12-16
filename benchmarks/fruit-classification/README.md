@@ -31,9 +31,9 @@ this folder's `telvax.toml`.
 | File | Role |
 |---|---|
 | `prepare.py` | Generates 5 classes of deterministic coloured shapes (50 train, 25 test PNGs), `train.csv`/`test.csv` with `file,label`, and exports the frozen backbone to `backbone.onnx`. |
-| `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.load`/`run` for pooled features, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
-| `baseline.py` | The Python equivalent: Pillow, ONNX Runtime, `sklearn.LogisticRegression` and the same metrics, timed end to end. |
-| `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` and checks predictions/metrics. |
+| `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.from_tensor` for a zero-copy handoff, `std.tensor.stack` + `OnnxModel.run_batch` to classify a whole split in one ONNX Runtime call, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
+| `baseline.py` | The Python equivalent: Pillow, one batched ONNX Runtime `run`, `sklearn.LogisticRegression` and the same metrics, timed end to end. |
+| `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` (with a labelled "Before" table from before the batch/zero-copy work) and checks predictions/metrics. |
 | `head.tvmodel` | Written by `main` with `std.model.save`; loaded once by `serve` in `on_start`. |
 
 ## Exporting the frozen backbone from your notebook
@@ -58,17 +58,22 @@ tf.saved_model.save(backbone, "mobilenetv2_savedmodel")
 #    python -m tf2onnx.convert --saved-model mobilenetv2_savedmodel \
 #        --input input --output features --output backbone.onnx --opset 13
 #    (or export the equivalent torchvision MobileNetV2 with torch.onnx.export).
-#    The graph must take NHWC float32 [1,160,160,3] and output one pooled vector,
-#    float32 [1,1280]. Name the input "input" and the output "features", or change
-#    the two names in classify.tvx's `features()` to match your graph.
+#    The graph must take NHWC float32 [batch,160,160,3] (a dynamic first dimension)
+#    and output one pooled vector per image, float32 [batch,1280]. Exporting a fixed
+#    [1,160,160,3] input is fine for single images, but then batch inference cannot
+#    run several of them in one call. Name the input "input" and the output "features",
+#    or change the two names in classify.tvx to match your graph.
 ```
 
-`std.image` produces `Tensor[f32, H, W, 3]` in RGB order, pixels in `0..=1`; after
-`normalize` this example builds the ONNX input as
-`std.onnx.floats(std.tensor.to_vec(x), [1, 160, 160, 3])` — **NHWC**, batch of one. The
-Python baseline feeds ONNX Runtime the identical layout. If you export an NCHW model
-instead, transpose the pixels in `preprocess()` (or bake the transpose into the ONNX
-graph, as `prepare.py` does) and document it in your copy of this example.
+`std.image` produces `Tensor[f32, H, W, 3]` in RGB order, pixels in `0..=1`. `preprocess` keeps
+that tensor: `std.onnx.from_tensor(x, [1, 160, 160, 3])` hands its f32 buffer to ONNX Runtime
+without copying the pixels — **NHWC**, batch of one — for the `/predict` endpoint. Evaluation
+preprocesses every image first, joins the tensors with `std.tensor.stack` into one
+`[N, 160, 160, 3]` tensor and classifies all N images with `model.run_batch` in a single ONNX
+Runtime call; the output rows keep input order. The Python baseline does the same with one
+`session.run` over a NumPy stack. If you export an NCHW model instead, transpose the pixels in
+`preprocess()` (or bake the transpose into the ONNX graph, as `prepare.py` does) and document
+it in your copy of this example.
 
 `prepare.py` exports a **small randomly initialised CNN with global average pooling** as a
 stand-in for MobileNetV2: same contract (frozen, NHWC input, pooled feature output), but

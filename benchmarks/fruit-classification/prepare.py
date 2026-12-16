@@ -5,8 +5,8 @@ This is the one-time Python step of the migration: it writes
 
     data/train/*.png, data/test/*.png   coloured shapes, 5 classes
     train.csv, test.csv                 columns: file,label
-    backbone.onnx                       frozen CNN, NHWC float32 input [1,160,160,3],
-                                        output "features" float32 [1,32]
+    backbone.onnx                       frozen CNN, NHWC float32 input [batch,160,160,3],
+                                        output "features" float32 [batch,32]
 
 The ONNX model is a small stand-in for the notebook's MobileNetV2(weights="imagenet",
 include_top=False, trainable=False): it is frozen, ends in global average pooling and
@@ -74,8 +74,9 @@ def write_split(name: str, n: int, rng: random.Random) -> list[list[str]]:
 class Backbone(nn.Module):
     """Frozen feature extractor: two convolutions then global average pooling.
 
-    The input is NHWC [1,160,160,3], the exact tensor std.image gives; the module
-    permutes it to NCHW internally so Telvax does not have to transpose anything.
+    The input is NHWC [batch,160,160,3], the exact tensor std.image gives; the module
+    permutes it to NCHW internally so Telvax does not have to transpose anything. A
+    dynamic batch lets one run classify all the images of a split.
     """
 
     def __init__(self) -> None:
@@ -102,6 +103,10 @@ def export_backbone() -> None:
         str(HERE / "backbone.onnx"),
         input_names=["input"],
         output_names=["features"],
+        # The batch dimension is dynamic so N images can be classified in one ONNX Runtime call.
+        # The backbone is fully convolutional plus global average pooling, so this is a pure
+        # re-export of the same graph and weights with a variable leading dimension.
+        dynamic_axes={"input": {0: "batch"}, "features": {0: "batch"}},
         opset_version=13,
         do_constant_folding=True,
         dynamo=False,
@@ -115,8 +120,8 @@ def main() -> None:
     export_backbone()
     print(
         f"wrote {len(train) - 1} train and {len(test) - 1} test images "
-        f"({len(CLASSES)} classes) and backbone.onnx (input input:float32[1,160,160,3], "
-        "output features:float32[1,32])"
+        f"({len(CLASSES)} classes) and backbone.onnx (input input:float32[batch,160,160,3], "
+        "output features:float32[batch,32])"
     )
 
 
