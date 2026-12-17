@@ -117,7 +117,7 @@ jobs:
             esac
             export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-static-libstdc++ -C link-arg=-L$gccdir -C link-arg=/tmp/glibc23-shim.o"
           fi
-          cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --features telvax_cli/onnx --target ${{ matrix.target }} $LTO
+          cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --no-default-features --features live,tables,telvax_cli/onnx --target ${{ matrix.target }} $LTO
         env:
           LTO: ${{ matrix.lto && format('--config=profile.dist.lto="{0}"', matrix.lto) || '' }}
       # A program that loads a model that is not there: in a build without the feature the error says it is not in
@@ -190,7 +190,7 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          build-args: CARGO_FEATURES=--features telvax_cli/onnx
+          build-args: CARGO_FEATURES=--no-default-features --features live,tables,telvax_cli/onnx
           outputs: type=image,name=ghcr.io/telvax/telvax,push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=image-onnx-${{ matrix.suffix }}
           cache-to: type=gha,scope=image-onnx-${{ matrix.suffix }},mode=max

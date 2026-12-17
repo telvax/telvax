@@ -1,7 +1,9 @@
 //! `std.onnx` and `std.tokenize` (#398): pretrained neural models run by ONNX Runtime, and the tokenizers they need.
 //!
-//! They are in the `telvax-onnx` build (the Cargo feature `onnx`), so the default and lite binaries do not grow; in
-//! another build every function is an error that names it, as `std.table.read_flight` does for `flight`.
+//! The normal build loads ONNX Runtime from a shared library the first time a model is used (the `onnx-dynamic`
+//! feature, on by default): `tvpm install onnx-runtime` provides it, and without it the call is an error that names
+//! the install command. The `onnx` feature still links it statically for the transitional `telvax-onnx` build; the
+//! lite build has neither and every function is an error that says so, as `std.table.read_flight` does for `flight`.
 //!
 //! A model's inputs and outputs are `OnnxValue`s: tensors kept as ONNX Runtime has them, so an output goes back in as
 //! an input (the key-value cache of a decoder) without passing through Telvax lists. The operations a generation or a
@@ -65,12 +67,12 @@ impl OnnxValue {
     }
 }
 
-#[cfg(feature = "onnx")]
+#[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 fn ok(v: Value) -> Value {
     Value::Ok(Box::new(v))
 }
 
-#[cfg(feature = "onnx")]
+#[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 fn fail(v: Value) -> Value {
     Value::Err(Box::new(v))
 }
@@ -79,7 +81,7 @@ fn value(v: OnnxValue) -> Value {
     Value::Native(Native::OnnxValue(Arc::new(v)))
 }
 
-#[cfg(feature = "onnx")]
+#[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 fn want_onnx(v: &Value) -> Result<&Arc<OnnxValue>, RuntimeError> {
     match v {
         Value::Native(Native::OnnxValue(t)) => Ok(t),
@@ -276,12 +278,12 @@ fn take_rows(t: &OnnxValue, rows: &[i64]) -> Result<Value, RuntimeError> {
     Ok(value(OnnxValue { shape, data }))
 }
 
-#[cfg(not(feature = "onnx"))]
+#[cfg(not(any(feature = "onnx", feature = "onnx-dynamic")))]
 pub use disabled::*;
-#[cfg(feature = "onnx")]
+#[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 pub use enabled::*;
 
-#[cfg(not(feature = "onnx"))]
+#[cfg(not(any(feature = "onnx", feature = "onnx-dynamic")))]
 mod disabled {
     use super::*;
 
@@ -320,7 +322,7 @@ mod disabled {
     }
 }
 
-#[cfg(feature = "onnx")]
+#[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 mod enabled {
     use super::*;
     use std::sync::{Mutex, OnceLock};
@@ -359,16 +361,165 @@ mod enabled {
         words: Vec<Option<i64>>,
     }
 
+    /// The install hint used when ONNX Runtime cannot be loaded (RFC 0036).
+    #[cfg(feature = "onnx-dynamic")]
+    const INSTALL: &str = "run `tvpm install onnx-runtime`";
+
+    #[cfg(feature = "onnx-dynamic")]
+    use std::path::{Path, PathBuf};
+
+    /// File names of the ONNX Runtime shared library on this platform. The versioned names are the ones
+    /// `tvpm install onnx-runtime` puts under `~/.telvax/caps/<target>/onnx-runtime-<version>/`.
+    #[cfg(feature = "onnx-dynamic")]
+    fn library_names() -> Vec<String> {
+        let v = format!("1.{}", ort::MINOR_VERSION);
+        #[cfg(target_os = "linux")]
+        {
+            vec![
+                "libonnxruntime.so".to_string(),
+                "libonnxruntime.so.1".to_string(),
+                format!("libonnxruntime.so.{v}"),
+                format!("libonnxruntime.so.{v}.0"),
+            ]
+        }
+        #[cfg(target_os = "macos")]
+        {
+            vec![
+                "libonnxruntime.dylib".to_string(),
+                "libonnxruntime.1.dylib".to_string(),
+                format!("libonnxruntime.{v}.dylib"),
+                format!("libonnxruntime.{v}.0.dylib"),
+            ]
+        }
+        #[cfg(target_os = "windows")]
+        {
+            vec!["onnxruntime.dll".to_string()]
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            let _ = v;
+            Vec::new()
+        }
+    }
+
+    /// Every path tried, in order: an explicit `TELVAX_CAP_PATH` (a library or a directory) first, then the
+    /// per-target capability directory installed by `tvpm`.
+    #[cfg(feature = "onnx-dynamic")]
+    fn library_paths() -> Vec<PathBuf> {
+        let names = library_names();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut add = |p: PathBuf| {
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        };
+        if let Some(explicit) = std::env::var_os("TELVAX_CAP_PATH")
+            && !explicit.is_empty()
+        {
+            let p = PathBuf::from(explicit);
+            if p.is_dir() {
+                for name in &names {
+                    add(p.join(name));
+                }
+            } else {
+                add(p);
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            let target = PathBuf::from(home)
+                .join(".telvax")
+                .join("caps")
+                .join(env!("TELVAX_TARGET"));
+            // The version ort was built for comes first; another installed version is still tried, and ort
+            // checks the library's minor version itself before accepting it.
+            let mut dirs = vec![target.join(format!("onnx-runtime-1.{}.0", ort::MINOR_VERSION))];
+            if let Ok(entries) = std::fs::read_dir(&target) {
+                let mut other: Vec<PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_dir()
+                            && p.file_name()
+                                .is_some_and(|n| n.to_string_lossy().starts_with("onnx-runtime-"))
+                    })
+                    .collect();
+                other.sort();
+                dirs.extend(other);
+            }
+            for dir in dirs {
+                for name in &names {
+                    add(dir.join(name));
+                }
+            }
+        }
+        paths
+    }
+
+    #[cfg(feature = "onnx-dynamic")]
+    fn start(path: &Path) -> Result<ort::environment::Environment, String> {
+        ort::init_from(path)
+            .map_err(|e| e.to_string())?
+            .with_name("telvax")
+            .build()
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(feature = "onnx-dynamic"))]
+    fn start() -> Result<ort::environment::Environment, String> {
+        ort::init()
+            .with_name("telvax")
+            .build()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Start the environment once. A failure is *not* cached, so installing the capability while the process
+    /// is alive (or fixing `TELVAX_CAP_PATH`) is picked up by the next call; a successful load is cached and
+    /// guarded by a mutex so concurrent callers cannot race on ort's global API.
     fn environment() -> Result<&'static ort::environment::Environment, RuntimeError> {
-        static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
-        ENV.get_or_init(|| {
-            ort::init()
-                .with_name("telvax")
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|e| RuntimeError::new(format!("ONNX Runtime did not start: {e}")))
+        static ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
+        if let Some(env) = ENV.get() {
+            return Ok(env);
+        }
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(env) = ENV.get() {
+            return Ok(env);
+        }
+
+        #[cfg(feature = "onnx-dynamic")]
+        {
+            let paths = library_paths();
+            let mut last = String::new();
+            for path in &paths {
+                match start(path) {
+                    Ok(env) => {
+                        let _ = ENV.set(env);
+                        return Ok(ENV.get().expect("the environment was just set"));
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            let searched = paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut message = format!(
+                "std.onnx: ONNX Runtime is not installed; {INSTALL}. Searched: [{searched}]"
+            );
+            if !last.is_empty() {
+                message.push_str(&format!("; last error: {last}"));
+            }
+            err(message)
+        }
+
+        #[cfg(not(feature = "onnx-dynamic"))]
+        {
+            let env = start()
+                .map_err(|e| RuntimeError::new(format!("ONNX Runtime did not start: {e}")))?;
+            let _ = ENV.set(env);
+            Ok(ENV.get().expect("the environment was just set"))
+        }
     }
 
     fn describe(t: &ValueType) -> (String, Vec<i64>) {
@@ -385,10 +536,12 @@ mod enabled {
         match name {
             "std::onnx::load" => {
                 let path = crate::std_impl::want_str(&args[0])?;
+                // Check the capability first: a missing library is an Err naming the install command,
+                // not a "cannot load the model" message about a file that was never opened.
+                let env = environment()?;
                 let threads = std::thread::available_parallelism().map_or(1, |p| p.get());
                 let built = (|| -> Result<Session, String> {
-                    let b = Session::builder(environment().map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?;
+                    let b = Session::builder(env).map_err(|e| e.to_string())?;
                     let b = b
                         .with_optimization_level(GraphOptimizationLevel::Level3)
                         .map_err(|e| e.to_string())?;
