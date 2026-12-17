@@ -8,7 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
 # A minimal nightly; RUSTUP_TOOLCHAIN overrides rust-toolchain.toml so no other component is fetched.
 RUN rustup toolchain install nightly --profile minimal
 ENV RUSTUP_TOOLCHAIN=nightly
-# `--build-arg CARGO_FEATURES='--features telvax_cli/onnx'` builds the telvax-onnx image (release-onnx.yml).
+# `--build-arg CARGO_FEATURES='--no-default-features --features live,tables,telvax_cli/onnx'` builds the static
+# telvax-onnx image (release-onnx.yml); the normal image loads the runtime capability at run time.
 ARG CARGO_FEATURES=""
 WORKDIR /telvax
 COPY . .
