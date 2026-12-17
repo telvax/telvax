@@ -286,9 +286,17 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         .get(url)
         .call()
         .map_err(|e| format!("request to {url} failed: {e}"))?;
-    resp.body_mut()
-        .read_to_vec()
-        .map_err(|e| format!("cannot read {url}: {e}"))
+    // `read_to_vec` caps the body at ureq's 10 MiB default. Native capabilities are shared libraries
+    // (ONNX Runtime is tens of MB), so read through a reader with an explicit, generous limit instead.
+    let mut reader = resp
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024 * 1024)
+        .reader();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut bytes)
+        .map_err(|e| format!("cannot read {url}: {e}"))?;
+    Ok(bytes)
 }
 
 /// The hash in a `.sha256` sidecar, either bare or in the `hash  filename` form.
