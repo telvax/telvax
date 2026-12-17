@@ -550,8 +550,7 @@ aarch64-apple-darwin = "libonnxruntime.1.32.0.dylib"
         assert_eq!(
             source("artifacts", "lib.so", &v, "x", Some(Path::new("/reg/caps"))),
             PathBuf::from("/reg/caps")
-                .join("artifacts")
-                .join("lib.so")
+                .join("artifacts/lib.so")
                 .to_string_lossy()
                 .as_ref()
         );
