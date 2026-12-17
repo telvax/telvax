@@ -46,7 +46,8 @@ fn installed_dir() -> Result<PathBuf, CliError> {
 fn update(version: Option<&str>) -> Result<(), CliError> {
     if cfg!(feature = "onnx") {
         return failed(
-            "the install script has no telvax-onnx build: download it from the releases page",
+            "the install script has no telvax-onnx build: download it from the releases page\n\
+             telvax-onnx is deprecated: install the normal telvax binary and run `tvpm install onnx-runtime`",
         );
     }
     let dir = installed_dir()?;
