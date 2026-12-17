@@ -373,6 +373,7 @@ mod enabled {
     #[cfg(feature = "onnx-dynamic")]
     fn library_names() -> Vec<String> {
         let v = format!("1.{}", ort::MINOR_VERSION);
+        let _ = &v; // used only by the Unix library names below
         #[cfg(target_os = "linux")]
         {
             vec![
