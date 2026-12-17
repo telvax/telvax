@@ -40,6 +40,11 @@ version is still tried, and `ort` checks the library's own version before accept
 
 ### The transitional static build
 
+> **Deprecated:** the separate `telvax-onnx` build is a transitional asset. It stays for one release and will then be
+> removed. Switch to the normal binary plus `tvpm install onnx-runtime`: it avoids the old static link, with its glibc
+> and libstdc++ compatibility problems, and downloads the runtime only for the platforms that use it. The
+> `ghcr.io/telvax/telvax:<version>-onnx` image remains during the transition.
+
 Until `telvax-onnx` is removed, the `onnx` Cargo feature still links ONNX Runtime into the binary at build time.
 Build it with the dynamic capability turned off so the two do not conflict:
 
@@ -59,10 +64,6 @@ Intel Macs are not in the release: `ort` dropped its `x86_64-apple-darwin` prebu
 none in rc.15. With the normal binary, supply your own Intel ONNX Runtime dylib and point `TELVAX_CAP_PATH` at it; the
 static build above is no longer needed for that:
 
-> **Deprecated:** the separate `telvax-onnx` build is a transitional asset. It stays for one release and will then be
-> removed. Switch to the normal binary plus `tvpm install onnx-runtime`: it avoids the old static link, with its glibc
-> and libstdc++ compatibility problems, and downloads the runtime only for the platforms that use it. The
-> `ghcr.io/telvax/telvax:<version>-onnx` image remains during the transition.
 ```sh
 TELVAX_CAP_PATH=/path/to/libonnxruntime.dylib telvax run app.tvx main
 ```

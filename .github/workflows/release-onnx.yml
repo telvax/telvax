@@ -1,3 +1,6 @@
+# Deprecated: the telvax-onnx build is a transitional asset (RFC 0036). This workflow will be removed after the
+# transition release; use the normal binary plus `tvpm install onnx-runtime` instead. Its behaviour is unchanged until
+# then: it still publishes the transitional release assets and image tags for one release.
 name: Release ONNX
 
 # The telvax-onnx build (#398, #435): the binaries and the image of a release with `std.onnx` and `std.tokenize`, the

@@ -76,6 +76,11 @@ against its `.sha256`; a capability for another platform, or built for another O
 with both versions named. See [the CLI reference](../reference/cli.md#native-capabilities) and
 [running models](models.md).
 
+> **Deprecated:** the separate `telvax-onnx` static build is a transitional asset, kept for one release and then
+> removed. Do not use it for new installs: install the normal `telvax` binary above and run
+> `tvpm install onnx-runtime`. The `telvax-onnx-*` assets and the `<version>-onnx` image remain during the transition.
+> See [the transitional static build](models.md#the-transitional-static-build).
+
 ## Update and uninstall
 
 ```sh
