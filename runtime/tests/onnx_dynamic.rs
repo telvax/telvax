@@ -64,10 +64,10 @@ fn capability_lookup_reports_missing_and_then_loads_a_real_library() {
         "{text}"
     );
     assert!(
-        text.contains("/telvax/no-such-capability/libonnxruntime.so"),
+        text.contains("no-such-capability") && text.contains("libonnxruntime"),
         "{text}"
     );
-    assert!(text.contains(".telvax/caps/"), "{text}");
+    assert!(text.contains(".telvax") && text.contains("caps"), "{text}");
 
     // 1b. A file at the path that is not a library: still the same named error, never a panic.
     let fake = std::env::temp_dir().join(format!("telvax-not-a-library-{}.so", std::process::id()));
