@@ -59,6 +59,23 @@ curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.
 A specific version: `curl -fsSL .../install.sh | sh -s -- 1.0.0`, or `$env:TELVAX_VERSION = "1.0.0"` before the
 PowerShell command.
 
+## Optional native capabilities
+
+The normal `telvax` binary is small: it does not carry ONNX Runtime. If a program uses `std.onnx`, install the
+capability once, with `tvpm`:
+
+```sh
+tvpm install onnx-runtime          # the version that matches your telvax binary, for your platform
+tvpm caps                          # list installed capabilities and their versions
+tvpm remove onnx-runtime
+```
+
+The library goes to `~/.telvax/caps/<target>/<name>-<version>/`. Set `TELVAX_CAP_PATH` to put capabilities somewhere
+else (the executable looks there first). Each artifact is downloaded over HTTPS from the official release and checked
+against its `.sha256`; a capability for another platform, or built for another ONNX Runtime minor version, is refused
+with both versions named. See [the CLI reference](../reference/cli.md#native-capabilities) and
+[running models](models.md).
+
 ## Update and uninstall
 
 ```sh
