@@ -105,6 +105,7 @@ jobs:
             export RUSTFLAGS="-C link-arg=$rt"
           fi
           if [ "${{ runner.os }}" = "Linux" ]; then
+            cc -c scripts/glibc23-shim.c -o /tmp/glibc23-shim.o
             # ort's prebuilt ONNX Runtime references libstdc++ 13 symbols that Ubuntu 22.04's
             # shared libstdc++ does not export. Link that library statically: the result still
             # uses glibc 2.35, which is the oldest system we support.
@@ -114,7 +115,7 @@ jobs:
               aarch64-*) gccdir=/usr/lib/gcc/aarch64-linux-gnu/13 ;;
               *) echo "::error::no gcc-13 path for $arch"; exit 1 ;;
             esac
-            export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-static-libstdc++ -C link-arg=-L$gccdir"
+            export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-static-libstdc++ -C link-arg=-L$gccdir -C link-arg=/tmp/glibc23-shim.o"
           fi
           cargo build --profile dist --locked -p telvax_cli -p telvax_pkg --features telvax_cli/onnx --target ${{ matrix.target }} $LTO
         env:
