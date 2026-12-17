@@ -69,10 +69,13 @@ fn capability_lookup_reports_missing_and_then_loads_a_real_library() {
     );
     assert!(text.contains(".telvax/caps/"), "{text}");
 
-    // 1b. A file at the path that is not a library: still the same named error, never a panic.
-    let fake = std::env::temp_dir().join(format!("telvax-not-a-library-{}.so", std::process::id()));
+    // 1b. A capability directory holding a versioned library (as `tvpm` installs it): the scan finds
+    //     the file, and a non-library still gives the same named error, never a panic.
+    let dir = std::env::temp_dir().join(format!("telvax-cap-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the fake capability directory");
+    let fake = dir.join("libonnxruntime.so.1.32.0");
     std::fs::write(&fake, b"not an ONNX Runtime shared library").expect("write the fake library");
-    unsafe { std::env::set_var("TELVAX_CAP_PATH", &fake) };
+    unsafe { std::env::set_var("TELVAX_CAP_PATH", &dir) };
     let bad = i
         .call("load_model", vec![Value::str("/no-such-model.onnx")])
         .expect_err("an incompatible library is a runtime error");
