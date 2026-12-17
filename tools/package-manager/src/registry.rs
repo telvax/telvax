@@ -7,6 +7,8 @@
 //! packages/<name>-<version>.nvpkg   gzip-compressed tar: telvax.toml + src/**
 //! names.json                     every package with its newest version, for `tvpm search` over HTTP
 //! owners.json                    who may publish each name (the official registry, see `check`)
+//! caps/index.json                native capability names and their published versions
+//! caps/<name>-<version>.toml      a native package: type, target -> artifact, download URL
 //! ```
 //!
 //! The official registry is `telvax/registry`, served by GitHub Pages at [`DEFAULT_REGISTRY`].
@@ -21,6 +23,7 @@ use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::caps::NativeManifest;
 use crate::manifest::{Dependency, MANIFEST, Manifest, validate_name};
 
 /// The registry `tvpm` uses when neither `--registry` nor `TVPM_REGISTRY` names one: `telvax/registry`, served as static
@@ -103,6 +106,55 @@ pub trait Registry {
     fn versions(&self, name: &str) -> Result<Vec<IndexEntry>, String>;
     /// The package archive of `name` at `version`.
     fn download(&self, name: &str, version: &Version) -> Result<Vec<u8>, String>;
+    /// Every native capability manifest published as `name` (empty when there is none).
+    /// The default keeps registries that only carry `.tvx` packages unchanged.
+    fn capabilities(&self, name: &str) -> Result<Vec<NativeManifest>, String> {
+        let _ = name;
+        Ok(Vec::new())
+    }
+}
+
+/// `caps/index.json`: each native capability name with its published versions.
+fn parse_caps_index(text: &str) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    serde_json::from_str(text).map_err(|e| format!("invalid caps/index.json: {e}"))
+}
+
+/// Reads the capability manifests of `name` from a registry directory. `caps/index.json` lists the
+/// versions; without it, `caps/<name>-*.toml` files are used.
+fn dir_capabilities(root: &Path, name: &str) -> Result<Vec<NativeManifest>, String> {
+    let dir = root.join("caps");
+    let mut files: Vec<PathBuf> = Vec::new();
+    let index = dir.join("index.json");
+    if index.is_file() {
+        let text = std::fs::read_to_string(&index)
+            .map_err(|e| format!("cannot read {}: {e}", index.display()))?;
+        if let Some(versions) = parse_caps_index(&text)?.get(name) {
+            for version in versions {
+                files.push(dir.join(format!("{name}-{version}.toml")));
+            }
+        }
+    } else {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if path.extension().is_some_and(|x| x == "toml")
+                && fname.starts_with(&format!("{name}-"))
+            {
+                files.push(path);
+            }
+        }
+        files.sort();
+    }
+    let mut out = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let manifest = NativeManifest::parse(&text, Some(dir.clone()))?;
+        if manifest.package.name == name {
+            out.push(manifest);
+        }
+    }
+    Ok(out)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -218,6 +270,10 @@ impl Registry for DirRegistry {
         let file = self.package_file(name, version);
         std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))
     }
+
+    fn capabilities(&self, name: &str) -> Result<Vec<NativeManifest>, String> {
+        dir_capabilities(&self.root, name)
+    }
 }
 
 /// A registry served over HTTP(S) with the same layout (any static file host works).
@@ -261,6 +317,27 @@ impl Registry for HttpRegistry {
         removed(&self.versions(name)?, name, version)?;
         self.get(&format!("packages/{name}-{version}.nvpkg"))?
             .ok_or_else(|| format!("package `{name}` {version} is not in the registry"))
+    }
+
+    fn capabilities(&self, name: &str) -> Result<Vec<NativeManifest>, String> {
+        let Some(bytes) = self.get("caps/index.json")? else {
+            return Ok(Vec::new());
+        };
+        let index = parse_caps_index(&String::from_utf8_lossy(&bytes))?;
+        let mut out = Vec::new();
+        if let Some(versions) = index.get(name) {
+            for version in versions {
+                let path = format!("caps/{name}-{version}.toml");
+                let text = self
+                    .get(&path)?
+                    .ok_or_else(|| format!("{path} is missing from {}", self.base))?;
+                let manifest = NativeManifest::parse(&String::from_utf8_lossy(&text), None)?;
+                if manifest.package.name == name {
+                    out.push(manifest);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use semver::{Version, VersionReq};
+use telvax_pkg::caps;
 use telvax_pkg::manifest::{Dependency, MANIFEST, validate_name};
 use telvax_pkg::project::Change;
 use telvax_pkg::registry::{self, DirRegistry, Registry};
@@ -17,9 +18,11 @@ usage:
                                      for job and service)
   tvpm init                          create telvax.toml in the current directory
   tvpm add <name>[@req] [--path DIR] add a dependency (registry, or a local directory)
-  tvpm remove <name>                 remove a dependency
+  tvpm remove <name>                 remove a dependency, or an installed native capability
   tvpm lock                          resolve versions and write telvax.lock
   tvpm install                       lock (if needed) and download what is missing
+  tvpm install <name>[@version]      download and install a native capability (e.g. onnx-runtime)
+  tvpm caps                          list installed native capabilities and their versions
   tvpm update [name...]              move locked versions to the newest that fit (all, or just the named)
   tvpm tree                          print the dependency tree
   tvpm search <text>                 find packages by name or description
@@ -31,6 +34,9 @@ usage:
   tvpm check | run [fn] | serve [flags] | build [--serve | --bundle] [flags]
                                      install, then run the matching `telvax` command on the entry, or
                                      on a file of the package given first (`tvpm serve src/api.tvx`)
+
+Native capabilities are installed under $TELVAX_CAP_PATH/<target>/<name>-<version>/, or
+~/.telvax/caps/<target>/<name>-<version>/ when TELVAX_CAP_PATH is unset.
 
 The registry is a directory or an http(s) URL: --registry <where> or TVPM_REGISTRY, and
 https://telvax.github.io/registry (telvax/registry) when neither is given.";
@@ -126,6 +132,11 @@ fn run(mut args: Vec<String>, registry_spec: String) -> Res<()> {
             let name = args
                 .first()
                 .ok_or_else(|| String::from("usage: tvpm remove <name>"))?;
+            // An installed capability wins over a dependency with the same name, so
+            // `tvpm remove onnx-runtime` does what the RFC says.
+            if caps::is_installed(name) || caps::is_capability_name(name) {
+                return caps::remove_command(name);
+            }
             let project = current_project()?;
             let mut m = project.manifest.clone();
             if m.dependencies.remove(name).is_none() {
@@ -139,7 +150,12 @@ fn run(mut args: Vec<String>, registry_spec: String) -> Res<()> {
             let project = current_project()?;
             lock(&project, reg_ref)
         }
-        "install" => install(&current_project()?, reg_ref),
+        "install" => match args.first() {
+            // `tvpm install` (no name) is unchanged: it installs the project's dependencies.
+            Some(spec) => caps::install_command(reg_ref.ok_or("no registry configured")?, spec),
+            None => install(&current_project()?, reg_ref),
+        },
+        "caps" => caps::list_command(),
         "update" => update(&current_project()?, &args, reg_ref),
         "tree" => {
             print!("{}", current_project()?.tree()?);

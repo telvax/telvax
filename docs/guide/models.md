@@ -19,7 +19,7 @@ Install it with `tvpm`:
 
 ```sh
 tvpm install onnx-runtime            # latest compatible artifact for this target
-tvpm install onnx-runtime@1.31.0     # a specific version
+tvpm install onnx-runtime@1.32.0     # a specific version
 tvpm caps                            # list installed capabilities and versions
 tvpm remove onnx-runtime
 ```
@@ -35,7 +35,7 @@ library: tokenizers is pure Rust and stays in the core, so it works in the norma
 anything.
 
 The `<target>` directory is the Rust target triple of your binary (for example `aarch64-unknown-linux-gnu`), and
-`<version>` is the ONNX Runtime minor version `ort` was built for (`1.31.0` in this release); a different installed
+`<version>` is the ONNX Runtime minor version `ort` was built for (`1.32.0` in this release); a different installed
 version is still tried, and `ort` checks the library's own version before accepting it.
 
 ### The transitional static build
@@ -59,6 +59,10 @@ Intel Macs are not in the release: `ort` dropped its `x86_64-apple-darwin` prebu
 none in rc.15. With the normal binary, supply your own Intel ONNX Runtime dylib and point `TELVAX_CAP_PATH` at it; the
 static build above is no longer needed for that:
 
+> **Deprecated:** the separate `telvax-onnx` build is a transitional asset. It stays for one release and will then be
+> removed. Switch to the normal binary plus `tvpm install onnx-runtime`: it avoids the old static link, with its glibc
+> and libstdc++ compatibility problems, and downloads the runtime only for the platforms that use it. The
+> `ghcr.io/telvax/telvax:<version>-onnx` image remains during the transition.
 ```sh
 TELVAX_CAP_PATH=/path/to/libonnxruntime.dylib telvax run app.tvx main
 ```
