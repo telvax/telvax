@@ -135,7 +135,7 @@ COPY . .
 FROM builder AS test
 RUN telvax test .
 
-FROM gcr.io/distroless/base-nossl-debian12:nonroot
+FROM gcr.io/distroless/base-nossl-debian13:nonroot
 # Without OpenSSL, which the binary does not use (the libssl3 of cc-debian12 keeps CVEs that scanners flag); only
 # libgcc_s comes from the build.
 COPY --from=builder /lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
@@ -176,7 +176,7 @@ COPY . .
 FROM builder AS test
 RUN telvax test .
 
-FROM gcr.io/distroless/base-nossl-debian12:nonroot
+FROM gcr.io/distroless/base-nossl-debian13:nonroot
 # Without OpenSSL, which the binary does not use (the libssl3 of cc-debian12 keeps CVEs that scanners flag); only
 # libgcc_s comes from the build.
 COPY --from=builder /lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/
