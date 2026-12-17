@@ -405,25 +405,52 @@ mod enabled {
 
     /// Every path tried, in order: an explicit `TELVAX_CAP_PATH` (a library or a directory) first, then the
     /// per-target capability directory installed by `tvpm`.
+    /// Add the canonical library names plus any versioned library a capability package installed. A
+    /// capability is versioned (for example `libonnxruntime.so.1.32.0`) while `ort` only names the minor
+    /// version it was built for, so scanning the directory keeps installed packages discoverable.
     #[cfg(feature = "onnx-dynamic")]
-    fn library_paths() -> Vec<PathBuf> {
-        let names = library_names();
-        let mut paths: Vec<PathBuf> = Vec::new();
+    fn collect_library_paths(dir: &Path, names: &[String], paths: &mut Vec<PathBuf>) {
         let mut add = |p: PathBuf| {
             if !paths.contains(&p) {
                 paths.push(p);
             }
         };
+        for name in names {
+            add(dir.join(name));
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let mut found: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name().is_some_and(|n| {
+                            let s = n.to_string_lossy();
+                            s.starts_with("libonnxruntime") || s.starts_with("onnxruntime")
+                        })
+                })
+                .collect();
+            found.sort();
+            for p in found {
+                add(p);
+            }
+        }
+    }
+
+    /// Every path tried, in order: an explicit `TELVAX_CAP_PATH` (a library or a directory) first, then the
+    /// per-target capability directory installed by `tvpm`.
+    #[cfg(feature = "onnx-dynamic")]
+    fn library_paths() -> Vec<PathBuf> {
+        let names = library_names();
+        let mut paths: Vec<PathBuf> = Vec::new();
         if let Some(explicit) = std::env::var_os("TELVAX_CAP_PATH")
             && !explicit.is_empty()
         {
             let p = PathBuf::from(explicit);
             if p.is_dir() {
-                for name in &names {
-                    add(p.join(name));
-                }
-            } else {
-                add(p);
+                collect_library_paths(&p, &names, &mut paths);
+            } else if !paths.contains(&p) {
+                paths.push(p);
             }
         }
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
@@ -448,9 +475,7 @@ mod enabled {
                 dirs.extend(other);
             }
             for dir in dirs {
-                for name in &names {
-                    add(dir.join(name));
-                }
+                collect_library_paths(&dir, &names, &mut paths);
             }
         }
         paths
