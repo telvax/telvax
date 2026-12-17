@@ -1644,7 +1644,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::onnx::load",
         "std.onnx.load(path: Text) -> Result[OnnxModel, Text]",
-        "A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In the `telvax-onnx` build only (the release assets `telvax-onnx-*` for Linux and macOS arm64, the image tag `-onnx`, or `cargo install telvax_cli --features onnx`); in another build it is an error that says so. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.",
+        "A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In every build except `telvax-lite`: ONNX Runtime is loaded from the capability installed by `tvpm install onnx-runtime`, from `TELVAX_CAP_PATH` or `~/.telvax/caps/<target>/onnx-runtime-<version>/`. Without it the call is an `Err` naming that command. The static `onnx` feature keeps linking ONNX Runtime for the transitional `telvax-onnx` build. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.",
     ),
     f(
         "std::onnx::ints",
@@ -1664,12 +1664,12 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::tokenize::load",
         "std.tokenize.load(path: Text) -> Result[Tokenizer, Text]",
-        "A tokenizer from the `tokenizer.json` that Hugging Face models ship (WordPiece, BPE or unigram, with its normalization and special tokens), as `AutoTokenizer` loads it. In the build with the `onnx` feature only.",
+        "A tokenizer from the `tokenizer.json` that Hugging Face models ship (WordPiece, BPE or unigram, with its normalization and special tokens), as `AutoTokenizer` loads it. Available in every build except `telvax-lite`; tokenizers is pure Rust.",
     ),
     f(
         "std::tokenize::sentencepiece",
         "std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]",
-        "A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. In the build with the `onnx` feature only.",
+        "A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. Available in every build except `telvax-lite`; tokenizers is pure Rust.",
     ),
     f(
         "std::ml::grow_forest",
@@ -2265,7 +2265,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "std::onnx::OnnxModel",
-        "Made by `std.onnx.load(path)`: a model run by ONNX Runtime. In the build with the `onnx` feature only.",
+        "Made by `std.onnx.load(path)`: a model run by ONNX Runtime. Available in every build except `telvax-lite`.",
     ),
     (
         "std::onnx::OnnxValue",
@@ -2273,7 +2273,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "std::tokenize::Tokenizer",
-        "Made by `std.tokenize.load` or `std.tokenize.sentencepiece`: turns text into the ids a model takes, and back. In the build with the `onnx` feature only.",
+        "Made by `std.tokenize.load` or `std.tokenize.sentencepiece`: turns text into the ids a model takes, and back. Available in every build except `telvax-lite`; tokenizers is pure Rust.",
     ),
     (
         "std::tokenize::Encoding",
