@@ -7,28 +7,33 @@ named entities (BERT, DistilBERT) are packages written in Telvax over these two 
 
 ## The build
 
-`std.onnx` and `std.tokenize` link ONNX Runtime into the binary, so the default and `lite` builds leave them out: there,
-every function of the two modules is an error that says so. They are in the `telvax-onnx` build, which runs on the CPU.
-Each release has it for Linux (x86_64 and arm64), macOS (Apple silicon) and Windows (x86_64), as
-`telvax-onnx-<target>.tar.gz` with its `.sha256`, and as the image `ghcr.io/telvax/telvax:<version>-onnx` (or
-`latest-onnx`):
+Install the normal `telvax` binary (the one from [the install guide](install.md)) and then add the ONNX Runtime
+capability once, with `tvpm`:
 
 ```sh
-# the release assets: telvax-onnx-x86_64-unknown-linux-gnu, telvax-onnx-aarch64-unknown-linux-gnu,
-# telvax-onnx-aarch64-apple-darwin, telvax-onnx-x86_64-pc-windows-msvc
-curl -fsSLO https://github.com/telvax/telvax/releases/latest/download/telvax-onnx-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf telvax-onnx-x86_64-unknown-linux-gnu.tar.gz        # telvax and tvpm
-
-docker run --rm ghcr.io/telvax/telvax:latest-onnx --version
+tvpm install onnx-runtime          # the version that matches your telvax binary, for your platform
+tvpm caps                          # shows onnx-runtime 1.32.0 and its install path
 ```
 
-On Windows, the archive contains `telvax.exe` and `tvpm.exe`. The x86-64 builds require a CPU with the
+`std.onnx` and `std.tokenize` load that shared library at run time instead of linking it into the binary. Calling
+either module without the capability installed is a normal run-time error that names `tvpm install onnx-runtime`;
+it is not a build-time error. `telvax` and `telvax-lite` are the only executables you need. The library is installed
+under `~/.telvax/caps/<target>/onnx-runtime-<version>/`, or under `TELVAX_CAP_PATH` when set. `tvpm` downloads it over
+HTTPS, checks the `.sha256`, and refuses a library for another target or another ONNX Runtime minor version. See
+[the CLI reference](../reference/cli.md#native-capabilities).
+
+> **Deprecated:** the separate `telvax-onnx` build is a transitional asset. It stays for one release and will then be
+> removed. Switch to the normal binary plus `tvpm install onnx-runtime`: it avoids the old static link, with its glibc
+> and libstdc++ compatibility problems, and downloads the runtime only for the platforms that use it. The
+> `ghcr.io/telvax/telvax:<version>-onnx` image remains during the transition.
+
+The x86-64 builds require a CPU with the
 [x86-64-v3](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) instruction set (Haswell/Excavator or newer):
 that is the baseline of the prebuilt ONNX Runtime binaries used by `ort`.
 
-Intel Macs are not in the release: `ort` dropped its `x86_64-apple-darwin` prebuilt library in 2.0.0-rc.11 and still has
-none in rc.15. On an Intel Mac, build from source with the `onnx` feature (or supply your own Intel ONNX Runtime dylib
-and use ort's `load-dynamic` mode):
+Intel Macs have no published capability: `ort` dropped its `x86_64-apple-darwin` prebuilt library in 2.0.0-rc.11 and
+still has none in rc.15. On an Intel Mac, build from source with the `onnx` feature (or supply your own Intel ONNX
+Runtime dylib and use ort's `load-dynamic` mode):
 
 ```sh
 cargo install telvax_cli --features onnx

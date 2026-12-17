@@ -372,8 +372,11 @@ A registry is a directory or an `http(s)://` URL with the same layout:
 * `packages/<name>-<version>.nvpkg` is a gzip-compressed tar with `telvax.toml`, `src/**/*.tvx` and the `README.md` and `LICENSE*`
   files if there are any.
 * `names.json` lists each package with its newest usable version and its description, for `tvpm search`.
+* `caps/index.json` maps each native capability name to its published versions.
+* `caps/<name>-<version>.toml` is a native package: `type = "native"`, `[artifacts]` from target triple to asset
+  filename, and `[download]` with the official artifact URL. Every asset has a `.sha256` sidecar.
 
-Any static file host works.
+Any static file host works. Native capability artifacts are fetched over HTTPS, never plain HTTP.
 
 The **official registry** is [`telvax/registry`](https://github.com/telvax/registry), served at `https://telvax.github.io/registry`,
 and `tvpm` uses it when no other is given. `--registry <where>`, before or after the command, or `TVPM_REGISTRY` names another.
@@ -411,13 +414,23 @@ that reason.
   has that name. It does not lock or download: run `tvpm install`.
 
 `tvpm remove <name>`
-: Removes a dependency from `telvax.toml`.
+: Removes a dependency from `telvax.toml`. If `name` is an installed native capability (or a name with a `-`, such as
+  `onnx-runtime`), it removes the capability instead; see [Native capabilities](#native-capabilities).
 
 `tvpm lock`
 : Resolves the versions and writes `telvax.lock`. It prints each locked package.
 
 `tvpm install`
 : Locks if `telvax.lock` is missing or does not match `telvax.toml`, then downloads the registry packages that are not installed.
+  This form takes no name and is unchanged.
+
+`tvpm install <name>[@version]`
+: Installs a native capability from the registry: `tvpm install onnx-runtime` picks the newest version for this target,
+  and `tvpm install onnx-runtime@1.32.0` picks that one. It prints the installed version and path. It needs no
+  `telvax.toml`; `--registry` (or `TVPM_REGISTRY`) selects the registry.
+
+`tvpm caps`
+: Lists the installed native capabilities with their versions, target triples and paths.
 
 `tvpm update [name...]`
 : Moves the locked versions to the newest that fit. With names, only those registry packages move, and the others stay where
@@ -462,6 +475,49 @@ that reason.
   package named first (`tvpm serve src/api.tvx`), with the rest of the words as arguments. `run` without a function calls
   `main`. `build --serve` and `build --bundle` make the binaries of `telvax build`. `tvpm` starts the `telvax` next to it, or the one in `TELVAX_BIN`, or
   the one in `PATH`.
+
+### Native capabilities
+
+A native capability is an optional shared library that a normal `telvax` binary loads at run time. The first one is
+`onnx-runtime`, which `std.onnx` needs; without it, that module returns an error naming `tvpm install onnx-runtime`.
+A capability is not a `.tvx` dependency: it is installed once per user, not into a project.
+
+```sh
+tvpm install onnx-runtime          # newest version for this target
+tvpm install onnx-runtime@1.32.0   # a specific version
+tvpm caps                          # what is installed
+tvpm remove onnx-runtime
+```
+
+The install goes to `$TELVAX_CAP_PATH/<target>/<name>-<version>/`, or `~/.telvax/caps/<target>/<name>-<version>/`
+when that variable is unset; `<target>` is the Rust target triple of the running binary (`TELVAX_TARGET` can override
+it for cross-installs). The executable finds the library through `TELVAX_CAP_PATH` or that same default.
+
+A capability is published in the registry as `caps/<name>-<version>.toml`:
+
+```toml
+[package]
+name = "onnx-runtime"
+version = "1.32.0"
+type = "native"
+onnx-runtime = "1.32"              # the ONNX Runtime minor version the binary expects
+
+[download]
+url = "https://github.com/microsoft/onnxruntime/releases/download/v{version}/"
+
+[artifacts]
+x86_64-unknown-linux-gnu = "libonnxruntime.so.1.32.0"
+aarch64-apple-darwin = "libonnxruntime.1.32.0.dylib"
+```
+
+`{version}` and `{target}` in `url` are expanded. The named file and its `.sha256` sidecar are downloaded over HTTPS
+and the install is refused on a checksum mismatch. A registry directory can keep the files next to the manifest (a
+relative `url` then resolves against `caps/`), which is how the test fixture works without a network.
+
+Before downloading, `tvpm` checks two things. The manifest must have an artifact for the current target; otherwise it
+prints the target it was asked for and the ones that exist. Its `onnx-runtime` minor version must be the one the binary
+was built against (1.32 for this release); otherwise the error names both versions. There is no opt-out: native code is
+trusted code, so the artifact must come from the official registry and its checksum must match.
 
 ### `telvax.toml`
 
