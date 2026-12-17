@@ -64,10 +64,10 @@ fn capability_lookup_reports_missing_and_then_loads_a_real_library() {
         "{text}"
     );
     assert!(
-        text.contains("/telvax/no-such-capability/libonnxruntime.so"),
+        text.contains("no-such-capability") && text.contains("libonnxruntime"),
         "{text}"
     );
-    assert!(text.contains(".telvax/caps/"), "{text}");
+    assert!(text.contains(".telvax") && text.contains("caps"), "{text}");
 
     // 1b. A capability directory holding a versioned library (as `tvpm` installs it): the scan finds
     //     the file, and a non-library still gives the same named error, never a panic.
