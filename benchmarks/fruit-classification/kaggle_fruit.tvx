@@ -1,0 +1,140 @@
+# Fruit classification — the Kaggle TensorFlow notebook, ported to Telvax.
+#
+# Script mode (RFC 0034): no `let`, no `var`, no `?`, no `type` blocks and no return-type
+# annotations. Fallible calls propagate implicitly; bare assignments carry the values.
+#
+# What maps to the Python notebook:
+#   * the frozen MobileNetV2 backbone -> an ONNX graph with a "features" output;
+#   * tfi.convert_image_dtype + resize -> std.image.load/resize/normalize (ImageNet mean/std);
+#   * the Dense/softmax head + keras_tuner RandomSearch -> std.learn.linear logistic heads
+#     trained over a small grid, keeping the best by validation accuracy;
+#   * precision/recall/F1/classification_report -> std.ml;
+#   * show_images -> a per-class count table (Telvax has no plotting);
+#   * model.save(head, "head.tvmodel") + POST /predict -> the same serving path.
+#
+# What has no equivalent yet: training/fine-tuning the CNN itself. std.nn is RFC-gated;
+# this is transfer learning with a frozen backbone, which is what the notebook's backbone
+# analysis converged on anyway (MobileNetV2, trainable=False).
+
+import http.Status
+from onnx import OnnxModel
+from learn.linear import fit_logistic, predict_logistic, sparse_rows
+
+IMAGE_SIZE = 160
+MEAN = [0.485, 0.456, 0.406]
+STD = [0.229, 0.224, 0.225]
+CLASS_NAMES = ["apple", "banana", "grape", "mango", "strawberry"]
+
+fn preprocess(path):
+    img = image.load(path)
+    small = image.resize(img, IMAGE_SIZE, IMAGE_SIZE)
+    x = image.normalize(small, MEAN, STD)
+    Ok(tensor.to_vec(x))
+
+fn features(model: OnnxModel, pixels: List[Float]):
+    value = onnx.floats(pixels, [1, 160, 160, 3])
+    out = model.run({"input": value})
+    Ok(out.get("features").unwrap().floats())
+
+fn labels_of(t: Frame):
+    ys = []
+    for r in t.rows():
+        ys.push(r.get("label").unwrap().as_text().unwrap())
+    ys
+
+fn extract(model: OnnxModel, t: Frame):
+    out = []
+    for r in t.rows():
+        px = preprocess(r.get("file").unwrap().as_text().unwrap())
+        out.push(features(model, px))
+    Ok(out)
+
+fn count_of(ys: List[Text], name: Text):
+    ys.count(y => y == name)
+
+# The notebook's keras_tuner RandomSearch over the head: a small grid of C and iteration
+# counts, fitted on train and ranked on validation accuracy. The CNN weights stay frozen.
+fn tune(x_train: Sparse, y_train: List[Text], x_valid: Sparse, y_valid: List[Text]):
+    candidates = []
+    for c in [0.1, 1.0, 10.0]:
+        for it in [100.0, 200.0, 400.0]:
+            h = fit_logistic(x_train, y_train, c, int(it))
+            p = predict_logistic(h, x_valid)
+            acc = ml.accuracy(y_valid, p)
+            candidates.push([acc, c, it])
+    Ok(candidates.max_by(x => x.get(0).unwrap()).unwrap())
+
+fn main(train_csv = "train.csv", valid_csv = "valid.csv", test_csv = "test.csv", backbone = "backbone.onnx", out = "telvax_result.json"):
+    train = frame.read_csv(train_csv)
+    valid = frame.read_csv(valid_csv)
+    test = frame.read_csv(test_csv)
+    model = onnx.load(backbone)
+
+    y_train = labels_of(train)
+    y_valid = labels_of(valid)
+    y_test = labels_of(test)
+
+    print("Class distribution (train / valid / test)")
+    for name in CLASS_NAMES:
+        print(f"  {name}: {count_of(y_train, name)} / {count_of(y_valid, name)} / {count_of(y_test, name)}")
+
+    x_train = sparse_rows(extract(model, train))
+    x_valid = sparse_rows(extract(model, valid))
+    x_test = sparse_rows(extract(model, test))
+
+    # Baseline head: the notebook's MobileNetV2Baseline (GAP -> Dropout -> Dense/softmax),
+    # with the frozen backbone and a single fixed head.
+    baseline = fit_logistic(x_train, y_train, 1.0, 200)
+    bp = predict_logistic(baseline, x_test)
+    baseline_acc = ml.accuracy(y_test, bp)
+    baseline_pre = ml.precision(y_test, bp, "macro")
+    baseline_rec = ml.recall(y_test, bp, "macro")
+    baseline_f1 = ml.f1(y_test, bp, "macro")
+
+    # Best head from the grid search.
+    best = tune(x_train, y_train, x_valid, y_valid)
+    valid_acc = best.get(0).unwrap()
+    best_c = best.get(1).unwrap()
+    best_iter = int(best.get(2).unwrap())
+    head = fit_logistic(x_train, y_train, best_c, best_iter)
+    predicted = predict_logistic(head, x_test)
+
+    acc = ml.accuracy(y_test, predicted)
+    pre = ml.precision(y_test, predicted, "macro")
+    rec = ml.recall(y_test, predicted, "macro")
+    f1 = ml.f1(y_test, predicted, "macro")
+    rep = ml.classification_report(y_test, predicted)
+
+    print(f"Best head: C={best_c} iterations={best_iter} validation_accuracy={valid_acc:.6f}")
+    print(f"{'':12} | {'Baseline':>10} | {'Best':>10}")
+    print(f"{'accuracy':12} | {baseline_acc:10.6f} | {acc:10.6f}")
+    print(f"{'precision':12} | {baseline_pre:10.6f} | {pre:10.6f}")
+    print(f"{'recall':12} | {baseline_rec:10.6f} | {rec:10.6f}")
+    print(f"{'f1':12} | {baseline_f1:10.6f} | {f1:10.6f}")
+
+    json_text = f"""{{\n  \"best\": {{\n    \"C\": {best_c},\n    \"iterations\": {best_iter},\n    \"validation_accuracy\": {valid_acc}\n  }},\n  \"accuracy\": {acc},\n  \"precision_macro\": {pre},\n  \"recall_macro\": {rec},\n  \"f1_macro\": {f1},\n  \"baseline\": {{\n    \"accuracy\": {baseline_acc},\n    \"precision_macro\": {baseline_pre},\n    \"recall_macro\": {baseline_rec},\n    \"f1_macro\": {baseline_f1}\n  }},\n  \"labels\": {json.stringify(y_test)},\n  \"predictions\": {json.stringify(predicted)},\n  \"classification_report\": {json.stringify(rep)}\n}}"""
+    model.save(head, "head.tvmodel")
+    fs.write(out, json_text)
+    print(f"wrote {out} and head.tvmodel; test accuracy {acc:.6f}")
+    Ok(out)
+
+serve:
+    on_start: [load_assets]
+
+ASSETS = []
+HEADS = []
+
+fn load_assets():
+    ASSETS.push(onnx.load("backbone.onnx"))
+    HEADS.push(model.load("head.tvmodel"))
+    Ok(())
+
+@endpoint(POST, "/predict")
+fn predict(req):
+    model = onnx.load("backbone.onnx")
+    head = HEADS.get(0).unwrap()
+    path = req.path
+    px = preprocess(path)
+    feat = features(model, px)
+    labels = predict_logistic(head, sparse_rows([feat]))
+    Ok({"path": path, "label": labels.get(0).unwrap()})
