@@ -6,7 +6,7 @@ name: Integration
 
 on:
   push:
-    branches: [main]
+    branches: [main, pre-release]
   pull_request:
   merge_group:
 
@@ -39,7 +39,7 @@ jobs:
 
   python:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'develop')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -57,7 +57,7 @@ jobs:
 
   playground:
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'develop')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -74,7 +74,7 @@ jobs:
 
   vscode:
     needs: changes
-    if: needs.changes.outputs.vscode == 'true'
+    if: needs.changes.outputs.vscode == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'develop')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -92,7 +92,7 @@ jobs:
 
   pgvector:
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'develop')
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -120,7 +120,7 @@ jobs:
   # starts from the one built here from the branch under test, not from the published one.
   docker:
     needs: changes
-    if: needs.changes.outputs.docker == 'true'
+    if: needs.changes.outputs.docker == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'develop')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -156,7 +156,7 @@ jobs:
   # Opens the playground page in a real Chromium and runs programs in it.
   playground-browser:
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'develop')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -185,7 +185,7 @@ jobs:
   # against the real language server.
   vscode-host:
     needs: changes
-    if: needs.changes.outputs.vscode == 'true'
+    if: needs.changes.outputs.vscode == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'develop')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

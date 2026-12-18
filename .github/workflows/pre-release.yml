@@ -1,0 +1,42 @@
+name: Pre-release
+
+# Cuts a `-rc.N` tag from the `pre-release` branch. The tag triggers `release.yml`, which builds and
+# publishes the assets and marks them as a pre-release. `releases/latest` keeps pointing at the stable
+# release, so end users are unaffected. Install one by version: `... | sh -s -- 1.1.0-rc.1`.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to tag, for example 1.1.0-rc.1"
+        required: true
+        type: string
+      ref:
+        description: "Branch or SHA to tag"
+        required: false
+        default: pre-release
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Validate version
+        run: |
+          V="${{ inputs.version }}"
+          case "$V" in *-rc.*) ;; *) echo "::error::version must end in -rc.N"; exit 1 ;; esac
+          if git rev-parse "refs/tags/v$V" >/dev/null 2>&1; then
+            echo "::error::tag v$V already exists"; exit 1
+          fi
+      - name: Tag and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v${{ inputs.version }}" -m "Telvax ${{ inputs.version }} pre-release"
+          git push origin "v${{ inputs.version }}"
