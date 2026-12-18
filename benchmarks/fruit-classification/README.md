@@ -2,6 +2,12 @@
 
 # Fruit classification: from the Kaggle notebook to Telvax
 
+## Kaggle notebook (Telvax only)
+
+[`kaggle.ipynb`](kaggle.ipynb) is the Kaggle version of the original TensorFlow notebook. Every code cell is a shell command: it installs the normal `telvax` binary plus `tvpm install onnx-runtime`, builds the CSVs from `/kaggle/input/fruits-classification/Fruits Classification/`, and runs [`kaggle_fruit.tvx`](kaggle_fruit.tvx) in script mode. It writes `telvax_result.json` with the same accuracy/precision/recall/F1 and classification report as the Python notebook, plus a Baseline vs Best table.
+
+The frozen MobileNetV2 backbone is transfer learning (`trainable=False`); training or fine-tuning the CNN itself is not available yet because `std.nn` is RFC-gated. The small frozen CNN asset from the release keeps the notebook fast; an optional cell shows how to export the real MobileNetV2 to ONNX once.
+
 The notebook freezes MobileNetV2 (`MobileNetV2(weights="imagenet", include_top=False,
 trainable=False)`), runs every image through it, trains a Dense/softmax head on the pooled
 features, reports accuracy/precision/recall/F1/`classification_report`, and serves
