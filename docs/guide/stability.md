@@ -1,3 +1,21 @@
+## Branches and releases
+
+Telvax uses three long-lived branches, with a progressively more expensive CI gate so day-to-day work is fast:
+
+| Branch | Gate | Purpose |
+|---|---|---|
+| `develop` | formatting + `cargo check` (a few minutes) | everyday work; merge small PRs here |
+| `pre-release` | the full fast gate, plus slow jobs on every push | integration and `-rc.N` pre-releases |
+| `main` | merge queue (full CI on the merged result) | stable releases only |
+
+Promote from `develop` to `pre-release` with a PR when a group of changes is ready for real testing. Cut a pre-release from `pre-release` with **Actions → Pre-release → Run workflow**, giving a version such as `1.1.0-rc.1`. That builds and publishes test binaries; `releases/latest` stays on the stable release. Install one with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.sh | sh -s -- 1.1.0-rc.1
+```
+
+Every Sunday at 23:00 Brasília (Monday 02:00 UTC), a workflow opens a `pre-release` → `main` PR if there are changes and puts it in the merge queue. It does nothing when the branches are equal, so the queue is not used unnecessarily. The weekly stable release runs Monday 07:00 UTC (04:00 Brasília), after that merge. A PR can still be promoted manually at any time by opening the same PR and enqueueing it.
+
 # Syntax stability
 
 This page is about the language. What else 1.0 keeps (the command line, the JSON outputs, the files, the platforms) is in
