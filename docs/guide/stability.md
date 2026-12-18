@@ -8,7 +8,7 @@ Telvax uses three long-lived branches, with a progressively more expensive CI ga
 | `pre-release` | the full fast gate, plus slow jobs on every push | integration and `-rc.N` pre-releases |
 | `main` | merge queue (full CI on the merged result) | stable releases only |
 
-Promote from `develop` to `pre-release` with a PR when a group of changes is ready for real testing. Cut a pre-release from `pre-release` with **Actions → Pre-release → Run workflow**, giving a version such as `1.1.0-rc.1`. That builds and publishes test binaries; `releases/latest` stays on the stable release. Install one with:
+Promote from `develop` to `pre-release` with a PR when a group of changes is ready for real testing. Cut a pre-release from `pre-release` with `scripts/cut-prerelease.sh 1.1.0-rc.1` (or **Actions → Pre-release → Run workflow** once that workflow is on the default branch). That builds and publishes test binaries; `releases/latest` stays on the stable release. Install one with:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.sh | sh -s -- 1.1.0-rc.1
