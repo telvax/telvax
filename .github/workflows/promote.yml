@@ -1,0 +1,56 @@
+name: Weekly promotion
+
+# Promotes a validated `pre-release` to `main` every Sunday at 23:00 Brasília (Monday 02:00 UTC),
+# just before the weekly stable release (Monday 07:00 UTC). The branch only ever contains changes that
+# already passed the full `pre-release` gate, so enqueueing automatically is safe. No-op when the two
+# branches are equal, so the merge queue is not used when there is nothing to ship.
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: weekly-promotion
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Open or find the promotion pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch origin main pre-release
+          if git diff --quiet origin/main...origin/pre-release; then
+            echo "pre-release has no changes to promote"
+            exit 0
+          fi
+          number=$(gh pr list --base main --head pre-release --state open --json number -q '.[0].number')
+          if [ -z "$number" ]; then
+            number=$(gh pr create --base main --head pre-release \
+              --title "release: weekly promotion from pre-release" \
+              --body "Automated promotion of the validated \`pre-release\` branch. The full CI gate already ran there; this PR only enters the merge queue for final verification before the weekly stable release." \
+              --json number -q .number)
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+        id: pr
+      - name: Enqueue into the merge queue
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          id=$(gh api graphql \
+            -f query='query { repository(owner: "telvax", name: "telvax") { pullRequest(number: '$PR') { id } } }' \
+            -q .data.repository.pullRequest.id)
+          gh api graphql \
+            -f query='mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { state position } } }' \
+            -f id="$id"
