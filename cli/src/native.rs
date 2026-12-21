@@ -9,10 +9,42 @@ mod imp {
     };
     use telvax_mlir::JitValue;
 
+    /// Print a compact list of the source constructs the native backend refused. Each lowering
+    /// error carries a `construct: ...` note and the function it came from, so users can see
+    /// exactly what to rewrite (or leave on the interpreter path) without reading full IR dumps.
     fn report(err: telvax_codegen::BuildError, file: &str) -> CliError {
         if let telvax_codegen::BuildError::Diagnostics(diags) = &err {
             let src = std::fs::read_to_string(file).unwrap_or_default();
             eprint!("{}", telvax_diagnostics::render(file, &src, diags, false));
+            let mut rejected: Vec<(usize, String, String)> = Vec::new();
+            for d in diags {
+                let Some(construct) = d
+                    .notes
+                    .iter()
+                    .find_map(|n| n.strip_prefix("construct: "))
+                else {
+                    continue;
+                };
+                let function = d
+                    .notes
+                    .iter()
+                    .find_map(|n| n.strip_prefix("in function `"))
+                    .map(|n| n.trim_end_matches('`').to_string())
+                    .unwrap_or_else(|| "<module>".into());
+                let line = src[..d.span.start.min(src.len())]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count()
+                    + 1;
+                rejected.push((line, function, construct.to_string()));
+            }
+            if !rejected.is_empty() {
+                eprintln!("\nnative build refused {} construct(s):", rejected.len());
+                for (line, function, construct) in rejected {
+                    eprintln!("  {file}:{line} in `{function}`: {construct}");
+                }
+                eprintln!("rewrite these constructs or run the program with `telvax run`.");
+            }
             if diags.iter().any(|d| d.message.contains("native table")) {
                 eprintln!(
                     "note: this program stays on the interpreter path; run it with `telvax run`"

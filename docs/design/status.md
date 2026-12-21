@@ -120,3 +120,19 @@ M-series laptop. Things that could not be exercised on this hardware are called 
 * PTX and StableHLO output have not been executed on NVIDIA or TPU hardware.
 
 * RFC 0034 (script mode) is implemented: bare assignment declares a binding, `Result` values propagate implicitly inside `Result` functions (explicit `?` still works and is required in non-`Result` code), `std.frame.read_csv`/`rows`/`column` read dynamic CSV, untyped/`Value` endpoint payloads accept JSON, `OnnxModel.save` delegates to `std.model.save`, and `std.json.stringify` accepts `Frame`/`Value`/`Map`. `frame.column` yields `List[Value]` rather than a statically inferred `List[T?]` when the frame's path is a variable. See `benchmarks/fruit-classification/classify_script.tvx`.
+
+## Decisions on the native backend and the interpreter
+
+### Bytecode interpreter (issue #455)
+
+Decision in 1.0: **do not build a bytecode interpreter before growing the native subset.** The
+tree walker already compiles a function body to a closure on first use for the serving path (see
+section 4, "Speed"), so a second dispatch loop would not remove the cost measured there, which is
+`Value` allocation and `std` glue rather than AST traversal. The numeric loops a bytecode VM would
+speed up are the ones `telvax build` already lowers through MLIR/LLVM, and growing that subset gives
+a larger win than a faster interpreter that cannot change tensor layouts or types. Keeping one
+execution model for the debugger, profiler, coverage, step limits and the REPL is worth more than an
+unmeasured dispatch optimisation. Revisit with a workload where dispatch dominates *and* the native
+backend cannot lower the hot function; that measurement, not a hunch, would justify a second code
+path.
+
