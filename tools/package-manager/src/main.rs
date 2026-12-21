@@ -92,6 +92,10 @@ fn run(mut args: Vec<String>, registry_spec: String) -> Res<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    if args[0] == "--version" || args[0] == "-V" {
+        println!("tvpm {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let cmd = args.remove(0);
     let reg = Some(registry::open(&registry_spec));
     let reg_ref = reg.as_deref();
