@@ -1220,6 +1220,10 @@ pub enum Native {
     Upload(Arc<UploadInfo>),
     /// The rest of the chain, the `next` of a `@middleware` function.
     Next(NextFn),
+    /// A `Tensor[f32, ..]` whose elements live on a GPU buffer (RFC 0038, #592). It is a native
+    /// object, not a host tensor: passing it to an API that expects a tensor needs `to_host`.
+    #[cfg(feature = "gpu")]
+    DeviceTensor(Arc<crate::device_tensor::DeviceTensor>),
 }
 
 /// `std.random.Generator.new(seed)`: xoshiro256** (Blackman and Vigna, 2018) with the state filled by

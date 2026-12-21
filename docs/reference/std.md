@@ -1138,6 +1138,22 @@ std.tensor.to_vec(t: Tensor[T, dims]) -> List[T]
 
 The elements, row by row, as a list.
 
+#### `std.tensor.to_device`
+
+```text
+std.tensor.to_device(t: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Copies an f32 tensor to the GPU once and keeps it there. Later `std.tensor` calls with this result run their kernels on the device buffer; no operand or intermediate is copied back to the host. Needs a build with the `gpu` feature (#592).
+
+#### `std.tensor.to_host`
+
+```text
+std.tensor.to_host(t: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+The one explicit device-to-host copy of a tensor made by `to_device`. Pass a device tensor to any other API (a model, a table, JSON) only after this call: there is no implicit copy.
+
 #### `std.tensor.add`
 
 ```text

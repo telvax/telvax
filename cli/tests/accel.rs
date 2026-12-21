@@ -31,6 +31,37 @@ fn emits_stablehlo() {
     assert!(out.contains("func.func @layer") && out.contains("stablehlo.dot_general"));
 }
 
+#[test]
+fn emits_device_kernel_manifest() {
+    let src = r#"
+fn net(a: Tensor[f32, 4, 4], b: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
+    std.tensor.add(std.tensor.to_device(a), std.tensor.to_device(b))
+
+fn bad(a: Tensor[f32, 4]) -> Tensor[f32, 4]:
+    std.tensor.ln(std.tensor.to_device(a))
+"#;
+    let dir = std::env::temp_dir().join(format!("telvax-device-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("device.tvx");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(TELVAX)
+        .args(["build", file.to_str().unwrap(), "--emit", "device"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stderr}");
+    assert!(stdout.contains("add_f32"), "{stdout}");
+    assert!(stdout.contains("transfers: to_device"), "{stdout}");
+    assert!(
+        stderr.contains("`std::tensor::ln` has no device kernel"),
+        "{stderr}"
+    );
+}
+
 #[cfg(feature = "llvm")]
 #[test]
 fn emits_ptx() {

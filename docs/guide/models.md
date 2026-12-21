@@ -137,6 +137,60 @@ fn main() -> Result[Text, Text]:
   vocab)` reads a SentencePiece model, as MarianMT has. `encode(text)` gives the `ids()`, `tokens()`, `offsets()` and
   `words()`, and `decode(ids)` turns ids into text.
 
+## Device-resident tensors and Telvax's own kernels
+
+`std.onnx` runs a whole model through a provider (RFC 0038). For arithmetic written in Telvax itself,
+a tensor can also stay on the GPU from one operation to the next. This needs a build with the `gpu`
+feature (`wgpu`: Vulkan on Linux and Windows, Metal on macOS, DirectX where available):
+
+```telvax
+fn forward(a: Tensor[f32, 4, 4], b: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
+    let x = std.tensor.to_device(a)          # the one host-to-device copy
+    let y = std.tensor.to_device(b)
+    std.tensor.matmul(std.tensor.scale(std.tensor.add(x, y), 0.5), y)
+```
+
+`to_device` gives a tensor whose elements live in a device buffer. The native value records its
+shape, the device that owns the buffer and a device address (an opaque handle for a buffer Telvax
+allocated, or a real CUDA/DLPack pointer for one it adopted). Cloning shares the buffer. The
+kernels below keep operands and results on that buffer; a chained expression keeps its
+intermediates there too:
+
+| Operation | Kernel |
+|---|---|
+| `std.tensor.add`, `std.tensor.mul` | one `f32` per output element, element-wise |
+| `std.tensor.scale` | every element times a scalar |
+| `std.tensor.matmul` | row-major `[M, K] x [K, N]` (or `[K]`), tiled `f32` product |
+| `std.tensor.sub`, `div`, `relu`, `sigmoid`, `softmax` | also available on device buffers |
+
+The interpreter on host buffers is the correctness reference: for the same seed the device result
+agrees with it to single-precision tolerance (the CPU path accumulates in `f64`, the device kernels
+in `f32`). Run the tests with `cargo test -p telvax_runtime --features gpu --test device_tensor`.
+
+### Device-copy rules
+
+* **`to_device` and `to_host` are the only transfers.** A kernel never copies an operand or an
+  intermediate through the host. `telvax build --emit device` prints the kernels and transfers a
+  program needs, and names the `std.tensor` call that made a function unsupported.
+* **No implicit copy into another API.** A device tensor is a native object, not a host `Tensor`.
+  Pass it to a model, a table or JSON only after `std.tensor.to_host(t)`, which is the one explicit
+  device-to-host copy. `std.onnx.from_tensor` wraps a host f32 tensor without copying; it does not
+  adopt a device tensor.
+* **Foreign pointers are carried, not changed.** `Tensor.__cuda_array_interface__` in the Python
+  bridge and CUDA DLPack capsules keep the pointer, device and shape of a buffer owned elsewhere.
+  Telvax does not run kernels on a buffer it did not allocate and does not silently copy it to the
+  host: copy explicitly first. This is the same rule CPU DLPack imports already follow.
+* **Vulkan covers NVIDIA and AMD.** On Windows and Linux the wgpu Vulkan backend runs the kernels on
+  both vendors' GPUs. `cuda_array_interface` is NVIDIA-only; AMD interop goes through DLPack or
+  Vulkan. There is no ROCm kernel path until a supported AMD GPU and distribution are chosen (the
+  Radeon RX 5600 XT / gfx1010 is outside MIGraphX's supported list). RFC 0038's model providers
+  stay in `std.onnx`: this section is about Telvax's own tensor kernels, not model inference.
+
+`telvax build --emit ptx` (with LLVM) emits the equivalent PTX kernels for the CUDA driver API,
+and reports every `std.tensor` operation it has no kernel for. The native CPU backend cannot own a
+device buffer, so a function using `to_device`/`to_host` reports that construct as unsupported and
+stays on the interpreter path; see `docs/design/open-issues.md`.
+
 ## The packages
 
 | Package | What it does | Checked against |

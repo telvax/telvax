@@ -16,3 +16,7 @@ telvax_hir = { path = "../compiler/semantic" }
 telvax_parser = { path = "../compiler/parser" }
 telvax_runtime = { path = "../runtime" }
 serde_json = "1"
+
+[features]
+# Run the device-kernel benchmark against the GPU runtime (Vulkan/Metal/DirectX).
+gpu = ["telvax_runtime/gpu"]
