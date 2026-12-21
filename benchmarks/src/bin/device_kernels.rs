@@ -127,17 +127,20 @@ fn mm(t: Tensor[f32, 256, 256]) -> Tensor[f32, 256, 256]:
     let n = 256;
     let i = load_with_caps(SRC);
     let provider = std::env::var("TELVAX_ONNX_PROVIDER").unwrap_or_else(|_| "cpu".to_string());
-    let m = match i.call(
-        "load",
-        vec![Value::str(model.to_string_lossy()), Value::str(provider.clone())],
-    ) {
+    let m = match i
+        .call(
+            "load",
+            vec![Value::str(model.to_string_lossy()), Value::str(provider.clone())],
+        )
+        .expect("std.onnx.load call")
+    {
         Value::Ok(v) => *v,
         other => panic!("std.onnx.load({provider}) failed: {other:?}"),
     };
     let arg = || vec![Value::Tensor(Arc::new(TensorVal::from_f32(vec![n, n], a.to_vec())))];
 
     let t0 = Instant::now();
-    let host = match i.call("mm", arg()) {
+    let host = match i.call("mm", arg()).expect("interpreter mm call") {
         Value::Tensor(t) => t.to_f32_vec(),
         other => panic!("interpreter mm failed: {other:?}"),
     };
@@ -152,7 +155,7 @@ fn mm(t: Tensor[f32, 256, 256]) -> Tensor[f32, 256, 256]:
     let t0 = Instant::now();
     let mut run_args = vec![m];
     run_args.extend(arg());
-    let out = i.call("run", run_args);
+    let out = i.call("run", run_args).expect("std.onnx.run_batch call");
     let onnx_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let onnx = match out {
         Value::Ok(v) => match *v {
