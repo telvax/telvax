@@ -3525,6 +3525,14 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
                 v.reverse();
                 Ok(Value::Unit)
             }
+            // The checker desugars `xs.slice(a, b)` to `std.iter.slice(xs, a, b)`, but a direct
+            // method call can still reach here (dynamic values, hand-written HIR, other front
+            // ends). Dispatching it keeps the runtime in step with the checker's List methods.
+            "slice" => {
+                let items = v.snapshot();
+                let (from, to) = slice_bounds(items.len(), arg(&args, 0)?, arg(&args, 1)?)?;
+                Ok(Value::vec(items[from..to].to_vec()))
+            }
             _ => err(format!("List has no method `{name}`")),
         },
         Value::Enum(e) if e.name == "Option" => match name {
@@ -4502,6 +4510,23 @@ fn json_method(j: &serde_json::Value, name: &str, args: &[Value]) -> Res {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn list_slice_method_uses_the_same_bounds_as_std_iter_slice() {
+        let xs = Value::vec(vec![
+            Value::Int(10),
+            Value::Int(20),
+            Value::Int(30),
+            Value::Int(40),
+        ]);
+        let got =
+            super::call_method(&xs, "slice", vec![Value::Int(1), Value::Int(3)].into()).unwrap();
+        assert_eq!(got.to_json(), serde_json::json!([20, 30]));
+        // Negative indices count from the end, as in `std.iter.slice`.
+        let got =
+            super::call_method(&xs, "slice", vec![Value::Int(-2), Value::Int(-1)].into()).unwrap();
+        assert_eq!(got.to_json(), serde_json::json!([30]));
+    }
+
     #[test]
     fn a_log_line_in_a_request_has_its_trace_and_request_ids() {
         let mut outside = vec![("k".to_string(), "v".to_string())];
