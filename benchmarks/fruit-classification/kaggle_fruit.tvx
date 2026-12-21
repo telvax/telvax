@@ -65,9 +65,9 @@ fn tune(x_train: Sparse, y_train: List[Text], x_valid: Sparse, y_valid: List[Tex
     Ok(candidates.max_by(x => x.get(0).unwrap()).unwrap())
 
 fn main(train_csv = "train.csv", valid_csv = "valid.csv", test_csv = "test.csv", backbone = "backbone.onnx", out = "telvax_result.json"):
-    train = frame.read_csv(train_csv)
-    valid = frame.read_csv(valid_csv)
-    test = frame.read_csv(test_csv)
+    train = frame.read_csv(train_csv, ["file", "label"])
+    valid = frame.read_csv(valid_csv, ["file", "label"])
+    test = frame.read_csv(test_csv, ["file", "label"])
     model = onnx.load(backbone)
 
     y_train = labels_of(train)

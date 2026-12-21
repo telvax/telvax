@@ -1742,10 +1742,10 @@ The names of the frame's columns, in order. Needs no capability.
 #### `std.frame.read_csv`
 
 ```text
-std.frame.read_csv(path: Text) -> Result[Frame, Text]
+std.frame.read_csv(path: Text, columns: List[Text] = []) -> Result[Frame, Text]
 ```
 
-Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.
+Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. The optional `columns` states the header the file must have; when the first row is data instead of a header, the `Err` names those columns and the row that was found, instead of failing later on a missing field. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.
 
 #### `std.frame.rows`
 

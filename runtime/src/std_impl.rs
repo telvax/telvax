@@ -1492,13 +1492,26 @@ pub(crate) fn call_function(
         )),
         "std::frame::read_csv" => {
             let path = want_str(&args[0])?;
-            Ok(match crate::table::frame_read_csv(&path) {
-                Ok(batch) => Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
-                    schema: String::new(),
-                    batch,
-                })))),
-                Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
-            })
+            let columns = if args.len() > 1 {
+                let mut names = Vec::new();
+                for v in want_vec(&args[1])? {
+                    names.push(want_str(&v)?.to_string());
+                }
+                Some(names)
+            } else {
+                None
+            };
+            Ok(
+                match crate::table::frame_read_csv(&path, columns.as_deref()) {
+                    Ok(batch) => {
+                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
+                            schema: String::new(),
+                            batch,
+                        }))))
+                    }
+                    Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
+                },
+            )
         }
         "std::frame::rows" => {
             let t = want_frame(&args[0])?;

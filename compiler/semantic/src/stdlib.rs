@@ -3037,12 +3037,28 @@ fn frame_columns_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(s()))
 }
 
-/// `std.frame.read_csv(path) -> Result[Frame, Text]` (RFC 0034): a CSV whose schema is read at
-/// run time instead of a declared row type. `frame.column` returns dynamic JSON values rather
-/// than a static `List[T?]` because the frame's schema is not known while the program is checked.
+/// `std.frame.read_csv(path, columns?) -> Result[Frame, Text]` (RFC 0034): a CSV whose schema is
+/// read at run time instead of a declared row type. The optional `columns` names the header the
+/// file must have, so a missing header is reported at read time. `frame.column` returns dynamic
+/// JSON values rather than a static `List[T?]` because the frame's schema is not known while the
+/// program is checked.
 fn frame_read_csv_check(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!(
+            "expected 1 or 2 argument(s) for std.frame.read_csv, found {}",
+            args.len()
+        ));
+    }
     want(args, 0, &s())?;
+    if args.len() == 2 {
+        let expected = vec_of(s());
+        if !expected.accepts(&args[1]) {
+            return Err(format!(
+                "argument 2 must be `{expected}`, found `{}`",
+                args[1]
+            ));
+        }
+    }
     Ok(result_of(Ty::Frame, s()))
 }
 
