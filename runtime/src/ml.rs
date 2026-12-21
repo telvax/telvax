@@ -590,21 +590,21 @@ fn row_of(m: &crate::sparse::SparseVal, r: usize) -> impl Iterator<Item = (usize
     (m.indptr[r]..m.indptr[r + 1]).map(move |p| (m.indices[p] as usize, f64::from(m.data[p])))
 }
 
-/// The mean multinomial log loss plus `|W|^2 / (2 c n)` and its gradient. `theta` is the weights feature by feature
+/// The mean multinomial log loss plus `|W|^2 / (2 c n)` and its gradient, in plain numbers so that both the
+/// objective kernel and the fit kernel run the same arithmetic. `theta` is the weights feature by feature
 /// (`features * classes`), then the `classes` intercepts, which are not penalized.
-fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
-    let x = want_sparse(&args[0])?;
-    let y: Vec<i64> = want_vec(&args[1])?
-        .iter()
-        .map(want_i64)
-        .collect::<Result<_, _>>()?;
-    let theta = want_floats(&args[2])?;
-    let k = want_count(&args[3], "the number of classes")?;
-    let c = want_f64(&args[4])?;
+fn objective_f64(
+    x: &crate::sparse::SparseVal,
+    y: &[i64],
+    theta: &[f64],
+    k: usize,
+    c: f64,
+    what: &str,
+) -> Result<(f64, Vec<f64>), RuntimeError> {
     let (n, f) = (x.rows, x.cols);
     if y.len() != n || theta.len() != f * k + k {
         return err(format!(
-            "logistic_objective: {} labels and {} parameters for {n} rows, {f} features and {k} classes; it needs {n} and {}",
+            "{what}: {} labels and {} parameters for {n} rows, {f} features and {k} classes; it needs {n} and {}",
             y.len(),
             theta.len(),
             f * k + k
@@ -617,12 +617,12 @@ fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
     for (r, &t) in y.iter().enumerate() {
         if t < 0 || t as usize >= k {
             return err(format!(
-                "logistic_objective: the label of row {r} is {t}; it is from 0 to {}",
+                "{what}: the label of row {r} is {t}; it is from 0 to {}",
                 k - 1
             ));
         }
         z.copy_from_slice(&theta[f * k..]);
-        for (j, v) in row_of(&x, r) {
+        for (j, v) in row_of(x, r) {
             for (cl, zc) in z.iter_mut().enumerate() {
                 *zc += v * theta[j * k + cl];
             }
@@ -636,7 +636,7 @@ fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
             }
             let d = (p - if cl == t as usize { 1.0 } else { 0.0 }) / nf;
             grad[f * k + cl] += d;
-            for (j, v) in row_of(&x, r) {
+            for (j, v) in row_of(x, r) {
                 grad[j * k + cl] += v * d;
             }
         }
@@ -646,7 +646,21 @@ fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
         grad[i] += theta[i] / (c * nf);
         penalty += theta[i] * theta[i];
     }
-    Ok(objective_value(loss / nf + penalty / (2.0 * c * nf), grad))
+    Ok((loss / nf + penalty / (2.0 * c * nf), grad))
+}
+
+/// The mean multinomial log loss plus `|W|^2 / (2 c n)` and its gradient.
+fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
+    let x = want_sparse(&args[0])?;
+    let y: Vec<i64> = want_vec(&args[1])?
+        .iter()
+        .map(want_i64)
+        .collect::<Result<_, _>>()?;
+    let theta = want_floats(&args[2])?;
+    let k = want_count(&args[3], "the number of classes")?;
+    let c = want_f64(&args[4])?;
+    let (loss, grad) = objective_f64(&x, &y, &theta, k, c, "logistic_objective")?;
+    Ok(objective_value(loss, grad))
 }
 
 /// `|w|^2 / 2 + c * sum of max(0, 1 - y (w x + b))^2` and its gradient, for `y` in {-1, 1}. `w` ends with the intercept,
@@ -754,30 +768,19 @@ fn lda_e_step(args: &[Value]) -> Result<Value, RuntimeError> {
     Ok(pair(floats(shares), floats(stats)))
 }
 
+/// Dot product in the order of `learn.optimize.dot`: part by part, starting from zero.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    let mut s = 0.0;
+    for (i, &v) in a.iter().enumerate() {
+        s = s + v * b[i];
+    }
+    s
 }
 
-/// The search direction of L-BFGS (the two-loop recursion of Nocedal) for the gradient `g` and the last corrections
-/// `s` (steps) and `y` (changes of the gradient), oldest first. With no correction it is minus the gradient scaled to at
-/// most 1 per coordinate, the first step of scipy's L-BFGS.
-fn lbfgs_direction(args: &[Value]) -> Result<Value, RuntimeError> {
-    let g = want_floats(&args[0])?;
-    let ss: Vec<Vec<f64>> = want_vec(&args[1])?
-        .iter()
-        .map(want_floats)
-        .collect::<Result<_, _>>()?;
-    let ys: Vec<Vec<f64>> = want_vec(&args[2])?
-        .iter()
-        .map(want_floats)
-        .collect::<Result<_, _>>()?;
-    if ss.len() != ys.len() || ss.iter().chain(&ys).any(|v| v.len() != g.len()) {
-        return err(
-            "lbfgs_direction: the steps and the gradient changes must be as many, each as long as the gradient",
-        );
-    }
+/// The two-loop recursion of Nocedal in plain numbers, shared with the fit kernel.
+fn lbfgs_direction_f64(g: &[f64], ss: &[Vec<f64>], ys: &[Vec<f64>]) -> Vec<f64> {
     let h = ss.len();
-    let mut q = g.clone();
+    let mut q = g.to_vec();
     let mut alphas = vec![0f64; h];
     for i in (0..h).rev() {
         let a = dot(&ss[i], &q) / dot(&ys[i], &ss[i]);
@@ -800,7 +803,126 @@ fn lbfgs_direction(args: &[Value]) -> Result<Value, RuntimeError> {
             *qj += (alphas[i] - b) * sj;
         }
     }
-    Ok(floats(q.into_iter().map(|v| -v).collect()))
+    q.into_iter().map(|v| -v).collect()
+}
+
+/// The search direction of L-BFGS (the two-loop recursion of Nocedal) for the gradient `g` and the last corrections
+/// `s` (steps) and `y` (changes of the gradient), oldest first. With no correction it is minus the gradient scaled to at
+/// most 1 per coordinate, the first step of scipy's L-BFGS.
+fn lbfgs_direction(args: &[Value]) -> Result<Value, RuntimeError> {
+    let g = want_floats(&args[0])?;
+    let ss: Vec<Vec<f64>> = want_vec(&args[1])?
+        .iter()
+        .map(want_floats)
+        .collect::<Result<_, _>>()?;
+    let ys: Vec<Vec<f64>> = want_vec(&args[2])?
+        .iter()
+        .map(want_floats)
+        .collect::<Result<_, _>>()?;
+    if ss.len() != ys.len() || ss.iter().chain(&ys).any(|v| v.len() != g.len()) {
+        return err(
+            "lbfgs_direction: the steps and the gradient changes must be as many, each as long as the gradient",
+        );
+    }
+    Ok(floats(lbfgs_direction_f64(&g, &ss, &ys)))
+}
+
+// ---- the whole linear head fit (#582) ----------------------------------------------------------------------------
+
+/// `a + k b`, in the order of `learn.optimize.axpy`.
+fn axpy(a: &[f64], k: f64, b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(v, w)| v + k * w).collect()
+}
+
+/// The largest part of a gradient, in the order of `learn.optimize.largest`: it starts at zero.
+fn largest(g: &[f64]) -> f64 {
+    let mut m = 0.0;
+    for &v in g {
+        m = m.max(v.abs());
+    }
+    m
+}
+
+/// Fits a multinomial logistic head with the L-BFGS of `learn.optimize.minimize`, entirely in native code. `theta`
+/// (the result) has the layout of `std.ml.logistic_objective`: `features * classes` weights, then `classes` intercepts.
+/// The arithmetic is the interpreted path moved into Rust, so delegating `learn.linear.fit_logistic` to it does not
+/// change the numbers.
+fn fit_logistic(args: &[Value]) -> Result<Value, RuntimeError> {
+    let x = want_sparse(&args[0])?;
+    let y: Vec<i64> = want_vec(&args[1])?
+        .iter()
+        .map(want_i64)
+        .collect::<Result<_, _>>()?;
+    let k = want_count(&args[2], "the number of classes")?;
+    let c = want_f64(&args[3])?;
+    if !c.is_finite() || c <= 0.0 {
+        return err(format!("fit_logistic: c is {c}; it must be finite and above 0"));
+    }
+    let iterations = match &args[4] {
+        Value::Int(it) if *it >= 0 => *it as usize,
+        other => err(format!(
+            "fit_logistic: iterations is {other}; it must be an Int of at least 0"
+        ))?,
+    };
+    if y.len() != x.rows {
+        return err(format!(
+            "fit_logistic: {} labels for {} rows; they must be as many",
+            y.len(),
+            x.rows
+        ));
+    }
+
+    let mut theta = vec![0f64; x.cols * k + k];
+    let (mut fx, mut g) = objective_f64(&x, &y, &theta, k, c, "fit_logistic")?;
+    let stop = 1.0e-6 * largest(&g).max(1.0);
+    let mut ss: Vec<Vec<f64>> = Vec::new();
+    let mut ys: Vec<Vec<f64>> = Vec::new();
+    for _ in 0..iterations {
+        if largest(&g) < stop {
+            break;
+        }
+        let mut dir = lbfgs_direction_f64(&g, &ss, &ys);
+        let mut slope = dot(&g, &dir);
+        if slope >= 0.0 {
+            dir = g.iter().map(|v| -v).collect();
+            slope = dot(&g, &dir);
+            ss.clear();
+            ys.clear();
+        }
+        let mut step = 1.0f64;
+        let mut next = axpy(&theta, step, &dir);
+        let (mut fn_, mut gn) = objective_f64(&x, &y, &next, k, c, "fit_logistic")?;
+        let mut tries = 0;
+        while fn_ > fx + 1.0e-4 * step * slope && tries < 40 {
+            step /= 2.0;
+            next = axpy(&theta, step, &dir);
+            let (a, b) = objective_f64(&x, &y, &next, k, c, "fit_logistic")?;
+            fn_ = a;
+            gn = b;
+            tries += 1;
+        }
+        if fn_ > fx + 1.0e-4 * step * slope {
+            break;
+        }
+        let s = axpy(&next, -1.0, &theta);
+        let yv = axpy(&gn, -1.0, &g);
+        if dot(&s, &yv) > 1.0e-12 {
+            ss.push(s);
+            ys.push(yv);
+            if ss.len() > 10 {
+                ss.remove(0);
+                ys.remove(0);
+            }
+        }
+        theta = next;
+        let moved = (fx - fn_) / fx.abs().max(fn_.abs()).max(1.0);
+        fx = fn_;
+        g = gn;
+        if moved <= 2.2e-9 {
+            break;
+        }
+    }
+    Ok(floats(theta))
 }
 
 // ---- random forests (#409) ---------------------------------------------------------------------------------------
@@ -1037,6 +1159,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     match f {
         "lbfgs_direction" => lbfgs_direction(args),
         "logistic_objective" => logistic_objective(args),
+        "fit_logistic" => fit_logistic(args),
         "squared_hinge_objective" => squared_hinge_objective(args),
         "lda_e_step" => lda_e_step(args),
         "grow_forest" => grow_forest(args),
