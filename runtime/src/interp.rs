@@ -2212,6 +2212,20 @@ impl Interp {
                 Gt => a > b,
                 _ => a >= b,
             })),
+            // Two durations order by their seconds (RFC 0040), as `value::compare` does.
+            (
+                Lt | LtEq | Gt | GtEq,
+                Value::Native(Native::Duration(a)),
+                Value::Native(Native::Duration(b)),
+            ) => {
+                let ord = a.total_cmp(b);
+                Ok(Value::Bool(match op {
+                    Lt => ord.is_lt(),
+                    LtEq => ord.is_le(),
+                    Gt => ord.is_gt(),
+                    _ => ord.is_ge(),
+                }))
+            }
             // Variants without values are ordered as the enum declares them.
             (Lt | LtEq | Gt | GtEq, Value::Enum(a), Value::Enum(b)) if a.name == b.name => {
                 let (x, y) = (a.index, b.index);

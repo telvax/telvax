@@ -2357,12 +2357,35 @@ fn want_duration_ty(args: &[Ty], i: usize) -> Result<(), String> {
     }
 }
 
-/// `add(t, duration)`: seconds since 1970 plus a `Duration`.
+/// The result type of time arithmetic: a `Date` or `Timestamp` keeps its type, seconds since
+/// 1970 stay a `Float`. Operators desugar to these functions, so the result is type-preserving.
+fn time_result_ty(t: &Ty) -> Ty {
+    match t {
+        Ty::Prim(Prim::Date) => Ty::Prim(Prim::Date),
+        Ty::Prim(Prim::Timestamp) => Ty::Prim(Prim::Timestamp),
+        Ty::Unknown | Ty::Never => Ty::Unknown,
+        _ => float(),
+    }
+}
+
+/// `add(t, d)` and `sub(t, d)`: a time plus or minus a `Duration`.
 fn time_add_duration(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     time_check_first(args)?;
     want_duration_ty(args, 1)?;
-    Ok(float())
+    Ok(time_result_ty(&args[0]))
+}
+
+fn time_sub_duration(args: &[Ty]) -> Result<Ty, String> {
+    time_add_duration(args)
+}
+
+/// `duration_add(a, b)` and `duration_sub(a, b)`: combine two lengths of time.
+fn time_duration_arithmetic(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_duration_ty(args, 0)?;
+    want_duration_ty(args, 1)?;
+    Ok(named("Duration"))
 }
 
 /// `zone_offset(t, zone)` and `from_zone(text, zone)`: `Result[Float, Text]`.
@@ -4641,6 +4664,9 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::time::add_days", sig(time_add_days)),
     ("std::time::duration", sig(time_duration)),
     ("std::time::add", sig(time_add_duration)),
+    ("std::time::sub", sig(time_sub_duration)),
+    ("std::time::duration_add", sig(time_duration_arithmetic)),
+    ("std::time::duration_sub", sig(time_duration_arithmetic)),
     ("std::time::zone_offset", sig(time_zone_offset)),
     ("std::time::in_zone", sig(time_in_zone)),
     ("std::time::from_zone", sig(time_from_zone)),

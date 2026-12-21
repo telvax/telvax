@@ -386,7 +386,10 @@ fn warm(t: Table[Reading]) -> Table[Reading]:
 text that is not a date is an error that says to write `YYYY-MM-DD`. `std.time.date` and `std.time.datetime`
 build those texts, the parts (`year`, `month`, `day`, `hour`, `minute`, `second`, `weekday`) read them, and
 `add_days` does date arithmetic; `std.time.zone_offset`, `in_zone`, `from_zone` and `add_days_in_zone` work in
-IANA zones with daylight-saving rules. The text still compares and sorts as before, and SQL works on the columns.
+IANA zones with daylight-saving rules. Operators follow the same rules: `day + 1` adds whole days to a `Date`,
+`t + d` and `t - d` shift a `Timestamp` by a `Duration` and keep its type, two durations add, subtract and compare
+as values, and dates and timestamps compare as their ISO text. Mixing types (such as `Date + Duration`) is an
+error. The text still compares and sorts as before, and SQL works on the columns.
 
 ```telvax
 type Event:
@@ -396,6 +399,12 @@ type Event:
 
 fn latest(t: Table[Event]) -> Table[Event]:
     t.sort_by_desc("day").head(1)
+
+fn next_day(day: Date) -> Date:
+    day + 1
+
+fn later(at: Timestamp, wait: std.time.Duration) -> Timestamp:
+    at + wait
 ```
 
 `std.table.read_ipc(path)` and `write_ipc(table, path)` read and write an Arrow IPC file (Feather v2), which PyArrow,

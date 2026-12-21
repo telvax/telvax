@@ -1948,9 +1948,60 @@ pub(crate) fn call_function(
             }
             Ok(Value::Native(Native::Duration(seconds)))
         }
-        "std::time::add" => Ok(Value::Float(
-            time_seconds(&args[0])? + want_duration(&args[1])?,
-        )),
+        "std::time::add" | "std::time::sub" => {
+            let sign = if path == "std::time::sub" { -1.0 } else { 1.0 };
+            let delta = want_duration(&args[1])? * sign;
+            if !delta.is_finite() {
+                return err("std.time: the shifted time is out of range");
+            }
+            let micros = (delta * 1e6).round();
+            if !micros.is_finite() || micros.abs() > i64::MAX as f64 / 1000.0 {
+                return err("std.time: the shifted time is out of range");
+            }
+            let whole = micros as i64;
+            let shift = chrono::Duration::new(
+                whole.div_euclid(1_000_000),
+                whole.rem_euclid(1_000_000) as u32 * 1_000,
+            )
+            .ok_or_else(|| RuntimeError::new("std.time: the shifted time is out of range"))?;
+            match &args[0] {
+                Value::Str(s) if s.len() == 10 => {
+                    let date = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                        .map_err(|e| RuntimeError::new(format!("`{s}` is not a Date: {e}")))?;
+                    let next = date
+                        .and_hms_opt(0, 0, 0)
+                        .expect("midnight is a time of day")
+                        .and_utc()
+                        .checked_add_signed(shift)
+                        .ok_or_else(|| RuntimeError::new("this date is out of range"))?;
+                    Ok(Value::str(next.format("%Y-%m-%d").to_string()))
+                }
+                Value::Str(s) => {
+                    let micros = crate::table::parse_timestamp(s)?;
+                    let next = chrono::DateTime::from_timestamp_micros(micros)
+                        .ok_or_else(|| RuntimeError::new("this time is out of range"))?
+                        .checked_add_signed(shift)
+                        .ok_or_else(|| RuntimeError::new("this time is out of range"))?;
+                    Ok(Value::str(
+                        next.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                    ))
+                }
+                other => Ok(Value::Float(want_f64(other)? + delta)),
+            }
+        }
+        "std::time::duration_add" | "std::time::duration_sub" => {
+            let a = want_duration(&args[0])?;
+            let b = want_duration(&args[1])?;
+            let seconds = if path == "std::time::duration_sub" {
+                a - b
+            } else {
+                a + b
+            };
+            if !seconds.is_finite() {
+                return err("std.time: the combined duration is out of range");
+            }
+            Ok(Value::Native(Native::Duration(seconds)))
+        }
         "std::time::zone_offset" => {
             let tz = time_zone(&want_str(&args[1])?)?;
             let t = time_seconds(&args[0])?;

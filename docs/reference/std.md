@@ -1934,10 +1934,34 @@ A length of time. Its `seconds`, `minutes`, `hours` and `days` methods read it, 
 #### `std.time.add`
 
 ```text
-std.time.add(t: Timestamp | Date | Float, d: Duration) -> Float
+std.time.add(t: Timestamp | Date | Float, d: Duration) -> Timestamp | Date | Float
 ```
 
-A time plus a duration, as seconds since 1970.
+A time plus a duration, keeping the type of the time: a `Timestamp` gives a `Timestamp`, a `Date` gives a `Date` (both ISO text, shifted by the length), and a number gives seconds since 1970. `t + d` is the operator form.
+
+#### `std.time.sub`
+
+```text
+std.time.sub(t: Timestamp | Date | Float, d: Duration) -> Timestamp | Date | Float
+```
+
+A time minus a duration, keeping the type of the time. `t - d` is the operator form.
+
+#### `std.time.duration_add`
+
+```text
+std.time.duration_add(a: Duration, b: Duration) -> Duration
+```
+
+Two lengths of time added, as a new `Duration`. `a + b` is the operator form.
+
+#### `std.time.duration_sub`
+
+```text
+std.time.duration_sub(a: Duration, b: Duration) -> Duration
+```
+
+The second length taken away from the first, as a new `Duration`. `a - b` is the operator form.
 
 #### `std.time.zone_offset`
 
@@ -3866,7 +3890,7 @@ Made by `std.random.Generator.new(seed)`. The algorithm is documented and fixed:
 
 ### `std.time.Duration`
 
-Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. It is an object, so use the methods and `std.time.add(t, d)` instead of operators.
+Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. Two durations also add, subtract, compare and test equal as values; a `Timestamp` plus or minus a duration keeps its type and `date + 1` adds whole days (RFC 0040).
 
 | Method | What it does |
 |---|---|

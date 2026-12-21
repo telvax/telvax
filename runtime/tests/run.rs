@@ -55,6 +55,120 @@ fn f() -> Int:
 }
 
 #[test]
+fn rfc0040_time_operators() {
+    let src = r#"
+fn next_day(d: Date) -> Date:
+    d + 2
+
+fn prev_day(d: Date) -> Date:
+    d - 1
+
+fn shifted(t: Timestamp, seconds: Float) -> Timestamp:
+    t + std.time.duration(seconds)
+
+fn earlier(t: Timestamp, seconds: Float) -> Timestamp:
+    t - std.time.duration(seconds)
+
+fn longer(a: Float, b: Float) -> Float:
+    let x = std.time.duration(a)
+    let y = std.time.duration(b)
+    (x + y).seconds()
+
+fn shorter(a: Float, b: Float) -> Float:
+    let x = std.time.duration(a)
+    let y = std.time.duration(b)
+    (x - y).seconds()
+
+fn ordered(a: Float, b: Float) -> Bool:
+    std.time.duration(a) < std.time.duration(b)
+
+fn equal(a: Float, b: Float) -> Bool:
+    std.time.duration(a) == std.time.duration(b)
+
+fn dates_ordered(a: Date, b: Date) -> Bool:
+    a < b
+
+fn stamps_equal(a: Timestamp, b: Timestamp) -> Bool:
+    a == b
+
+fn shifted_float(t: Float, seconds: Float) -> Float:
+    std.time.add(t, std.time.duration(seconds))
+
+fn subtract_float(t: Float, seconds: Float) -> Float:
+    std.time.sub(t, std.time.duration(seconds))
+"#;
+    let i = load(src);
+    let call = |f: &str, args| i.call(f, args).unwrap();
+    let boolean = |v: Value| match v {
+        Value::Bool(b) => b,
+        other => panic!("expected a bool, got {other:?}"),
+    };
+    assert_eq!(
+        text(call("next_day", vec![Value::str("2026-12-03")])),
+        "2026-12-05"
+    );
+    assert_eq!(
+        text(call("prev_day", vec![Value::str("2026-12-03")])),
+        "2026-12-02"
+    );
+    assert_eq!(
+        text(call(
+            "shifted",
+            vec![Value::str("2026-12-03T12:00:00Z"), Value::Float(3600.0)]
+        )),
+        "2026-12-03T13:00:00Z"
+    );
+    assert_eq!(
+        text(call(
+            "earlier",
+            vec![Value::str("2026-12-03T12:00:00Z"), Value::Float(3600.0)]
+        )),
+        "2026-12-03T11:00:00Z"
+    );
+    assert_eq!(
+        float(call("longer", vec![Value::Float(5.0), Value::Float(2.0)])),
+        7.0
+    );
+    assert_eq!(
+        float(call("shorter", vec![Value::Float(5.0), Value::Float(2.0)])),
+        3.0
+    );
+    assert!(boolean(call(
+        "ordered",
+        vec![Value::Float(1.0), Value::Float(2.0)]
+    )));
+    assert!(boolean(call(
+        "equal",
+        vec![Value::Float(2.0), Value::Float(2.0)]
+    )));
+    assert!(!boolean(call(
+        "equal",
+        vec![Value::Float(2.0), Value::Float(3.0)]
+    )));
+    assert!(boolean(call(
+        "dates_ordered",
+        vec![Value::str("2026-01-01"), Value::str("2026-02-01")]
+    )));
+    assert!(boolean(call(
+        "stamps_equal",
+        vec![Value::str("2026-01-01T00:00:00Z"), Value::str("2026-01-01T00:00:00Z")]
+    )));
+    assert_eq!(
+        float(call("shifted_float", vec![Value::Float(100.0), Value::Float(5.0)])),
+        105.0
+    );
+    assert_eq!(
+        float(call("subtract_float", vec![Value::Float(100.0), Value::Float(5.0)])),
+        95.0
+    );
+    // The ISO text, and therefore the JSON form of a date or a timestamp, is unchanged.
+    assert_eq!(
+        Value::str("2026-12-05").to_json(),
+        serde_json::Value::String("2026-12-05".to_string())
+    );
+}
+
+#[test]
 fn arithmetic_and_recursion() {
     let src = r#"
 fn fib(n: i32) -> i32:
