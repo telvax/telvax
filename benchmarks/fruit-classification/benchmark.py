@@ -42,6 +42,24 @@ BEFORE = {
 }
 
 
+def check_python(python: Path) -> None:
+    """Warn about a Python with no onnxruntime wheel (3.15+ at the time of writing)."""
+    try:
+        out = subprocess.check_output(
+            [str(python), "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"],
+            text=True,
+        )
+        major, minor = (int(x) for x in out.split())
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return
+    if (major, minor) >= (3, 15):
+        print(
+            f"warning: Python {major}.{minor} has no onnxruntime wheel yet; "
+            "use `python3.12 -m venv .venv` and pass `--python .venv/bin/python`",
+            file=sys.stderr,
+        )
+
+
 def machine_details(telvax: Path, python: Path) -> list[str]:
     details = [f"Date (UTC): {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())}"]
     details.append(f"OS: {platform.platform()}")
@@ -123,6 +141,7 @@ def main() -> int:
     # Do not resolve symlinks: a venv `python` points at the system binary, which would lose
     # the venv's site-packages (numpy, onnxruntime, scikit-learn).
     python = Path(args.python).absolute()
+    check_python(python)
 
     sides = {
         "Python": ([str(python), str(HERE / "baseline.py")], HERE / "baseline_result.json"),
