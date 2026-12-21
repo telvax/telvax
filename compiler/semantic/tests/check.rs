@@ -5182,7 +5182,7 @@ fn fail() -> Result[Text, Status]:
 fn duplicate_import_names_are_reported() {
     assert_err(
         "import http.Status\nimport std.text.Status\n",
-        "imported twice",
+        "imported from both",
     );
 }
 
@@ -5205,6 +5205,93 @@ fn f(p) -> Text:
         "{paths:?}"
     );
     assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
+}
+
+// ---- RFC 0039: importing names from std modules -------------------------------------------
+
+#[test]
+fn rfc0039_named_imports_bring_std_functions_under_their_short_names() {
+    let (hir, errs) = check(
+        r#"
+from std.time import now, duration
+
+fn f() -> Float:
+    let d = duration(5.0)
+    now() + d.seconds()
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert!(
+        hir.imports
+            .contains(&vec!["std".into(), "time".into(), "now".into()])
+    );
+    assert!(
+        hir.imports
+            .contains(&vec!["std".into(), "time".into(), "duration".into()])
+    );
+    let mut paths = Vec::new();
+    block_paths(&hir.fns[0].body, &mut paths);
+    assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
+    assert!(paths.iter().any(|p| p == "std::time::duration"), "{paths:?}");
+}
+
+#[test]
+fn rfc0039_wildcard_imports_resolve_every_item_to_a_full_path() {
+    let (hir, errs) = check(
+        r#"
+use std.time.*
+
+fn f() -> Float:
+    let d = duration(5.0)
+    let t = now()
+    t + d.seconds()
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    for item in ["now", "duration", "date", "datetime", "Duration"] {
+        let mut full = vec!["std".to_string(), "time".to_string()];
+        full.push(item.to_string());
+        assert!(hir.imports.contains(&full), "{item} missing from {:?}", hir.imports);
+    }
+    let mut paths = Vec::new();
+    block_paths(&hir.fns[0].body, &mut paths);
+    assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
+    assert!(paths.iter().any(|p| p == "std::time::duration"), "{paths:?}");
+}
+
+#[test]
+fn rfc0039_short_module_wildcard_works() {
+    assert_clean("use time.*\nfn f() -> Float:\n    now()\n");
+}
+
+#[test]
+fn rfc0039_an_unknown_wildcard_module_is_an_error() {
+    assert_err("use nope.*\n", "unresolved wildcard import");
+}
+
+#[test]
+fn rfc0039_conflicts_name_both_sources() {
+    let errs = errors("from std.math import min\nfrom std.iter import min\n");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("std::math::min") && e.contains("std::iter::min")),
+        "{errs:#?}"
+    );
+}
+
+#[test]
+fn rfc0039_a_local_cannot_shadow_an_imported_name() {
+    let errs = errors("from std.time import now\nfn f() -> Int:\n    let now = 1\n    now\n");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("imported from `std::time::now`") && e.contains("local")),
+        "{errs:#?}"
+    );
+}
+
+#[test]
+fn rfc0039_a_named_import_may_agree_with_a_wildcard() {
+    assert_clean("use std.time.*\nfrom std.time import now\nfn f() -> Float:\n    now()\n");
 }
 
 // #583: the checker must resolve `List.slice` to the same std function the runtime implements,

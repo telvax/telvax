@@ -728,8 +728,24 @@ fn mistakes_in_a_function_header_say_what_to_write() {
         errs.iter().any(|e| e.message.contains("`def` is not used")),
         "{errs:?}"
     );
-    let (_, errs) = parse("use util::clamp\n");
-    assert!(errs.iter().any(|e| e.message.contains("from a.b import C")));
+}
+
+#[test]
+fn wildcard_imports() {
+    let p = ok_program("use std.time.*\nuse text.*\n");
+    for i in &p.items {
+        let Item::Import(i) = i else { panic!() };
+        assert!(i.wildcard, "{i:?}");
+        assert!(i.group.is_empty());
+    }
+    let Item::Import(first) = &p.items[0] else { panic!() };
+    assert_eq!(
+        first.path.iter().map(|s| s.node.as_str()).collect::<Vec<_>>(),
+        vec!["std", "time"]
+    );
+    // A wildcard needs the star: `use std.time` is not an import.
+    let (_, errs) = parse("use std.time\n");
+    assert!(!errs.is_empty(), "{errs:?}");
 }
 
 #[test]

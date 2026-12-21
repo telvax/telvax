@@ -42,6 +42,19 @@ fn text(v: Value) -> String {
 }
 
 #[test]
+fn rfc0039_imported_std_names_run() {
+    let src = r#"
+from std.time import duration
+use std.math.*
+
+fn f() -> Int:
+    let d = duration(5.0)
+    gcd(12, 8) + int(d.seconds()) - 5
+"#;
+    assert_eq!(int(run(src, "f", vec![])), 4);
+}
+
+#[test]
 fn arithmetic_and_recursion() {
     let src = r#"
 fn fib(n: i32) -> i32:
