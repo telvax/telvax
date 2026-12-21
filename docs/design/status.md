@@ -120,6 +120,7 @@ M-series laptop. Things that could not be exercised on this hardware are called 
   `native_buffers_are_released_when_a_function_returns`) checks that repeated calls do not grow the
   live count. Still deferred: a buffer that escapes through a closure stored outside the call tree,
   and the 24-byte work buffer of a previous version of integer formatting (now itself tracked).
+* RFC 0044 added typed `std.table.sum`/`mean` column reductions: the native C ABI now marshals scalar results with `tv_nt_i64`, `tv_nt_f64` and `tv_nt_is_null` instead of only table handles, and JIT differential tests compare both paths on numeric, `Date` and all-null columns (tested in `compiler/ir/tests/native_tables.rs`). The remaining slice of #486 is documented rather than claimed: a lowered function cannot yet *return* a nullable scalar (`Int?`/`Float?` are rejected with a span diagnostic), so the null flag is exercised by calling the ABI directly; the C-ABI call bridge in the other direction, which would let one AOT binary mix interpreted and native calls, and a pandas comparison for the reductions are still open.
 * The interpreter is a tree walker: fine for serving glue, not for heavy numeric loops (use `telvax build`).
 * User enums and `match` now lower natively: an enum value is a tag plus enough 64-bit slots for the
   widest variant's scalar payload, and `match` becomes a chain of tag/literal tests with bindings

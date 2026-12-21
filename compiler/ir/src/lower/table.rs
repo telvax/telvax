@@ -28,6 +28,8 @@ pub(super) fn is_supported(path: &[String]) -> bool {
             | "group_by"
             | "filter"
             | "with_column"
+            | "sum"
+            | "mean"
             | "concat"
             | "describe"
             | "to_json"
@@ -302,7 +304,16 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 (schemas.len() - 1).to_string()
             }
             Ty::Frame => "#frame".to_string(),
-            Ty::Unit | Ty::Prim(_) => "#unit".to_string(),
+            Ty::Unit => "#unit".to_string(),
+            Ty::Prim(p) if p.is_int() => "#int".to_string(),
+            Ty::Prim(Prim::F64 | Prim::F32) => "#float".to_string(),
+            Ty::Prim(_) => "#unit".to_string(),
+            Ty::Option(_) => {
+                return Err(self.table_unsupported(
+                    "a nullable scalar result (return the value after checking `is_none`)",
+                    &e.span,
+                ));
+            }
             other => {
                 return Err(self.table_unsupported(&format!("a result of type `{other}`"), &e.span));
             }
@@ -394,6 +405,36 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 let ty = self.flat(&e.ty, &e.span)?[0];
                 // `len` returns i64; narrower integer results are truncated below by callers.
                 let _ = ty;
+                Ok((ok_blk, Flow::Value(vec![v])))
+            }
+            Ty::Prim(Prim::F64) => {
+                let v = self.push(
+                    ok_blk,
+                    func::call(
+                        self.cx.ctx,
+                        FlatSymbolRefAttribute::new(self.cx.ctx, "tv_nt_f64"),
+                        &[handle],
+                        &[Type::float64(self.cx.ctx)],
+                        self.loc,
+                    ),
+                );
+                Ok((ok_blk, Flow::Value(vec![v])))
+            }
+            Ty::Prim(Prim::F32) => {
+                let v = self.push(
+                    ok_blk,
+                    func::call(
+                        self.cx.ctx,
+                        FlatSymbolRefAttribute::new(self.cx.ctx, "tv_nt_f64"),
+                        &[handle],
+                        &[Type::float64(self.cx.ctx)],
+                        self.loc,
+                    ),
+                );
+                let v = self.push(
+                    ok_blk,
+                    arith::truncf(v, Type::float32(self.cx.ctx), self.loc),
+                );
                 Ok((ok_blk, Flow::Value(vec![v])))
             }
             _ => Ok((ok_blk, Flow::Value(vec![handle]))),
