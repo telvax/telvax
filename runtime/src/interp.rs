@@ -1639,6 +1639,16 @@ impl Interp {
                                 }
                                 return Ok(Value::Unit);
                             }
+                            Value::LazyTable(l) => {
+                                let t = crate::table::force_table(self, l.as_ref())?;
+                                for i in 0..t.rows() {
+                                    ctx.env.insert(var.id, t.row(i)?);
+                                    if !self.loop_body(body, ctx)? {
+                                        break;
+                                    }
+                                }
+                                return Ok(Value::Unit);
+                            }
                             _ => return fail("`for` needs a Vec or a Table"),
                         };
                         // Live view: element assignments inside the loop are visible to later
@@ -1671,7 +1681,7 @@ impl Interp {
                     owned = b;
                     (&owned, i)
                 };
-                index_value(base, i)
+                index_value(self, base, i)
             }
             ExprKind::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -1788,6 +1798,9 @@ impl Interp {
                             )))
                         }),
                     Some(Value::Table(t)) => Ok(t.column(name)?),
+                    Some(Value::LazyTable(l)) => {
+                        Ok(crate::table::force_table(self, l.as_ref())?.column(name)?)
+                    }
                     Some(Value::Tuple(items)) => name
                         .parse::<usize>()
                         .ok()
@@ -1807,6 +1820,7 @@ impl Interp {
             }
             ExprKind::Field { base, name } => match self.eval(base, ctx)? {
                 Value::Table(t) => Ok(t.column(name)?),
+                Value::LazyTable(l) => Ok(crate::table::force_table(self, l.as_ref())?.column(name)?),
                 Value::Struct(s) => s
                     .fields
                     .iter()
@@ -2124,7 +2138,7 @@ impl Interp {
                 if name == "save" && matches!(receiver, Value::Native(Native::OnnxModel(_))) {
                     self.require("std::model::save")?;
                 }
-                Ok(std_impl::call_method(receiver, name, args)?)
+                Ok(std_impl::call_method(receiver, name, args, Some(self))?)
             }
             ExprKind::Field { base, name } => {
                 let receiver = self.eval(base, ctx)?;
@@ -2144,7 +2158,7 @@ impl Interp {
                 if name == "save" && matches!(&receiver, Value::Native(Native::OnnxModel(_))) {
                     self.require("std::model::save")?;
                 }
-                Ok(std_impl::call_method(&receiver, name, args)?)
+                Ok(std_impl::call_method(&receiver, name, args, Some(self))?)
             }
             _ => {
                 let f = self.eval(callee, ctx)?;
@@ -2327,7 +2341,7 @@ fn round_to(ty: &Ty, v: Value) -> Value {
 }
 
 /// `base[i]`.
-fn index_value(base: &Value, i: Value) -> Eval {
+fn index_value(interp: &Interp, base: &Value, i: Value) -> Eval {
     if let Value::Map(m) = base {
         let key = MapKey::from_value(&i).map_err(|e| Ctrl::Fail(RuntimeError::new(e)))?;
         return m
@@ -2365,6 +2379,13 @@ fn index_value(base: &Value, i: Value) -> Eval {
             Ok(i) if i < t.rows() => Ok(t.row(i)?),
             _ => Err(out_of_bounds(t.rows())),
         },
+        Value::LazyTable(l) => {
+            let t = crate::table::force_table(interp, l.as_ref())?;
+            match usize::try_from(i) {
+                Ok(i) if i < t.rows() => Ok(t.row(i)?),
+                _ => Err(out_of_bounds(t.rows())),
+            }
+        }
         Value::Tensor(t) => match (usize::try_from(i), t.shape.split_first()) {
             (Ok(i), Some((&n, rest))) if i < n => Ok(t.element(i, rest)?),
             (_, Some((&n, _))) => Err(out_of_bounds(n)),

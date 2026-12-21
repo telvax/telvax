@@ -416,7 +416,31 @@ A table can be cut into chunks. `t.split(n)` gives a `List[Table[Row]]` of table
 they share the buffers of `t`, so nothing is copied. `std.table.read_csv_batches(path, n)`,
 `read_parquet_batches` and `read_ipc_batches` read a file straight into such chunks (no joined copy of the whole
 file is built), and need the result type written down: `let parts: List[Table[Row]] = ...`. Chunks are all in
-memory at once; a reader that hands them out one at a time does not exist yet.
+memory at once.
+
+For a file that does not fit in memory, `std.table.lazy_csv(path, n)` and `lazy_parquet(path, n)` open it
+without decoding a batch. They return the same `Table[Row]`, with the row type written in the annotation.
+`filter`, `map` and `take` add transforms that run one batch at a time and leave the receiver unchanged.
+Nothing is read until a result is asked for: `to_rows` gives the rows, `len` counts them by streaming and
+`collect` joins them into one eager table. Any other table operation (`head`, `sql`, `write_csv`, a chart,
+a model fit) forces the same path an eager table takes. The second argument is the number of rows in a
+batch and must be at least 1.
+
+```telvax
+type Row:
+    id: Int
+    region: Text
+    score: f32
+
+fn sample(path: Text) -> List[Row]:
+    std.table.lazy_parquet(path, 65536).filter(r => r.region == "north").take(100).to_rows()
+
+fn how_many(path: Text) -> u64:
+    std.table.lazy_csv(path, 65536).len()
+
+fn all_rows(path: Text) -> Table[Row]:
+    std.table.collect(std.table.lazy_csv(path, 65536))
+```
 
 ```telvax
 type Row:

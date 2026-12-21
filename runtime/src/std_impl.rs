@@ -871,7 +871,7 @@ pub(crate) fn call_function(
         return crate::image::call(path, &args);
     }
     if path.starts_with("std::ml::") {
-        return crate::ml::call(path, &args);
+        return crate::ml::call(interp, path, &args);
     }
     if path.starts_with("std::nn::") {
         if path.ends_with("::SGD::new") || path.ends_with("::Adam::new") {
@@ -2140,6 +2140,7 @@ pub(crate) fn call_function(
                 Value::Set(s) => s.len(),
                 Value::Tuple(items) => items.len(),
                 Value::Table(t) => t.rows(),
+                Value::LazyTable(t) => crate::table::lazy_len(interp, t)?,
                 Value::Tensor(t) => t.shape.iter().product::<usize>(),
                 Value::Struct(s) => s.fields.len(),
                 Value::Enum(e) => e.fields.len(),
@@ -3469,7 +3470,12 @@ fn want_set(v: &Value) -> Result<&Arc<crate::value::SetVal>, RuntimeError> {
 }
 
 /// `receiver.name(args)`. For vector-store query builders the piped query is `args[0]`.
-pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args) -> Res {
+pub(crate) fn call_method(
+    receiver: &Value,
+    name: &str,
+    args: crate::value::Args,
+    interp: Option<&Interp>,
+) -> Res {
     match receiver {
         Value::Str(s) => match name {
             "is_empty" => Ok(Value::Bool(s.is_empty())),
@@ -3603,6 +3609,17 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
         Value::Table(t) => match name {
             "len" => Ok(Value::Int(t.rows() as i64)),
             "is_empty" => Ok(Value::Bool(t.rows() == 0)),
+            _ => err(format!("Table has no method `{name}`")),
+        },
+        Value::LazyTable(t) => match name {
+            "len" => Ok(Value::Int(crate::table::lazy_len(
+                interp.expect("a lazy table needs an interpreter to stream its rows"),
+                t,
+            )? as i64)),
+            "is_empty" => Ok(Value::Bool(crate::table::lazy_len(
+                interp.expect("a lazy table needs an interpreter to stream its rows"),
+                t,
+            )? == 0)),
             _ => err(format!("Table has no method `{name}`")),
         },
         Value::Vec(v) => match name {
@@ -3827,7 +3844,7 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
         Value::Native(Native::Json(j)) => json_method(j, name, &args),
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),
-        Value::Native(Native::Features(f)) => crate::ml::features_method(f, name, &args),
+        Value::Native(Native::Features(f)) => crate::ml::features_method(interp.expect("a Features method needs an interpreter"), f, name, &args),
         Value::Native(Native::NnTape(_))
         | Value::Native(Native::NnOptimizer(_))
         | Value::Native(Native::NnGrad(_)) => crate::nn::method(receiver, name, &args),
@@ -4630,11 +4647,11 @@ mod tests {
             Value::Int(40),
         ]);
         let got =
-            super::call_method(&xs, "slice", vec![Value::Int(1), Value::Int(3)].into()).unwrap();
+            super::call_method(&xs, "slice", vec![Value::Int(1), Value::Int(3)].into(), None).unwrap();
         assert_eq!(got.to_json(), serde_json::json!([20, 30]));
         // Negative indices count from the end, as in `std.iter.slice`.
         let got =
-            super::call_method(&xs, "slice", vec![Value::Int(-2), Value::Int(-1)].into()).unwrap();
+            super::call_method(&xs, "slice", vec![Value::Int(-2), Value::Int(-1)].into(), None).unwrap();
         assert_eq!(got.to_json(), serde_json::json!([30]));
     }
 

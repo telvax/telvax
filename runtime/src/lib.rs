@@ -43,7 +43,7 @@ pub use interp::{
     RuntimeError,
 };
 pub use std_impl::{counters, embed_text, gauges, set_embedded_files, set_log, set_program_args};
-pub use table::{infer_schema, schema_source};
+pub use table::{infer_schema, schema_source, set_lazy_byte_budget};
 pub use value::{
     Db, EnumVal, EventSink, Forward, MapKey, MapVal, Native, NextFn, Query, RequestInfo,
     ResponseVal, SetVal, StructVal, TableVal, TaskVal, TensorVal, UploadInfo, Value, VecVal,

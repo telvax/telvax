@@ -39,6 +39,8 @@ fn main() {
     let src = r#"
         struct Event { id: i64, user: i64, amount: f32, label: String }
         fn read_csv(p: String) -> Table<Event> { std::table::read_csv(p) }
+        fn lazy_csv(p: String) -> Table<Event> { std.table::lazy_csv(p, 65536) }
+        fn lazy_sample(t: Table<Event>) -> Table<Event> { t |> std.table::filter(e => e.amount > 90.0) |> std.table::take(100000) }
         fn read_pq(p: String) -> Table<Event> { std::table::read_parquet(p) }
         fn write_pq(t: Table<Event>, p: String) { std::table::write_parquet(t, p); }
         fn rows(t: Table<Event>) -> u64 { t.len() }
@@ -79,6 +81,25 @@ fn main() {
         "rows",
         secs,
         &format!("  {:.0} MB/s", mb / secs),
+    );
+
+    // The lazy path reads only the batches a bounded filter/take needs; `len` counts by streaming
+    // instead of materialising the sampled rows.
+    let t = Instant::now();
+    let lazy = i
+        .call("lazy_csv", vec![Value::str(csv.to_string_lossy().as_ref())])
+        .unwrap();
+    let sample = i.call("lazy_sample", vec![lazy]).unwrap();
+    let sampled = match i.call("rows", vec![sample]).unwrap() {
+        Value::Int(n) => n as f64,
+        _ => 0.0,
+    };
+    rate(
+        "lazy CSV filter+take -> len",
+        sampled,
+        "rows",
+        t.elapsed().as_secs_f64(),
+        "",
     );
 
     let pq = dir.join("events.parquet");

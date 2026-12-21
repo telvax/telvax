@@ -63,6 +63,8 @@ impl Capability {
             | "std::table::read_csv"
             | "std::table::read_parquet"
             | "std::table::read_ipc"
+            | "std::table::lazy_csv"
+            | "std::table::lazy_parquet"
             | "std::table::read_csv_batches"
             | "std::table::read_parquet_batches"
             | "std::table::read_ipc_batches" => Capability::FsRead,
