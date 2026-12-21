@@ -15,12 +15,14 @@ from ._native import (  # noqa: F401
     load,
     table,
     tensor,
+    to_device,
+    to_host,
     version,
 )
 
 __all__ = [
     "CompileError", "DeviceTensor", "TelvaxError", "Program", "Session", "StatusError", "Table", "Tensor",
-    "compile", "from_dlpack", "load", "table", "tensor", "version", "ray",
+    "compile", "from_dlpack", "load", "table", "tensor", "to_device", "to_host", "version", "ray",
 ]
 
 

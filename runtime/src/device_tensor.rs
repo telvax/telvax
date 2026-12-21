@@ -56,6 +56,8 @@ impl DeviceKind {
 pub struct DeviceTensor {
     shape: Vec<usize>,
     device: DeviceKind,
+    /// Ordinal from an adopted DLPack/CUDA capsule; 0 for a buffer Telvax allocated.
+    device_id: i32,
     /// A real device address for an adopted CUDA/DLPack buffer; for a buffer allocated by Telvax
     /// this is an opaque, process-local handle. It is stable across kernels that read this tensor.
     ptr: usize,
@@ -63,6 +65,10 @@ pub struct DeviceTensor {
     buf: Option<Arc<GpuBuf>>,
     /// The device the kernels run on, when `buf` is present.
     gpu: Option<Arc<Gpu>>,
+    /// An opaque owner token kept alive with an adopted foreign pointer, for example the Python
+    /// object holding a CUDA buffer. Kernels never read it; it keeps borrowed memory alive when
+    /// the value crosses a language boundary and back.
+    owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 fn fail<T>(msg: impl Into<String>) -> Result<T, String> {
@@ -82,9 +88,11 @@ impl DeviceTensor {
         Ok(Self {
             shape,
             device: gpu.device_kind(),
+            device_id: 0,
             ptr: NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as usize,
             buf: Some(Arc::new(gpu.upload(data))),
             gpu: Some(gpu.clone()),
+            owner: None,
         })
     }
 
@@ -93,9 +101,11 @@ impl DeviceTensor {
         Self {
             shape,
             device: gpu.device_kind(),
+            device_id: 0,
             ptr: NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as usize,
             buf: Some(Arc::new(buf)),
             gpu: Some(gpu.clone()),
+            owner: None,
         }
     }
 
@@ -106,9 +116,11 @@ impl DeviceTensor {
         Self {
             shape,
             device,
+            device_id: 0,
             ptr,
             buf: None,
             gpu: None,
+            owner: None,
         }
     }
 
@@ -128,9 +140,32 @@ impl DeviceTensor {
         self.device
     }
 
+    /// Device ordinal of an adopted pointer, or 0 for a Telvax-allocated buffer.
+    pub fn device_id(&self) -> i32 {
+        self.device_id
+    }
+
+    /// Records the device ordinal of a foreign pointer adopted through a language bridge.
+    pub fn with_device_id(mut self, device_id: i32) -> Self {
+        self.device_id = device_id;
+        self
+    }
+
     /// The device address (adopted buffers) or the stable buffer handle (Telvax buffers).
     pub fn device_ptr(&self) -> usize {
         self.ptr
+    }
+
+    /// Attaches an opaque owner token to an adopted pointer, so a language bridge can keep the
+    /// owning buffer alive while this value is on the other side of the boundary.
+    pub fn with_owner(mut self, owner: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
+    /// The owner token attached by a language bridge, if any.
+    pub fn owner(&self) -> Option<&Arc<dyn std::any::Any + Send + Sync>> {
+        self.owner.as_ref()
     }
 
     /// Whether Telvax can run kernels on this tensor. Adopted foreign pointers are carried only.
@@ -166,9 +201,11 @@ impl DeviceTensor {
         Ok(Self {
             shape: self.shape.clone(),
             device: self.device,
+            device_id: self.device_id,
             ptr: NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as usize,
             buf: Some(Arc::new(out)),
             gpu: Some(gpu.clone()),
+            owner: None,
         })
     }
 
@@ -185,9 +222,11 @@ impl DeviceTensor {
         Ok(Self {
             shape: self.shape.clone(),
             device: self.device,
+            device_id: self.device_id,
             ptr: NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as usize,
             buf: Some(Arc::new(out)),
             gpu: Some(gpu.clone()),
+            owner: None,
         })
     }
 
@@ -235,16 +274,18 @@ impl DeviceTensor {
         Ok(Self {
             shape: if vector { vec![m] } else { vec![m, n] },
             device: self.device,
+            device_id: self.device_id,
             ptr: NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as usize,
             buf: Some(Arc::new(gpu.matmul_buf(buf, rhs, m, k, n))),
             gpu: Some(gpu.clone()),
+            owner: None,
         })
     }
 }
 
 /// The `std.tensor` operations that run on device tensors. `None` means the arguments were host
 /// tensors (or the operation is not a device operation), so the regular implementation runs.
-pub(crate) fn call(
+pub fn call(
     path: &str,
     args: &[crate::value::Value],
 ) -> Option<Result<crate::value::Value, crate::interp::RuntimeError>> {

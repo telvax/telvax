@@ -642,6 +642,96 @@ def test_torch_cuda_device_capsule_outlives_the_producer():
     assert y[0].item() == 7.0
 
 
+# ---- Python bridge to the native device kernels (#592) ---------------------------------------
+
+
+def test_device_tensor_round_trip_keeps_the_device_pointer():
+    """A CUDA capsule enters Telvax as a native device value and comes back pointer-equal."""
+    prog = telvax.compile("""
+fn ident(a: Tensor[f32, 2, 3]) -> Tensor[f32, 2, 3]:
+    a
+""")
+    cap = fake_device_capsule(ptr=0x2000, device_id=1, shape=(2, 3))
+    d = telvax.from_dlpack(cap)
+    out = prog.call("ident", d)
+    assert isinstance(out, telvax.DeviceTensor)
+    assert out.device_ptr == d.device_ptr == 0x2000
+    assert out.shape == (2, 3) and out.dtype == "float32"
+    assert out.device_id == 1, "the device ordinal survives the round trip"
+    assert capsule_data_ptr(out.__dlpack__()) == 0x2000
+    del out
+    gc.collect()
+
+    # A __cuda_array_interface__ buffer takes the same path, keeping its owner.
+    src = FakeCudaArray(ptr=0x3000)
+    d = telvax.tensor(src)
+    out = prog.call("ident", d)
+    assert out.device_ptr == 0x3000 and out.owner is src
+    del out
+    gc.collect()
+
+
+def test_foreign_pointer_is_not_silently_copied():
+    d = telvax.from_dlpack(fake_device_capsule(ptr=0x4000, shape=(2, 3)))
+    assert not d.is_compute_ready
+    with pytest.raises(telvax.TelvaxError, match="without copy"):
+        telvax.to_host(d)
+
+
+DEVICE_KERNEL_PROGRAM = """
+fn dadd(a: Tensor[f32, 4, 4], b: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
+    std.tensor.add(a, b)
+
+fn dchain(a: Tensor[f32, 4, 4], b: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
+    std.tensor.matmul(std.tensor.scale(std.tensor.add(a, b), 0.5), b)
+"""
+
+
+def test_native_device_kernels_through_the_python_bridge():
+    a = (np.arange(16, dtype=np.float32) % 7) - 3.0
+    b = (np.arange(16, dtype=np.float32) % 5) - 2.0
+    prog = telvax.compile(DEVICE_KERNEL_PROGRAM)
+    try:
+        da = telvax.to_device(a.reshape(4, 4))
+    except telvax.TelvaxError:
+        pytest.skip("no GPU adapter for the native device kernels")
+    db = telvax.to_device(b.reshape(4, 4))
+    assert da.is_compute_ready and db.is_compute_ready
+    # A managed wgpu buffer is not a CUDA pointer: no framework can adopt it directly.
+    for capsule in (da.__dlpack__, lambda: da.__cuda_array_interface__):
+        with pytest.raises(telvax.TelvaxError, match="no CUDA address"):
+            capsule()
+
+    out = prog.call("dadd", da, db)
+    assert isinstance(out, telvax.DeviceTensor) and out.is_compute_ready
+    got = np.asarray(telvax.to_host(out))
+    np.testing.assert_allclose(got, (a + b).reshape(4, 4), rtol=2e-4, atol=2e-4)
+
+    chained = prog.call("dchain", da, db)
+    want = (((a + b).reshape(4, 4) * 0.5) @ b.reshape(4, 4)).astype(np.float32)
+    np.testing.assert_allclose(
+        np.asarray(telvax.to_host(chained)), want, rtol=2e-4, atol=2e-4
+    )
+
+    # Inputs were not copied: a second call sees the same device pointers.
+    ptr_a, ptr_b = da.device_ptr, db.device_ptr
+    prog.call("dadd", da, db)
+    assert (da.device_ptr, db.device_ptr) == (ptr_a, ptr_b)
+
+
+def test_torch_cuda_capsule_round_trip_through_a_program():
+    torch = cuda_torch()
+    x = torch.arange(16, dtype=torch.float32, device="cuda").reshape(4, 4)
+    d = telvax.from_dlpack(x)
+    prog = telvax.compile("fn ident(a: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]: a")
+    out = prog.call("ident", d)
+    assert out.device_ptr == x.data_ptr(), "the CUDA pointer is preserved by the bridge"
+    y = torch.from_dlpack(out)
+    assert y.data_ptr() == x.data_ptr()
+    del y
+    gc.collect()
+
+
 # ---- overhead -------------------------------------------------------------------------------
 
 
