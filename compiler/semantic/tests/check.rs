@@ -5109,7 +5109,7 @@ from std.onnx import OnnxModel
 fn load(p: Text) -> Result[OnnxModel, Text]:
     return std.onnx.load(p, "cpu", "cuda")
 "#,
-        "optional provider",
+        "expected 1 or 2 argument(s) for std.onnx.load",
     );
 }
 

@@ -1659,7 +1659,7 @@ fn image_normalize(args: &[Ty]) -> Result<Ty, String> {
 fn onnx_load(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=2).contains(&args.len()) {
         return Err(format!(
-            "std.onnx.load takes a path and an optional provider, found {} argument(s)",
+            "expected 1 or 2 argument(s) for std.onnx.load, found {}",
             args.len()
         ));
     }
