@@ -2255,6 +2255,14 @@ std.ml.logistic_objective(x: Sparse, y: List[Int], theta: List[Float], classes: 
 
 The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.
 
+#### `std.ml.fit_logistic`
+
+```text
+std.ml.fit_logistic(x: Sparse, y: List[Int], classes: Int, c: Float, iterations: Int) -> List[Float]
+```
+
+Fits a multinomial logistic head with the same L-BFGS and line search as `learn.linear.fit_logistic`, from zeros and with a tolerance of 1e-6, entirely in native code: the objective, the direction and the optimiser loop all run without the interpreter. `y` holds class numbers from 0 to `classes - 1`, `c` is above 0 and `iterations` is at least 0. The result has the layout of `logistic_objective`: `features * classes` weights, then `classes` intercepts; the arithmetic is that of the interpreted path moved into Rust, so the numbers do not change. A bad label, a wrong number of rows, a non-positive `c` or a negative iteration count is an error that names the kernel and the argument.
+
 #### `std.ml.grow_forest`
 
 ```text

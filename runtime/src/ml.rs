@@ -836,7 +836,7 @@ fn axpy(a: &[f64], k: f64, b: &[f64]) -> Vec<f64> {
 
 /// The largest part of a gradient, in the order of `learn.optimize.largest`: it starts at zero.
 fn largest(g: &[f64]) -> f64 {
-    let mut m = 0.0;
+    let mut m: f64 = 0.0;
     for &v in g {
         m = m.max(v.abs());
     }

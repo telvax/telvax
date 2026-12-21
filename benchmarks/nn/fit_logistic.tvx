@@ -1,0 +1,119 @@
+import std.sparse.Sparse
+
+# Small head-fitting benchmark for #582: nine fits (3 values of C x 3 iteration counts), the
+# same grid the fruit-classification pipeline uses. The native `std.ml.fit_logistic` kernel is
+# compared with the interpreted L-BFGS loop of `learn.optimize` (the kernels for the objective
+# and the direction are native in both cases).
+#
+# Time with: time telvax run benchmarks/nn/fit_logistic.tvx
+
+fn dot(a: List[Float], b: List[Float]) -> Float:
+    var s = 0.0
+    var i = 0
+    for v in a:
+        s = s + v * b.get(i).unwrap()
+        i = i + 1
+    s
+
+fn axpy(a: List[Float], k: Float, b: List[Float]) -> List[Float]:
+    var out: List[Float] = []
+    var i = 0
+    for v in a:
+        out.push(v + k * b.get(i).unwrap())
+        i = i + 1
+    out
+
+fn largest(g: List[Float]) -> Float:
+    var m = 0.0
+    for v in g:
+        m = std.math.max(m, std.math.abs(v))
+    m
+
+fn minimize(f: (List[Float]) -> (Float, List[Float]), start: List[Float], iterations: Int, tol: Float) -> List[Float]:
+    var theta = start
+    var (fx, g) = f(theta)
+    let stop = tol * std.math.max(1.0, largest(g))
+    var ss: List[List[Float]] = []
+    var ys: List[List[Float]] = []
+    for it in range(iterations):
+        if largest(g) < stop:
+            break
+        var dir = std.ml.lbfgs_direction(g, ss, ys)
+        var slope = dot(g, dir)
+        if slope >= 0.0:
+            dir = g |> std.iter.map(v => -v)
+            slope = dot(g, dir)
+            ss = []
+            ys = []
+        var step = 1.0
+        var next = axpy(theta, step, dir)
+        var (fn_, gn) = f(next)
+        var tries = 0
+        while fn_ > fx + 1.0e-4 * step * slope and tries < 40:
+            step = step / 2.0
+            next = axpy(theta, step, dir)
+            let (a2, b2) = f(next)
+            fn_ = a2
+            gn = b2
+            tries = tries + 1
+        if fn_ > fx + 1.0e-4 * step * slope:
+            break
+        let s = axpy(next, -1.0, theta)
+        let yv = axpy(gn, -1.0, g)
+        if dot(s, yv) > 1.0e-12:
+            ss.push(s)
+            ys.push(yv)
+            if ss.len() > 10:
+                ss = ss.skip(1)
+                ys = ys.skip(1)
+        theta = next
+        let moved = (fx - fn_) / std.math.max(std.math.max(std.math.abs(fx), std.math.abs(fn_)), 1.0)
+        fx = fn_
+        g = gn
+        if moved <= 2.2e-9:
+            break
+    theta
+
+fn interpreted_fit(x: Sparse, y: List[Int], k: Int, c: Float, iterations: Int) -> List[Float]:
+    var start: List[Float] = []
+    for i in range(x.cols() * k + k):
+        start.push(0.0)
+    minimize((t: List[Float]) => std.ml.logistic_objective(x, y, t, k, c), start, iterations, 1.0e-6)
+
+# 500 rows, 16 features, three classes. A fixed LCG gives the same data on every run; no files.
+fn dataset() -> (Sparse, List[Int]):
+    var rows: List[List[(Int, Float)]] = []
+    var y: List[Int] = []
+    var state = 42
+    for r in range(500):
+        var cells: List[(Int, Float)] = []
+        for j in range(16):
+            state = (state * 1103515245 + 12345) % 2147483647
+            let v = std.math.to_float(state % 1000) / 1000.0
+            if v > 0.7:
+                cells.push((j, v))
+        rows.push(cells)
+        y.push(int(std.math.to_float(state % 3)))
+    (std.sparse.from_rows(rows, 16), y)
+
+fn grid() -> List[(Float, Int)]:
+    [(0.1, 50), (0.1, 100), (0.1, 200), (1.0, 50), (1.0, 100), (1.0, 200), (10.0, 50), (10.0, 100), (10.0, 200)]
+
+fn run(reps: Int) -> Text:
+    let (x, y) = dataset()
+    let cases = grid()
+    var native_total = 0.0
+    var interpreted_total = 0.0
+    for rep in range(reps):
+        let n0 = std.time.now()
+        for pair in cases:
+            std.ml.fit_logistic(x, y, 3, pair.0, pair.1)
+        native_total = native_total + (std.time.now() - n0)
+        let i0 = std.time.now()
+        for pair in cases:
+            interpreted_fit(x, y, 3, pair.0, pair.1)
+        interpreted_total = interpreted_total + (std.time.now() - i0)
+    f"9 fits x {reps} runs | native {native_total / std.math.to_float(reps):.6f}s | interpreted {interpreted_total / std.math.to_float(reps):.6f}s"
+
+fn main() -> Text:
+    run(1) + "\n" + run(5)
