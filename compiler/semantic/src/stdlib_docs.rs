@@ -1766,6 +1766,31 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The area under the ROC curve: the chance that a positive row scores above a negative one, ties counting half. It needs both positive and negative rows.",
     ),
     f(
+        "std::ml::log_loss",
+        "std.ml.log_loss(y_true: List[Float], scores: List[Float]) -> Float",
+        "Binary log loss of probabilities, with both classes and probabilities clamped away from 0 and 1. Use it on the output of `GBDT.predict_proba`.",
+    ),
+    f(
+        "std::ml::GBDT::fit",
+        "std.ml.GBDT.fit(x: Tensor[f32, N, D], y: Tensor[f32, N], objective: Text, params: Map[Text, Float], seed: Int) -> GBDT",
+        "Fits a histogram gradient booster on training rows only. `objective` is `binary`, `multiclass` or `regression`. The numeric parameters are `n_estimators`, `learning_rate`, `max_depth`, `min_child_weight`, `min_data_in_leaf`, `reg_lambda`, `gamma` and `max_bins`; unspecified ones use LightGBM-like defaults. The same seed gives the same trees.",
+    ),
+    f(
+        "std::ml::GBDT::fit_valid",
+        "std.ml.GBDT.fit_valid(x: Tensor[f32, N, D], y: Tensor[f32, N], vx: Tensor[f32, M, D], vy: Tensor[f32, M], objective: Text, params: Map[Text, Float], seed: Int) -> GBDT",
+        "Like `fit`, with a validation split for early stopping. Put `early_stopping_rounds` in `params`: training stops after that many rounds without a better validation log loss (or RMSE for regression), and trees after the best iteration are discarded.",
+    ),
+    f(
+        "std::ml::GBDT::predict",
+        "std.ml.GBDT.predict(model: GBDT, x: Tensor[f32, N, D]) -> Tensor[f32, N]",
+        "Predicted probabilities for binary, class labels for multiclass, values for regression. `model.predict(x)` is the same call.",
+    ),
+    f(
+        "std::ml::GBDT::predict_proba",
+        "std.ml.GBDT.predict_proba(model: GBDT, x: Tensor[f32, N, D]) -> Tensor[f32, ..]",
+        "Class probabilities: `[N]` for binary and `[N, C]` for multiclass. Annotate the result tensor to check its shape. Not available for regression.",
+    ),
+    f(
         "std::ml::Scaler::fit",
         "std.ml.Scaler.fit(values: List[Float]) -> Scaler",
         "Learns the mean and the standard deviation of the training values.",
@@ -2439,6 +2464,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "Either `std.nn.SGD` or `std.nn.Adam`; both have `step(tape)`.",
     ),
     (
+        "std::ml::GBDT",
+        "Made by `std.ml.GBDT.fit` / `fit_valid`: a fitted histogram gradient booster with its bin edges, trees, classes and feature importances. `std.model.save` writes the whole model.",
+    ),
+    (
         "std::onnx::OnnxModel",
         "Made by `std.onnx.load(path)`: a model run by ONNX Runtime. Available in every build except `telvax-lite`.",
     ),
@@ -2801,6 +2830,42 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "step",
         "(tape: Tape) -> None",
         "Applies the gradients recorded on the tape to its parameters. Adam keeps its moments in the optimizer.",
+    ),
+    (
+        "GBDT",
+        "predict",
+        "(x: Tensor[f32, N, D]) -> Tensor[f32, N]",
+        "Predictions: probabilities for binary, labels for multiclass, values for regression.",
+    ),
+    (
+        "GBDT",
+        "predict_proba",
+        "(x: Tensor[f32, N, D]) -> Tensor[f32, ..]",
+        "Class probabilities; `[N]` for binary, `[N, C]` for multiclass.",
+    ),
+    (
+        "GBDT",
+        "importances",
+        "() -> Map[Text, Float]",
+        "Normalized split gain per feature, in the order `f0`, `f1`, ... of the columns used for fitting.",
+    ),
+    (
+        "GBDT",
+        "best_iteration",
+        "() -> Int",
+        "The best iteration on the validation split.",
+    ),
+    (
+        "GBDT",
+        "n_trees",
+        "() -> Int",
+        "The number of trees kept in the model.",
+    ),
+    (
+        "GBDT",
+        "classes",
+        "() -> List[Text]",
+        "The classes in sorted order, for classification.",
     ),
     (
         "Bytes",

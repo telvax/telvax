@@ -18,10 +18,7 @@ mod imp {
             eprint!("{}", telvax_diagnostics::render(file, &src, diags, false));
             let mut rejected: Vec<(usize, String, String)> = Vec::new();
             for d in diags {
-                let Some(construct) = d
-                    .notes
-                    .iter()
-                    .find_map(|n| n.strip_prefix("construct: "))
+                let Some(construct) = d.notes.iter().find_map(|n| n.strip_prefix("construct: "))
                 else {
                     continue;
                 };

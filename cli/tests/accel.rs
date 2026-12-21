@@ -49,7 +49,8 @@ fn ptx_needs_llvm() {
 #[cfg(feature = "llvm")]
 #[test]
 fn build_reports_the_unsupported_construct() {
-    let dir = std::env::temp_dir().join(format!("telvax-report-{}-{}", std::process::id(), line!()));
+    let dir =
+        std::env::temp_dir().join(format!("telvax-report-{}-{}", std::process::id(), line!()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("unsupported.tvx");
     let src = r#"

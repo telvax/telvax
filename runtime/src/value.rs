@@ -1218,6 +1218,8 @@ pub enum Native {
     NnOptimizer(Arc<crate::nn::NnOptimizer>),
     /// Grads returned by `backward`, keyed by parameter name.
     NnGrad(Arc<crate::nn::NnGrad>),
+    /// `std.ml.GBDT`: a fitted histogram gradient booster.
+    Gbdt(Arc<crate::gbdt::GbdtVal>),
     /// The answer to a request of `std.http.client`.
     HttpResponse(Arc<HttpResponseVal>),
     /// A file of a form (`req.uploads()`).

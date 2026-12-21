@@ -1707,10 +1707,7 @@ fn onnx_run(args: &[Ty]) -> Result<Ty, String> {
 /// automatically picked chunk size (#581).
 fn onnx_run_batch(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=2).contains(&args.len()) {
-        return Err(format!(
-            "expected 1 or 2 argument(s), found {}",
-            args.len()
-        ));
+        return Err(format!("expected 1 or 2 argument(s), found {}", args.len()));
     }
     match want_tensor(args, 0)? {
         Some((elem, _)) if !matches!(elem, Ty::Prim(Prim::F32)) => {
@@ -2079,6 +2076,124 @@ fn ml_features_fit(args: &[Ty]) -> Result<Ty, String> {
     want(args, 2, &vec_of(s()))?;
     want(args, 3, &vec_of(s()))?;
     Ok(named("Features"))
+}
+
+// ---- std.ml.GBDT (#499) --------------------------------------------------------------------------
+
+fn want_f32_matrix(args: &[Ty], i: usize, what: &str) -> Result<Dim, String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 2 && Ty::Prim(Prim::F32).accepts(&elem) => {
+            Ok(shape[0].clone())
+        }
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f32, N, D], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(Dim::Named("N".into())),
+    }
+}
+
+fn want_f32_vector(args: &[Ty], i: usize, what: &str) -> Result<(), String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 1 && Ty::Prim(Prim::F32).accepts(&elem) => Ok(()),
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f32, N], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(()),
+    }
+}
+
+fn gbdt_params(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Map(k, v)
+            if **k == s() && (Ty::Prim(Prim::F64).accepts(v) || Ty::Prim(Prim::F32).accepts(v)) =>
+        {
+            Ok(())
+        }
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Map[Text, Float]`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn gbdt_fit(args: &[Ty], valid: bool) -> Result<Ty, String> {
+    arity(args, if valid { 7 } else { 5 })?;
+    want_f32_matrix(args, 0, "std.ml.GBDT.fit")?;
+    want_f32_vector(args, 1, "std.ml.GBDT.fit")?;
+    if valid {
+        want_f32_matrix(args, 2, "std.ml.GBDT.fit_valid")?;
+        want_f32_vector(args, 3, "std.ml.GBDT.fit_valid")?;
+        want(args, 4, &s())?;
+        gbdt_params(args, 5)?;
+        want_int(args, 6)?;
+    } else {
+        want(args, 2, &s())?;
+        gbdt_params(args, 3)?;
+        want_int(args, 4)?;
+    }
+    Ok(named("GBDT"))
+}
+
+fn gbdt_fit_plain(args: &[Ty]) -> Result<Ty, String> {
+    gbdt_fit(args, false)
+}
+
+fn gbdt_fit_valid(args: &[Ty]) -> Result<Ty, String> {
+    gbdt_fit(args, true)
+}
+
+fn gbdt_predict(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    let n = want_f32_matrix(args, 0, "std.ml.GBDT.predict")?;
+    Ok(f32_tensor(vec![n]))
+}
+
+fn gbdt_predict_fn(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    match &args[0] {
+        Ty::Named(n) if n == "GBDT" => {}
+        Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 1 must be a `GBDT`, found `{other}`")),
+    }
+    let n = want_f32_matrix(args, 1, "std.ml.GBDT.predict")?;
+    Ok(f32_tensor(vec![n]))
+}
+
+fn gbdt_proba_fn(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let n = want_f32_matrix(args, 1, "std.ml.GBDT.predict_proba")?;
+    let _ = n;
+    Ok(Ty::Unknown)
+}
+
+fn gbdt_proba_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_tensor(expected, "std.ml::GBDT::predict_proba")?;
+    Ok(expected.clone())
+}
+
+fn gbdt_int(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn gbdt_texts(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
+}
+
+fn gbdt_importances(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Map(Box::new(s()), Box::new(float())))
+}
+
+fn ml_log_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_numbers(args, 0)?;
+    want_numbers(args, 1)?;
+    Ok(float())
 }
 
 fn floats_to_floats(args: &[Ty]) -> Result<Ty, String> {
@@ -4787,6 +4902,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::nn::SGD::new", sig(nn_sgd_new)),
     ("std::nn::Adam::new", sig(nn_adam_new)),
     ("std::nn::step", sig(nn_step)),
+    ("std::ml::log_loss", sig(ml_log_loss)),
+    ("std::ml::GBDT::fit", sig(gbdt_fit_plain)),
+    ("std::ml::GBDT::fit_valid", sig(gbdt_fit_valid)),
+    ("std::ml::GBDT::predict", sig(gbdt_predict_fn)),
+    (
+        "std::ml::GBDT::predict_proba",
+        sig_expected(gbdt_proba_fn, gbdt_proba_result),
+    ),
     ("std::table::take", sig(table_take)),
     ("std::time::weekday", sig(time_part)),
     ("std::time::hour", sig(time_part)),
@@ -4938,7 +5061,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::frame::to_json", sig(frame_to_json_check)),
     ("std::frame::columns", sig(frame_columns_check)),
     ("std::frame::read_csv", sig(frame_read_csv_check)),
-    ("std::frame::from_image_dir", sig(frame_from_image_dir_check)),
+    (
+        "std::frame::from_image_dir",
+        sig(frame_from_image_dir_check),
+    ),
     ("std::frame::rows", sig(frame_rows_check)),
     ("std::frame::column", sig(frame_column_check)),
     (
@@ -5215,6 +5341,16 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ),
     ("Grads", "get", sig_expected(nn_grad_get, nn_grad_result)),
     ("Optimizer", "step", sig(nn_method_step)),
+    ("GBDT", "predict", sig(gbdt_predict)),
+    (
+        "GBDT",
+        "predict_proba",
+        sig_expected(gbdt_predict, gbdt_proba_result),
+    ),
+    ("GBDT", "importances", sig(gbdt_importances)),
+    ("GBDT", "best_iteration", sig(gbdt_int)),
+    ("GBDT", "n_trees", sig(gbdt_int)),
+    ("GBDT", "classes", sig(gbdt_texts)),
     ("OnnxModel", "inputs", sig(onnx_io)),
     ("OnnxModel", "outputs", sig(onnx_io)),
     ("OnnxModel", "run", sig(onnx_run)),
@@ -5356,6 +5492,7 @@ const TYPES: &[&str] = &[
     "std::nn::SGD",
     "std::nn::Adam",
     "std::nn::Optimizer",
+    "std::ml::GBDT",
     "std::bytes::Bytes",
     "std::json::Value",
     "std::http::client::HttpResponse",

@@ -1119,7 +1119,11 @@ mod enabled {
                                 "OnnxModel.run_batch: chunk is 0 for one call, or a positive number of rows",
                             );
                         }
-                        if c == 0 { n_rows } else { (c as usize).min(n_rows) }
+                        if c == 0 {
+                            n_rows
+                        } else {
+                            (c as usize).min(n_rows)
+                        }
                     }
                 };
                 let Some((name, _, _)) = m.inputs.first() else {
@@ -1131,18 +1135,20 @@ mod enabled {
                     let shape: Vec<i64> = t.shape.iter().map(|d| *d as i64).collect();
                     let input = TensorRef::from_array_view((shape, slice))
                         .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
-                    Ok(match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
-                        Ok(outputs) => match outputs.iter().next() {
-                            Some((name, v)) => match from_ort(name, &v) {
-                                Ok(t) => ok(value(t)),
-                                Err(e) => fail(Value::str(e)),
+                    Ok(
+                        match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
+                            Ok(outputs) => match outputs.iter().next() {
+                                Some((name, v)) => match from_ort(name, &v) {
+                                    Ok(t) => ok(value(t)),
+                                    Err(e) => fail(Value::str(e)),
+                                },
+                                None => fail(Value::str(
+                                    "OnnxModel.run_batch: the model produced no output",
+                                )),
                             },
-                            None => fail(Value::str(
-                                "OnnxModel.run_batch: the model produced no output",
-                            )),
+                            Err(e) => fail(Value::str(format!("the model failed: {e}"))),
                         },
-                        Err(e) => fail(Value::str(format!("the model failed: {e}"))),
-                    })
+                    )
                 } else {
                     // Consecutive chunks, one call each; their first outputs are joined back into
                     // one value so the caller sees the same result as a single call.

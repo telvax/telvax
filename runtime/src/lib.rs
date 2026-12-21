@@ -10,6 +10,7 @@ mod caps;
 pub mod debug;
 #[cfg(feature = "flight")]
 mod flight;
+mod gbdt;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 mod image;

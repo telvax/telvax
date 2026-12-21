@@ -84,8 +84,14 @@ fn dataset(tag: &str) -> String {
 fn labels_are_folder_names_and_files_are_sorted() {
     let i = interp();
     let dir = dataset("all");
-    let frame = unwrap(i.call("load", vec![Value::str(dir.as_str())]).expect("call"));
-    assert_eq!(texts(i.call("columns", vec![frame.clone()]).unwrap()), ["file", "label"]);
+    let frame = unwrap(
+        i.call("load", vec![Value::str(dir.as_str())])
+            .expect("call"),
+    );
+    assert_eq!(
+        texts(i.call("columns", vec![frame.clone()]).unwrap()),
+        ["file", "label"]
+    );
     assert_eq!(
         texts(i.call("labels", vec![frame.clone()]).unwrap()),
         ["apple", "apple", "apple", "banana"]
@@ -105,10 +111,17 @@ fn labels_are_folder_names_and_files_are_sorted() {
 fn classes_and_limit_filter_the_rows() {
     let i = interp();
     let dir = dataset("filtered");
-    let classes = Value::vec(vec![Value::str("banana"), Value::str("apple"), Value::str("grape")]);
+    let classes = Value::vec(vec![
+        Value::str("banana"),
+        Value::str("apple"),
+        Value::str("grape"),
+    ]);
     let frame = unwrap(
-        i.call("filtered", vec![Value::str(dir.as_str()), classes, Value::Int(1)])
-            .expect("call"),
+        i.call(
+            "filtered",
+            vec![Value::str(dir.as_str()), classes, Value::Int(1)],
+        )
+        .expect("call"),
     );
     assert_eq!(
         texts(i.call("labels", vec![frame.clone()]).unwrap()),
@@ -124,12 +137,17 @@ fn classes_and_limit_filter_the_rows() {
 fn bad_paths_classes_and_limits_are_errors() {
     let i = interp();
     let dir = dataset("errors");
-    let missing = i.call("load", vec![Value::str(format!("{dir}/none"))]).unwrap();
+    let missing = i
+        .call("load", vec![Value::str(format!("{dir}/none"))])
+        .unwrap();
     assert!(error_text(missing).contains("is not a directory"));
 
     let classes = Value::vec(vec![Value::str("kiwi")]);
     let missing_class = i
-        .call("filtered", vec![Value::str(dir.as_str()), classes, Value::Int(0)])
+        .call(
+            "filtered",
+            vec![Value::str(dir.as_str()), classes, Value::Int(0)],
+        )
         .unwrap();
     assert!(error_text(missing_class).contains("class `kiwi`"));
 
@@ -146,7 +164,10 @@ fn bad_paths_classes_and_limits_are_errors() {
     std::fs::create_dir_all(&flat).unwrap();
     std::fs::write(flat.join("apple.jpg"), b"not an image").unwrap();
     let flat_err = i
-        .call("load", vec![Value::str(flat.to_string_lossy().into_owned())])
+        .call(
+            "load",
+            vec![Value::str(flat.to_string_lossy().into_owned())],
+        )
         .unwrap();
     assert!(error_text(flat_err).contains("has no class folders"));
 }
