@@ -122,7 +122,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
 
     fn alloc(&self, blk: BlockRef<'c, 'b>, elems: usize, bytes_each: i64) -> Value<'c, 'b> {
         let bytes = self.i64c(blk, (elems.max(1) as i64) * bytes_each);
-        self.call_libc(blk, Libc::Malloc, &[bytes], self.cx.ptr())
+        self.native_alloc(blk, bytes)
     }
 
     fn width(p: Prim) -> i64 {
@@ -951,7 +951,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             "std.image.resize: result is over the 100 MB image limit\n",
         );
         let bytes = self.push(cur, arith::muli(pixels, self.i64c(cur, 12), self.loc));
-        let out = self.call_libc(cur, Libc::Malloc, &[bytes], self.cx.ptr());
+        let out = self.native_alloc(cur, bytes);
         let et = self.et(Prim::F32);
         let f = self.f64t();
         let w_src = self.i64c(cur, w as i64);

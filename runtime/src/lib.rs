@@ -18,6 +18,7 @@ mod image;
 mod interp;
 mod ml;
 mod model;
+pub mod native_alloc;
 pub mod native_table;
 mod nn;
 mod onnx;
