@@ -112,9 +112,21 @@ M-series laptop. Things that could not be exercised on this hardware are called 
 * `Int` stays 64 bits and an overflow is an error. The decision for #445 was to add `checked_*`, `wrapping_*` and `saturating_*` methods instead of a `BigInt` or an arbitrary precision `Int`, so `Int`'s semantics and the edition do not change: the methods are in `std.math` and work as methods on every integer type. No RFC was needed because the language's `Int` itself is unchanged. Remainder follows the dividend (`-5 % 3` is `-2`), division truncates toward zero, and `//` is floor division.
 * The full `telvax` is about 51 MB because of Arrow, DataFusion and Parquet. `telvax-lite` (about 10 MB) leaves out DataFusion and Parquet: `std.table.sql` and `read_parquet` report an error there, while in-memory tables, CSV and everything else work.
 * The native backend supports a subset (see the README); SQL, most closures and most of `std` are interpreter-only. `std.image.resize`/`normalize` are native only for statically shaped tensors; `std.image.load`/`decode` (and any `Result`, `?` or symbolically shaped tensor) stay in the interpreter, so a full vision program such as `benchmarks/fruit-classification` still cannot be built with `telvax build`. Phase 1 of RFC 0028 added JIT and AOT lowering for typed tables and `describe()`; phase 2 streams the profile JSON (1M-row `describe()` is now 15% faster than pandas), lowers the `filter` and `with_column` closure grammar with span diagnostics for unsupported bodies, and enforces `fs.read`/`fs.write` capabilities on the native path. Mixed interpreter/native execution inside one AOT binary is not implemented yet: `telvax build` still refuses a function it cannot lower. `benchmarks/tables/README.md` has the release measurements.
-* Strings, vectors and tensors allocated by native code are never freed.
+* Native strings, vectors and tensors are allocated in per-call frames (`runtime/src/native_alloc.rs`);
+  a function's buffers are released when it returns, and a buffer in its result is transferred to the
+  caller's frame so it stays alive for the caller. Interned text constants are not owned by a frame
+  and are never freed. The loop leak test (`compiler/ir/tests/jit.rs`,
+  `native_buffers_are_released_when_a_function_returns`) checks that repeated calls do not grow the
+  live count. Still deferred: a buffer that escapes through a closure stored outside the call tree,
+  and the 24-byte work buffer of a previous version of integer formatting (now itself tracked).
 * The interpreter is a tree walker: fine for serving glue, not for heavy numeric loops (use `telvax build`).
-* Enums and `match` run in the interpreter only; the native backend reports them as unsupported. `Text` ordering (`<`, `<=`, `>`, `>=`) is now native and matches the interpreter byte for byte; `Text` methods such as `trim` and `to_uppercase` remain interpreter-only.
+* User enums and `match` now lower natively: an enum value is a tag plus enough 64-bit slots for the
+  widest variant's scalar payload, and `match` becomes a chain of tag/literal tests with bindings
+  passed as block arguments. Payloads must be scalar (`Int`, `Float`, `Bool`); string, struct and
+  nested-pattern payloads are diagnosed instead of miscompiled, as are `Result`/`Option` patterns
+  (those types are not native values). `Text` ordering (`<`, `<=`, `>`, `>=`) is native and matches
+  the interpreter byte for byte; `Text` methods such as `trim` and `to_uppercase` remain
+  interpreter-only, as do stored/capturing closures and most of `std`.
 * `telvax fmt` takes files and directories (`--check`, `--diff`) and keeps the line breaks you wrote (it fixes indentation, spacing and blank lines); it does not re-wrap long lines and has no settings. `telvax lint` has three rules: unused variables, unused private functions (names that start with `_`) and unreachable `case`s. Each can be set to `allow`, `warn` or `deny` in `telvax.toml` or with flags; there are no comments to silence one line.
 * `cargo test --workspace` runs on a Windows runner in CI and passes; it has not been tried on a physical Windows machine, and the native backend is not built there. Each published release is installed and run on Windows, Linux and macOS by the `verify` job of the release workflow.
 * PTX and StableHLO output have not been executed on NVIDIA or TPU hardware.
@@ -122,6 +134,15 @@ M-series laptop. Things that could not be exercised on this hardware are called 
 * RFC 0034 (script mode) is implemented: bare assignment declares a binding, `Result` values propagate implicitly inside `Result` functions (explicit `?` still works and is required in non-`Result` code), `std.frame.read_csv`/`rows`/`column` read dynamic CSV, untyped/`Value` endpoint payloads accept JSON, `OnnxModel.save` delegates to `std.model.save`, and `std.json.stringify` accepts `Frame`/`Value`/`Map`. `frame.column` yields `List[Value]` rather than a statically inferred `List[T?]` when the frame's path is a variable. See `benchmarks/fruit-classification/classify_script.tvx`.
 
 ## Decisions on the native backend and the interpreter
+
+### Native subset after issue #455
+
+Freeing buffers, `enum`/`match` and explicit unsupported-construct reporting landed; the bytecode
+decision is recorded below. `Text` methods (other than ordering, `len` and `is_empty`) and closures
+that are stored in a value or passed to a higher-order function remain interpreter-only: they need a
+native representation for function values and a string API with matching Unicode semantics, which
+is larger than the slice this change could verify. `telvax build` names the exact construct and
+source line when it refuses a function, so the boundary is visible rather than silent.
 
 ### Bytecode interpreter (issue #455)
 

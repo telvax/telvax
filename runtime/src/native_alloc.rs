@@ -28,11 +28,17 @@ struct State {
     releases: u64,
 }
 
+impl State {
+    fn new() -> Self {
+        Self {
+            frames: vec![Vec::new()],
+            ..State::default()
+        }
+    }
+}
+
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State {
-        frames: vec![Vec::new()],
-        ..State::default()
-    }) };
+    static STATE: RefCell<State> = RefCell::new(State::new());
 }
 
 /// Enter a new allocation frame. Returns the frame's depth for diagnostics.

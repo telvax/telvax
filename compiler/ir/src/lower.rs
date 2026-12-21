@@ -81,6 +81,8 @@ struct ModuleState {
     itoa: Cell<bool>,
     /// Whether the native table ABI is needed.
     table: Cell<bool>,
+    /// Whether generated code uses native allocation frames (#455).
+    native: Cell<bool>,
 }
 
 impl ModuleState {
@@ -128,6 +130,39 @@ impl<'c, 'p> Cx<'c, 'p> {
         self.program.structs.iter().find(|s| s.name == name)
     }
 
+    fn enum_def(&self, name: &str) -> Option<&'p hir::EnumDef> {
+        self.program.enums.iter().find(|e| e.name == name)
+    }
+
+    /// Number of 64-bit payload slots an enum value carries. Only scalar payloads are native:
+    /// they fit one slot each, and the widest variant decides the size of the uniform layout.
+    fn enum_slot_count(&self, name: &str) -> Result<usize, String> {
+        let def = self
+            .enum_def(name)
+            .ok_or_else(|| format!("unknown enum `{name}`"))?;
+        let mut widest = 0usize;
+        for (_, args) in &def.variants {
+            for t in args {
+                if self.flat(t)?.len() != 1
+                    || !matches!(t, Ty::Prim(p) if p.is_int() || p.is_float() || *p == Prim::Bool)
+                {
+                    return Err(format!("enum payload of type `{t}`"));
+                }
+            }
+            widest = widest.max(args.len());
+        }
+        Ok(widest)
+    }
+
+    fn int_type(&self, p: Prim) -> Type<'c> {
+        match p {
+            Prim::I8 | Prim::U8 => self.i(8),
+            Prim::I16 | Prim::U16 => self.i(16),
+            Prim::I32 | Prim::U32 => self.i(32),
+            _ => self.i(64),
+        }
+    }
+
     /// The scalar MLIR types a value of `ty` is flattened into: structs become their fields in
     /// declaration order, strings become `(ptr, len)`, unit becomes nothing.
     fn flat(&self, ty: &Ty) -> Result<Vec<Type<'c>>, String> {
@@ -149,6 +184,14 @@ impl<'c, 'p> Cx<'c, 'p> {
                     return Ok(vec![self.ptr(), self.i(64)]);
                 }
             }],
+            Ty::Enum(name) => {
+                if depth > 16 {
+                    return Err(format!("recursive type `{name}`"));
+                }
+                let mut out = vec![self.i(32)];
+                out.extend(std::iter::repeat_n(self.i(64), self.enum_slot_count(name)?));
+                out
+            }
             Ty::Struct(name) => {
                 if depth > 16 {
                     return Err(format!("recursive type `{name}`"));
@@ -181,6 +224,39 @@ impl<'c, 'p> Cx<'c, 'p> {
             _ => 8,
         }
     }
+
+    /// Flat positions of a type that hold owned heap buffers. Table handles are excluded: they are
+    /// reference-counted by the runtime's table ABI and dropped by `drop_tables`.
+    fn owned_ptr_positions(&self, ty: &Ty) -> Result<Vec<usize>, String> {
+        fn walk<'c>(cx: &Cx<'c, '_>, ty: &Ty, at: usize, out: &mut Vec<usize>) -> Result<usize, String> {
+            Ok(match ty {
+                Ty::Prim(Prim::Str | Prim::Date | Prim::Timestamp) => {
+                    out.push(at);
+                    at + 2
+                }
+                Ty::Tensor { .. } if tensor::tensor_info(ty).is_some() => {
+                    out.push(at);
+                    at + 1
+                }
+                Ty::Vec(elem) if matches!(&**elem, Ty::Prim(p) if !p.is_text()) => {
+                    out.push(at);
+                    at + 2
+                }
+                Ty::Struct(name) => {
+                    let def = cx.struct_def(name).ok_or_else(|| format!("unknown type `{name}`"))?;
+                    let mut a = at;
+                    for (_, fty) in &def.fields {
+                        a = walk(cx, fty, a, out)?;
+                    }
+                    a
+                }
+                other => at + cx.flat(other)?.len(),
+            })
+        }
+        let mut out = Vec::new();
+        walk(self, ty, 0, &mut out)?;
+        Ok(out)
+    }
 }
 
 /// Lowers every function of `program` to a verified MLIR module.
@@ -209,16 +285,29 @@ pub fn lower_with<'c>(
         quant,
     };
     let mut diags = Vec::new();
+    let mut fns = Vec::new();
     for f in &program.fns {
-        match lower_fn(&cx, f) {
-            Ok(op) => {
-                module.body().append_operation(op);
-            }
+        match lower_fn(&cx, f, false) {
+            Ok(op) => fns.push(op),
             Err(d) => diags.push(d),
+        }
+    }
+    // Heap buffers need a frame per call so that they can be released. Emit frames only when the
+    // program really allocates, so programs without native buffers need no runtime symbols.
+    if diags.is_empty() && cx.state.native.get() {
+        fns.clear();
+        for f in &program.fns {
+            match lower_fn(&cx, f, true) {
+                Ok(op) => fns.push(op),
+                Err(d) => diags.push(d),
+            }
         }
     }
     if !diags.is_empty() {
         return Err(diags);
+    }
+    for op in fns {
+        module.body().append_operation(op);
     }
     declare_support(&cx, &module);
     if !module.as_operation().verify() {
@@ -294,6 +383,29 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
             ));
         }
     }
+    if cx.state.native.get() {
+        let ptr = cx.ptr();
+        let i64t = cx.i(64);
+        let abi = [
+            ("tv_native_enter", vec![], vec![]),
+            ("tv_native_leave", vec![], vec![]),
+            ("tv_native_alloc", vec![i64t], vec![ptr]),
+            ("tv_native_keep", vec![ptr], vec![]),
+        ];
+        for (name, params, results) in abi {
+            module.body().append_operation(func::func(
+                ctx,
+                StringAttribute::new(ctx, name),
+                TypeAttribute::new(FunctionType::new(ctx, &params, &results).into()),
+                Region::new(),
+                &[(
+                    Identifier::new(ctx, "sym_visibility"),
+                    StringAttribute::new(ctx, "private").into(),
+                )],
+                loc,
+            ));
+        }
+    }
     for f in cx.state.libc.borrow().iter() {
         let (params, ret) = match f {
             Libc::Malloc => (vec![cx.i(64)], cx.ptr()),
@@ -321,7 +433,7 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
 fn build_itoa<'c>(cx: &Cx<'c, '_>) -> melior::ir::Operation<'c> {
     let (ctx, loc) = (cx.ctx, Location::unknown(cx.ctx));
     let (i64t, i1t, i8t, ptr) = (cx.i(64), cx.i(1), cx.i(8), cx.ptr());
-    cx.state.need(Libc::Malloc);
+    cx.state.native.set(true);
 
     let region = Region::new();
     let entry = region.append_block(Block::new(&[(i64t, loc), (i1t, loc)]));
@@ -372,7 +484,7 @@ fn build_itoa<'c>(cx: &Cx<'c, '_>) -> melior::ir::Operation<'c> {
         entry,
         func::call(
             ctx,
-            FlatSymbolRefAttribute::new(ctx, "malloc"),
+            FlatSymbolRefAttribute::new(ctx, "tv_native_alloc"),
             &[size],
             &[ptr],
             loc
@@ -418,9 +530,25 @@ fn build_itoa<'c>(cx: &Cx<'c, '_>) -> melior::ir::Operation<'c> {
         LoadStoreOptions::new(),
     ));
     let start_idx = val!(fin, arith::select(neg, prev, pos, loc));
-    let start = at!(fin, buf, start_idx);
     let len = val!(fin, arith::subi(size, start_idx, loc));
-    fin.append_operation(func::r#return(&[start, len], loc));
+    // Shift the decimal digits to the front so the pointer handed back is exactly the pointer
+    // allocation tracking owns. `keep` can then transfer it to the caller's frame.
+    let check = region.append_block(Block::new(&[(i64t, loc)]));
+    let copy = region.append_block(Block::new(&[(i64t, loc)]));
+    let done_copy = region.append_block(Block::new(&[]));
+    fin.append_operation(cf::br(&check, &[c64!(fin, 0)], loc));
+    let i: Value = check.argument(0).unwrap().into();
+    let more = val!(check, arith::cmpi(ctx, CmpiPredicate::Ult, i, len, loc));
+    check.append_operation(cf::cond_br(ctx, more, &copy, &done_copy, &[i], &[], loc));
+    let i: Value = copy.argument(0).unwrap().into();
+    let src_idx = val!(copy, arith::addi(i, start_idx, loc));
+    let src = at!(copy, buf, src_idx);
+    let byte = val!(copy, llvm::load(ctx, src, i8t, loc, LoadStoreOptions::new()));
+    let dst = at!(copy, buf, i);
+    copy.append_operation(llvm::store(ctx, byte, dst, loc, LoadStoreOptions::new()));
+    let next = val!(copy, arith::addi(i, c64!(copy, 1), loc));
+    copy.append_operation(cf::br(&check, &[next], loc));
+    done_copy.append_operation(func::r#return(&[buf, len], loc));
 
     func::func(
         ctx,
@@ -435,7 +563,11 @@ fn build_itoa<'c>(cx: &Cx<'c, '_>) -> melior::ir::Operation<'c> {
     )
 }
 
-fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation<'c>, Diagnostic> {
+fn lower_fn<'c>(
+    cx: &Cx<'c, '_>,
+    f: &hir::FnDef,
+    frames: bool,
+) -> Result<melior::ir::Operation<'c>, Diagnostic> {
     let ctx = cx.ctx;
     let unsupported = |what: String| {
         Diagnostic::error(
@@ -485,7 +617,11 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
             loc,
             loops: Vec::new(),
             tables: Vec::new(),
+            frames,
         };
+        if frames {
+            em.native_call(entry, "tv_native_enter", &[], &[]);
+        }
         for p in f.params.iter().filter(|p| p.mutable) {
             if let Some(Binding::Vals(vals)) = env.get(&p.id).cloned() {
                 let slots = em.new_slots(&vals);
@@ -497,6 +633,9 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
         if let Flow::Value(v) = flow {
             let mut rets = if ret_tys.is_empty() { vec![] } else { v };
             let end = em.drop_tables(end, &mut rets);
+            if frames {
+                em.drop_native(end, &mut rets);
+            }
             end.append_operation(func::r#return(&rets, loc));
         }
     }
@@ -558,6 +697,8 @@ struct Emitter<'c, 'b, 'p> {
     loops: Vec<(BlockRef<'c, 'b>, BlockRef<'c, 'b>)>,
     /// Table handles this function created, dropped on every return path.
     tables: Vec<Value<'c, 'b>>,
+    /// Whether this lowering emits native allocation frames.
+    frames: bool,
 }
 
 impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
@@ -632,6 +773,40 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         self.region.append_block(Block::new(
             &args.iter().map(|t| (*t, self.loc)).collect::<Vec<_>>(),
         ))
+    }
+
+    /// Call a native ABI function and mark the module as needing its declaration.
+    fn native_call(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        name: &str,
+        args: &[Value<'c, 'b>],
+        results: &[Type<'c>],
+    ) -> Vec<Value<'c, 'b>> {
+        self.cx.state.native.set(true);
+        self.extern_call(blk, name, args, results)
+    }
+
+    fn native_alloc(&self, blk: BlockRef<'c, 'b>, bytes: Value<'c, 'b>) -> Value<'c, 'b> {
+        self.native_call(blk, "tv_native_alloc", &[bytes], &[self.cx.ptr()])[0]
+    }
+
+    /// Hand escaping buffers to the caller, then release the rest of this call's frame.
+    fn drop_native(&self, blk: BlockRef<'c, 'b>, ret: &mut Vec<Value<'c, 'b>>) -> BlockRef<'c, 'b> {
+        if !self.frames {
+            return blk;
+        }
+        let positions = self
+            .cx
+            .owned_ptr_positions(&self.func.ret)
+            .unwrap_or_default();
+        for i in positions {
+            if let Some(v) = ret.get(i).copied() {
+                self.native_call(blk, "tv_native_keep", &[v], &[]);
+            }
+        }
+        self.native_call(blk, "tv_native_leave", &[], &[]);
+        blk
     }
 
     fn call_libc(
@@ -1161,7 +1336,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             i64_ty,
             self.cx.elem_bytes(elem_ty) * items.len().max(1) as i64,
         );
-        let buf = self.call_libc(cur, Libc::Malloc, &[bytes], self.cx.ptr());
+        let buf = self.native_alloc(cur, bytes);
         for (i, v) in vals.iter().enumerate() {
             let idx = self.int_const(cur, i64_ty, i as i64);
             let at = self.elem_ptr(cur, buf, idx, elem);
@@ -1175,6 +1350,281 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         }
         let len = self.int_const(cur, i64_ty, items.len() as i64);
         Ok((cur, Flow::Value(vec![buf, len])))
+    }
+
+    /// Store a scalar payload into an enum's 64-bit slot.
+    fn payload_to_slot(&self, blk: BlockRef<'c, 'b>, ty: &Ty, v: Value<'c, 'b>, span: &Span)
+        -> Result<Value<'c, 'b>, Diagnostic>
+    {
+        let i64t = self.cx.i(64);
+        Ok(match ty {
+            Ty::Prim(p) if p.is_float() => {
+                let f = if *p == Prim::F32 {
+                    self.push(blk, arith::extf(v, Type::float64(self.cx.ctx), self.loc))
+                } else {
+                    v
+                };
+                self.push(blk, llvm::bitcast(f, i64t, self.loc))
+            }
+            Ty::Prim(Prim::Bool) => self.push(blk, arith::extui(v, i64t, self.loc)),
+            Ty::Prim(p) if p.is_int() => {
+                let out = if is_unsigned(ty) {
+                    arith::extui(v, i64t, self.loc)
+                } else {
+                    arith::extsi(v, i64t, self.loc)
+                };
+                self.push(blk, out)
+            }
+            _ => return Err(self.unsupported(&format!("enum payloads of type `{ty}`"), span)),
+        })
+    }
+
+    /// Read a scalar payload back from an enum slot.
+    fn slot_to_payload(&self, blk: BlockRef<'c, 'b>, ty: &Ty, v: Value<'c, 'b>, span: &Span)
+        -> Result<Value<'c, 'b>, Diagnostic>
+    {
+        Ok(match ty {
+            Ty::Prim(p) if p.is_float() => {
+                let f = self.push(
+                    blk,
+                    llvm::bitcast(v, Type::float64(self.cx.ctx), self.loc),
+                );
+                if *p == Prim::F32 {
+                    self.push(blk, arith::truncf(f, Type::float32(self.cx.ctx), self.loc))
+                } else {
+                    f
+                }
+            }
+            Ty::Prim(Prim::Bool) => self.push(blk, arith::trunci(v, self.cx.i(1), self.loc)),
+            Ty::Prim(p) if p.is_int() => self.push(
+                blk,
+                arith::trunci(v, self.cx.int_type(*p), self.loc),
+            ),
+            _ => return Err(self.unsupported(&format!("enum payloads of type `{ty}`"), span)),
+        })
+    }
+
+    fn enum_ctor(
+        &mut self,
+        e: &hir::Expr,
+        enum_name: &str,
+        variant: &str,
+        args: &[hir::Expr],
+        blk: BlockRef<'c, 'b>,
+        env: &mut Env<'c, 'b>,
+    ) -> Out<'c, 'b> {
+        let def = self
+            .cx
+            .enum_def(enum_name)
+            .ok_or_else(|| self.unsupported(&format!("unknown enum `{enum_name}`"), &e.span))?;
+        let (index, _) = def
+            .variants
+            .iter()
+            .enumerate()
+            .find(|(_, (name, _))| name == variant)
+            .ok_or_else(|| self.unsupported(&format!("unknown variant `{variant}`"), &e.span))?;
+        let mut cur = blk;
+        let mut slots = Vec::new();
+        for (a, ty) in args.iter().zip(&def.variants[index].1) {
+            let (next, flow) = self.expr(a, cur, env)?;
+            cur = next;
+            let Flow::Value(v) = flow else {
+                return Ok((cur, flow));
+            };
+            slots.push(self.payload_to_slot(cur, ty, v[0], &a.span)?);
+        }
+        let zero = self.int_const(cur, self.cx.i(64), 0);
+        slots.resize(self.cx.enum_slot_count(enum_name).unwrap_or_default(), zero);
+        let tag = self.int_const(cur, self.cx.i(32), index as i64);
+        Ok((cur, Flow::Value({
+            let mut out = vec![tag];
+            out.extend(slots);
+            out
+        })))
+    }
+
+    /// Lower `match` as a chain of tag/literal tests. Pattern bindings become block arguments of
+    /// the arm's body, so each arm gets its own environment without leaking names to the join.
+    fn match_expr(
+        &mut self,
+        e: &hir::Expr,
+        scrutinee: &hir::Expr,
+        arms: &[hir::Arm],
+        blk: BlockRef<'c, 'b>,
+        env: &mut Env<'c, 'b>,
+    ) -> Out<'c, 'b> {
+        let ctx = self.cx.ctx;
+        let (cur, flow) = self.expr(scrutinee, blk, env)?;
+        let Flow::Value(vals) = flow else {
+            return Ok((cur, flow));
+        };
+        let result_tys = self.flat(&e.ty, &e.span)?;
+        let join = Block::new(
+            &result_tys
+                .iter()
+                .map(|t| (*t, self.loc))
+                .collect::<Vec<_>>(),
+        );
+        let fail = self.new_block(&[]);
+        self.trap(fail, "no `match` arm matched\n");
+        let tests: Vec<_> = (0..arms.len()).map(|_| self.new_block(&[])).collect();
+        cur.append_operation(cf::br(
+            &tests.first().copied().unwrap_or(fail),
+            &[],
+            self.loc,
+        ));
+        let mut reachable = false;
+        for (i, arm) in arms.iter().enumerate() {
+            let test_blk = tests[i];
+            let next = tests.get(i + 1).copied().unwrap_or(fail);
+            let (cond, bound) = self.pattern_test(&arm.pat, &vals, test_blk, &e.span)?;
+            let mut flat_bound = Vec::new();
+            let mut types = Vec::new();
+            let mut ranges = Vec::new();
+            for b in &bound {
+                let start = flat_bound.len();
+                for v in &b.1 {
+                    flat_bound.push(*v);
+                    types.push(v.r#type());
+                }
+                ranges.push((b.0, start, b.1.len()));
+            }
+            let body_blk = self.new_block(&types);
+            test_blk.append_operation(cf::cond_br(
+                ctx,
+                cond,
+                &body_blk,
+                &next,
+                &flat_bound,
+                &[],
+                self.loc,
+            ));
+            let mut arm_env = env.clone();
+            for (local, start, n) in &ranges {
+                let vs = (0..*n)
+                    .map(|k| body_blk.argument(*start + k).expect("bound value").into())
+                    .collect();
+                arm_env.insert(*local, Binding::Vals(vs));
+            }
+            let mut body_start = body_blk;
+            if let Some(guard) = &arm.guard {
+                let (gend, gf) = self.expr(guard, body_blk, &mut arm_env)?;
+                let Flow::Value(g) = gf else {
+                    continue;
+                };
+                let guarded = self.new_block(&[]);
+                gend.append_operation(cf::cond_br(
+                    ctx,
+                    g[0],
+                    &guarded,
+                    &next,
+                    &[],
+                    &[],
+                    self.loc,
+                ));
+                body_start = guarded;
+            }
+            let (end, bflow) = self.expr(&arm.body, body_start, &mut arm_env)?;
+            if let Flow::Value(v) = bflow {
+                let args = if result_tys.is_empty() { vec![] } else { v };
+                end.append_operation(cf::br(&join, &args, self.loc));
+                reachable = true;
+            }
+        }
+        if !reachable {
+            return Ok((tests.first().copied().unwrap_or(blk), Flow::Diverged));
+        }
+        let join = self.region.append_block(join);
+        let vals = (0..result_tys.len())
+            .map(|i| join.argument(i).expect("join argument").into())
+            .collect();
+        Ok((join, Flow::Value(vals)))
+    }
+
+    /// Build the condition of one pattern and the values it binds.
+    fn pattern_test(
+        &self,
+        pat: &hir::Pat,
+        vals: &[Value<'c, 'b>],
+        blk: BlockRef<'c, 'b>,
+        span: &Span,
+    ) -> Result<(Value<'c, 'b>, Vec<(LocalId, Vec<Value<'c, 'b>>)>), Diagnostic> {
+        let ctx = self.cx.ctx;
+        let yes = self.int_const(blk, self.cx.i(1), 1);
+        let cmp = |a: Value<'c, 'b>, b: Value<'c, 'b>| {
+            self.push(blk, arith::cmpi(ctx, CmpiPredicate::Eq, a, b, self.loc))
+        };
+        Ok(match pat {
+            hir::Pat::Wild => (yes, vec![]),
+            hir::Pat::Bind(l) => (yes, vec![(l.id, vals.to_vec())]),
+            hir::Pat::Lit(_) | hir::Pat::NegInt(_) => {
+                let ty = vals[0].r#type();
+                let c = match pat {
+                    hir::Pat::NegInt(n) => self.int_const(blk, ty, -(*n as i64)),
+                    hir::Pat::Lit(Lit::Bool(b)) => self.int_const(blk, ty, i64::from(*b)),
+                    hir::Pat::Lit(Lit::Int(n)) => self.int_const(blk, ty, *n as i64),
+                    hir::Pat::Lit(Lit::Float(x)) => self.push(
+                        blk,
+                        arith::constant(
+                            ctx,
+                            FloatAttribute::new(ctx, ty, *x).into(),
+                            self.loc,
+                        ),
+                    ),
+                    hir::Pat::Lit(Lit::Str(_)) => {
+                        return Err(self.unsupported("text patterns in `match`", span));
+                    }
+                    _ => unreachable!(),
+                };
+                let eq = if matches!(pat, hir::Pat::Lit(Lit::Float(_))) {
+                    self.push(blk, arith::cmpf(ctx, CmpfPredicate::Oeq, vals[0], c, self.loc))
+                } else {
+                    cmp(vals[0], c)
+                };
+                (eq, vec![])
+            }
+            hir::Pat::Or(alts) => {
+                let mut acc = self.int_const(blk, self.cx.i(1), 0);
+                for p in alts {
+                    let (c, _) = self.pattern_test(p, vals, blk, span)?;
+                    acc = self.push(blk, arith::ori(acc, c, self.loc));
+                }
+                (acc, vec![])
+            }
+            hir::Pat::Variant {
+                enum_name,
+                variant,
+                args,
+            } => {
+                let def = enum_name
+                    .as_ref()
+                    .and_then(|n| self.cx.enum_def(n))
+                    .ok_or_else(|| self.unsupported("Result and Option patterns", span))?;
+                let (index, _) = def
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (name, _))| name == variant)
+                    .ok_or_else(|| self.unsupported(&format!("unknown variant `{variant}`"), span))?;
+                let tag = self.int_const(blk, self.cx.i(32), index as i64);
+                let cond = cmp(vals[0], tag);
+                let mut bound = Vec::new();
+                for (i, p) in args.iter().enumerate() {
+                    match p {
+                        hir::Pat::Bind(l) => {
+                            let payload = self.slot_to_payload(blk, &l.ty, vals[1 + i], span)?;
+                            bound.push((l.id, vec![payload]));
+                        }
+                        hir::Pat::Wild => {}
+                        _ => {
+                            return Err(self.unsupported("nested patterns in `match`", span));
+                        }
+                    }
+                }
+                (cond, bound)
+            }
+            _ => return Err(self.unsupported("this `match` pattern", span)),
+        })
     }
 
     fn expr(&mut self, e: &hir::Expr, blk: BlockRef<'c, 'b>, env: &mut Env<'c, 'b>) -> Out<'c, 'b> {
@@ -1351,12 +1801,19 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 };
                 let mut vals = vals;
                 let cur = self.drop_tables(cur, &mut vals);
+                let cur = self.drop_native(cur, &mut vals);
                 cur.append_operation(func::r#return(&vals, self.loc));
                 Ok((cur, Flow::Diverged))
             }
-            ExprKind::EnumCtor { .. } | ExprKind::Match { .. } => {
-                Err(self.unsupported("enums and `match`", &e.span))
-            }
+            ExprKind::EnumCtor {
+                enum_name,
+                variant,
+                args,
+            } => self.enum_ctor(e, enum_name, variant, args, blk, env),
+            ExprKind::Match {
+                scrutinee,
+                arms,
+            } => self.match_expr(e, scrutinee, arms, blk, env),
             ExprKind::Try(_) => Err(self.unsupported("the `?` operator", &e.span)),
             ExprKind::Await(_) => Err(self.unsupported("`await`", &e.span)),
             ExprKind::Tuple(_) => Err(self.unsupported("tuples", &e.span)),
@@ -1589,7 +2046,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 for (_, len) in &chunks[1..] {
                     total = self.push(cur, arith::addi(total, *len, self.loc));
                 }
-                let buf = self.call_libc(cur, Libc::Malloc, &[total], self.cx.ptr());
+                let buf = self.native_alloc(cur, total);
                 let mut offset = self.int_const(cur, self.cx.i(64), 0);
                 for (ptr, len) in &chunks {
                     let dst = self.push(
@@ -1624,7 +2081,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         match op {
             BinOp::Add => {
                 let total = self.push(cur, arith::addi(l[1], r[1], self.loc));
-                let buf = self.call_libc(cur, Libc::Malloc, &[total], self.cx.ptr());
+                let buf = self.native_alloc(cur, total);
                 self.call_libc(cur, Libc::Memcpy, &[buf, l[0], l[1]], self.cx.ptr());
                 let tail = self.push(
                     cur,
@@ -1995,6 +2452,10 @@ pub fn jit_call_with(
             "tv_nt_error",
             addr(telvax_runtime::native_table::tv_nt_error as *const ()),
         );
+        engine.register_symbol("tv_native_enter", addr(telvax_runtime::native_alloc::tv_native_enter as *const ()));
+        engine.register_symbol("tv_native_leave", addr(telvax_runtime::native_alloc::tv_native_leave as *const ()));
+        engine.register_symbol("tv_native_alloc", addr(telvax_runtime::native_alloc::tv_native_alloc as *const ()));
+        engine.register_symbol("tv_native_keep", addr(telvax_runtime::native_alloc::tv_native_keep as *const ()));
     }
 
     // Each argument lives in its own correctly sized cell; the engine takes pointers to them.

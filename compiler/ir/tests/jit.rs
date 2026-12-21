@@ -342,7 +342,7 @@ fn f(s: Text) -> Text:
 fn f(t: Timestamp) -> Timestamp:
     t + std.time.duration(5.0)
 "#,
-            "std::time::add",
+            "std::time::duration",
         ),
         (
             r#"
@@ -1423,7 +1423,7 @@ fn unicode() -> Bool:
 }
 
 #[test]
-fn enums_are_reported_as_unsupported_natively() {
+fn enums_and_match_are_supported_natively() {
     let h = hir(r#"
 enum E:
     A
@@ -1436,8 +1436,7 @@ fn f() -> i32:
         case E.B:
             2
 "#);
-    let err = jit_call(&h, "f", &[]).unwrap_err().to_string();
-    assert!(err.contains("enums and `match`"), "{err}");
+    assert_eq!(jit_call(&h, "f", &[]).unwrap(), JitValue::Int(1));
 }
 
 #[test]
@@ -1481,4 +1480,93 @@ fn run(a: Int) -> Int:
         .call("run", vec![telvax_runtime::Value::Int(3)])
         .unwrap();
     assert!(matches!(want, telvax_runtime::Value::Int(25)));
+}
+
+
+#[test]
+fn native_buffers_are_released_when_a_function_returns() {
+    use telvax_runtime::native_alloc as na;
+    let src = r#"
+fn leaf(n: i32) -> i32:
+    let s = "abcdef" + "ghijkl"
+    let v = [n, n + 1, n + 2]
+    n
+
+fn busy(n: i32) -> i32:
+    var i: i32 = 0
+    while i < n:
+        leaf(i)
+        i += 1
+    i
+"#;
+    let before = (na::allocations(), na::releases(), na::live_buffers(), na::live_bytes());
+    assert_eq!(jit(src, "busy", &[JitValue::Int(2000)]), JitValue::Int(2000));
+    let after = (na::allocations(), na::releases(), na::live_buffers(), na::live_bytes());
+    assert!(after.0 - before.0 >= 4000, "the loop must allocate: {before:?} -> {after:?}");
+    assert_eq!(after.1 - before.1, after.0 - before.0, "every buffer must be freed");
+    assert_eq!((after.2, after.3), (before.2, before.3), "no native memory may leak");
+}
+
+
+#[test]
+fn native_enum_and_match() {
+    let src = r#"
+enum Shape:
+    Circle(Float)
+    Rect(Float, Float)
+    Empty
+
+fn area(s: Shape) -> Float:
+    match s:
+        case Shape.Circle(r):
+            3.0 * r * r
+        case Shape.Rect(w, h):
+            w * h
+        case Shape.Empty:
+            0.0
+
+fn circle() -> Float:
+    area(Shape.Circle(2.0))
+
+fn rect() -> Float:
+    area(Shape.Rect(2.0, 3.0))
+
+fn empty() -> Float:
+    area(Shape.Empty)
+"#;
+    assert_eq!(jit(src, "circle", &[]), JitValue::Float(12.0));
+    assert_eq!(jit(src, "rect", &[]), JitValue::Float(6.0));
+    assert_eq!(jit(src, "empty", &[]), JitValue::Float(0.0));
+}
+
+#[test]
+fn native_match_on_ints_with_guards_and_bindings() {
+    let src = r#"
+fn classify(n: i32) -> i32:
+    match n:
+        case 0:
+            10
+        case 1 | 2:
+            20
+        case other if other > 10:
+            other
+        case other:
+            -other
+
+fn zero() -> i32:
+    classify(0)
+
+fn one() -> i32:
+    classify(2)
+
+fn big() -> i32:
+    classify(15)
+
+fn small() -> i32:
+    classify(-4)
+"#;
+    assert_eq!(jit(src, "zero", &[]), JitValue::Int(10));
+    assert_eq!(jit(src, "one", &[]), JitValue::Int(20));
+    assert_eq!(jit(src, "big", &[]), JitValue::Int(15));
+    assert_eq!(jit(src, "small", &[]), JitValue::Int(4));
 }
