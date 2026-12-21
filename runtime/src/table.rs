@@ -751,9 +751,40 @@ fn read_csv(path: &str, fields: &[(String, Ty)]) -> Result<RecordBatch, RuntimeE
     conform(&all, fields)
 }
 
-/// `std.frame.read_csv(path)`: the columns and their types are read from the file itself, so a
-/// program needs no declared row type (RFC 0034).
-pub fn frame_read_csv(path: &str) -> Result<RecordBatch, RuntimeError> {
+/// The first line of a CSV, for an error about a header that is really data.
+fn csv_first_line(path: &str) -> String {
+    use std::io::BufRead;
+    let Ok(file) = File::open(path) else {
+        return String::new();
+    };
+    let mut line = String::new();
+    let _ = std::io::BufReader::new(file).read_line(&mut line);
+    line.trim_end_matches(['\r', '\n']).to_string()
+}
+
+/// `std.frame.read_csv(path, columns?)`: the columns and their types are read from the file
+/// itself, so a program needs no declared row type (RFC 0034). When the caller names the
+/// expected columns, a missing header is an error at read time instead of a failed field lookup
+/// much later (often `unwrap` on `None`).
+pub fn frame_read_csv(
+    path: &str,
+    expected: Option<&[String]>,
+) -> Result<RecordBatch, RuntimeError> {
+    let header = csv_header(path)?;
+    if let Some(want) = expected {
+        let missing: Vec<&str> = want
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !header.iter().any(|h| h == c))
+            .collect();
+        if !missing.is_empty() {
+            return err(format!(
+                "{path}: expected a header row with columns {}; found `{}`",
+                want.join(","),
+                csv_first_line(path)
+            ));
+        }
+    }
     let fields = infer_schema(path)?;
     read_csv(path, &fields)
 }

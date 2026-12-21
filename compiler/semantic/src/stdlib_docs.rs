@@ -94,6 +94,10 @@ pub const MODULES: &[(&str, &str)] = &[
         "What goes around a model on a table: train/test splits, metrics, and preprocessing steps fitted on the training rows only (`Scaler`, `LabelEncoder`, `Features`). The numbers are scikit-learn's.",
     ),
     (
+        "nn",
+        "Training small networks on `Tensor[f32, ..]`: a reverse-mode tape, layers, losses, SGD and Adam. Shapes are checked before the program runs; a trained model is a tuple of tensors that `std.model` can save.",
+    ),
+    (
         "sparse",
         "`Sparse`, a matrix of `f32` where only the values that are not zero are stored (compressed sparse rows), for text features and other wide data.",
     ),
@@ -1094,8 +1098,8 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::frame::read_csv",
-        "std.frame.read_csv(path: Text) -> Result[Frame, Text]",
-        "Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.",
+        "std.frame.read_csv(path: Text, columns: List[Text] = []) -> Result[Frame, Text]",
+        "Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. The optional `columns` states the header the file must have; when the first row is data instead of a header, the `Err` names those columns and the row that was found, instead of failing later on a missing field. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.",
     ),
     f(
         "std::frame::rows",
@@ -1896,6 +1900,127 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) -> Result[Float, Text]",
         "A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.",
     ),
+    // ---- std.nn
+    f(
+        "std::nn::Tape::new",
+        "std.nn.Tape.new() -> Tape",
+        "A fresh recording for one training step. Create one inside the loop: its nodes and gradients are dropped at the end of the iteration.",
+    ),
+    f(
+        "std::nn::bind",
+        "std.nn.bind(tape: Tape, name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Registers a parameter under `name`, so `backward` accumulates its gradient and an optimizer can update it. Returns the tensor unchanged.",
+    ),
+    f(
+        "std::nn::init",
+        "std.nn.init(seed: Int, salt: Int) -> Tensor[f32, ..]",
+        "Deterministic initial weights of the annotated shape, from xoshiro256** seeded with `(seed, salt)` and scaled by the fan-in. The same seed and salt always give the same tensor.",
+    ),
+    f(
+        "std::nn::linear",
+        "std.nn.linear(tape: Tape, x: Tensor[f32, N, I], weight: Tensor[f32, I, O], bias: Tensor[f32, O]) -> Tensor[f32, N, O]",
+        "The Linear layer: `x @ weight + bias`. The inner dimension of the weight must be the number of columns of `x`; the bias must have the output shape. Both operands are recorded.",
+    ),
+    f(
+        "std::nn::add",
+        "std.nn.add(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Elementwise sum, recorded for autodiff. The two shapes must agree.",
+    ),
+    f(
+        "std::nn::sub",
+        "std.nn.sub(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Elementwise difference, recorded for autodiff.",
+    ),
+    f(
+        "std::nn::mul",
+        "std.nn.mul(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Elementwise product, recorded for autodiff.",
+    ),
+    f(
+        "std::nn::matmul",
+        "std.nn.matmul(tape: Tape, a: Tensor[f32, M, K], b: Tensor[f32, K, N]) -> Tensor[f32, M, N]",
+        "Matrix product, recorded for autodiff. `[M, K] x [K]` is allowed too.",
+    ),
+    f(
+        "std::nn::scale",
+        "std.nn.scale(tape: Tape, a: Tensor[f32, ..], factor: Float) -> Tensor[f32, ..]",
+        "Multiplies every element by a constant, recording the operation.",
+    ),
+    f(
+        "std::nn::relu",
+        "std.nn.relu(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Rectified linear activation, recorded for autodiff.",
+    ),
+    f(
+        "std::nn::sigmoid",
+        "std.nn.sigmoid(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Logistic activation, recorded for autodiff.",
+    ),
+    f(
+        "std::nn::tanh",
+        "std.nn.tanh(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Hyperbolic tangent activation, recorded for autodiff.",
+    ),
+    f(
+        "std::nn::softmax",
+        "std.nn.softmax(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Softmax over the last axis, recorded with its Jacobian-vector product.",
+    ),
+    f(
+        "std::nn::sum",
+        "std.nn.sum(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, 1]",
+        "Sums all elements into a scalar tensor; its gradient broadcasts back.",
+    ),
+    f(
+        "std::nn::mean",
+        "std.nn.mean(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, 1]",
+        "Averages all elements into a scalar tensor.",
+    ),
+    f(
+        "std::nn::mse",
+        "std.nn.mse(tape: Tape, prediction: Tensor[f32, ..], target: Tensor[f32, ..]) -> Tensor[f32, 1]",
+        "Mean squared error, reduced to a scalar and recorded for autodiff.",
+    ),
+    f(
+        "std::nn::bce",
+        "std.nn.bce(tape: Tape, probability: Tensor[f32, ..], target: Tensor[f32, ..]) -> Tensor[f32, 1]",
+        "Binary cross entropy from probabilities in (0, 1), clamped for numerical stability.",
+    ),
+    f(
+        "std::nn::cross_entropy",
+        "std.nn.cross_entropy(tape: Tape, logits: Tensor[f32, N, C], labels: Tensor[f32, N]) -> Tensor[f32, 1]",
+        "Softmax cross entropy from logits and class indices, recorded for autodiff.",
+    ),
+    f(
+        "std::nn::backward",
+        "std.nn.backward(tape: Tape, loss: Tensor[f32, 1]) -> Grads",
+        "Runs the reverse pass and stores one gradient per parameter name. The loss must have been computed on this tape.",
+    ),
+    f(
+        "std::nn::grad",
+        "std.nn.grad(grads: Grads, name: Text) -> Tensor[f32, ..]",
+        "A gradient by parameter name, with the shape from the annotated result. `grads.get(name)` is the same call without a shape check.",
+    ),
+    f(
+        "std::nn::param",
+        "std.nn.param(tape: Tape, name: Text) -> Tensor[f32, ..]",
+        "The current value of a parameter after `step`, with the shape from the annotated result. Use it to carry weights into the next loop iteration.",
+    ),
+    f(
+        "std::nn::SGD::new",
+        "std.nn.SGD.new(learning_rate: Float) -> SGD",
+        "Plain stochastic gradient descent: `parameter -= learning_rate * gradient`.",
+    ),
+    f(
+        "std::nn::Adam::new",
+        "std.nn.Adam.new(learning_rate: Float, beta1: Float, beta2: Float, epsilon: Float) -> Adam",
+        "Adam with bias correction. Moments are kept in the optimizer, so a fresh tape does not reset them. `beta1` and `beta2` must be in [0, 1) and `epsilon` positive.",
+    ),
+    f(
+        "std::nn::step",
+        "std.nn.step(optimizer: SGD | Adam, tape: Tape) -> None",
+        "Applies the gradients of the last `backward` to the parameters of `tape`. `optimizer.step(tape)` is the same call.",
+    ),
     // ---- sparse
     f(
         "std::sparse::from_rows",
@@ -2269,6 +2394,26 @@ pub const TYPES: &[(&str, &str)] = &[
         "Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything learned from the training rows that turns a row into the input of a model. Because it is one value, the same scaling and encoding go wherever the model goes: an endpoint calls `transform` on its request, so a prediction cannot skip the preprocessing. `transform` gives the columns in the order of `names()`: the numeric ones, then one per class of each categorical one (`region=north`). A class not seen in training gives zeros, as scikit-learn's `OneHotEncoder(handle_unknown=\"ignore\")`.",
     ),
     (
+        "std::nn::Tape",
+        "Made by `std.nn.Tape.new()`: the operations of one training step, the named parameters and their gradients. Create a new tape each iteration of the training loop.",
+    ),
+    (
+        "std::nn::Grads",
+        "Made by `backward`: a gradient for each parameter of the tape, read by name with `get` or `std.nn.grad`.",
+    ),
+    (
+        "std::nn::SGD",
+        "Made by `std.nn.SGD.new(rate)`: plain stochastic gradient descent.",
+    ),
+    (
+        "std::nn::Adam",
+        "Made by `std.nn.Adam.new(rate, beta1, beta2, epsilon)`: Adam with bias correction and moments kept between steps.",
+    ),
+    (
+        "std::nn::Optimizer",
+        "Either `std.nn.SGD` or `std.nn.Adam`; both have `step(tape)`.",
+    ),
+    (
         "std::onnx::OnnxModel",
         "Made by `std.onnx.load(path)`: a model run by ONNX Runtime. Available in every build except `telvax-lite`.",
     ),
@@ -2601,6 +2746,36 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "to_text",
         "() -> Result[Text, Text]",
         "The bytes read as UTF-8 text, or the position of the first byte that is not valid.",
+    ),
+    (
+        "Tape",
+        "bind",
+        "(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]",
+        "Registers a parameter under `name` and returns it unchanged. The same call as `std.nn.bind(tape, name, value)`.",
+    ),
+    (
+        "Tape",
+        "backward",
+        "(loss: Tensor[f32, 1]) -> Grads",
+        "Runs the reverse pass from `loss` and returns the gradients of the parameters.",
+    ),
+    (
+        "Tape",
+        "param",
+        "(name: Text) -> Tensor[f32, ..]",
+        "The current value of a parameter, after the last optimizer step. The function form `std.nn.param` also checks the annotated shape.",
+    ),
+    (
+        "Grads",
+        "get",
+        "(name: Text) -> Tensor[f32, ..]",
+        "The gradient of a parameter by name. The function form `std.nn.grad` also checks the annotated shape.",
+    ),
+    (
+        "Optimizer",
+        "step",
+        "(tape: Tape) -> None",
+        "Applies the gradients recorded on the tape to its parameters. Adam keeps its moments in the optimizer.",
     ),
     (
         "Bytes",

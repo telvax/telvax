@@ -47,8 +47,8 @@ fn pixels_of(model: OnnxModel, t: Frame):
     Ok(out)
 
 fn main(train_csv = "train.csv", test_csv = "test.csv", backbone = "backbone.onnx", out = "telvax_result.json"):
-    train = frame.read_csv(train_csv)
-    test = frame.read_csv(test_csv)
+    train = frame.read_csv(train_csv, ["file", "label"])
+    test = frame.read_csv(test_csv, ["file", "label"])
     model = onnx.load(backbone)
     x_train = pixels_of(model, train)
     x_test = pixels_of(model, test)

@@ -78,6 +78,39 @@ optimum-cli export onnx --model dslim/distilbert-NER --task token-classification
 
 This is done once, in Python, to make the files; nothing of Python runs afterwards.
 
+## Image preprocessing parity with Python
+
+A migrated image pipeline often preprocesses with Pillow or `tf.image` before feeding an ONNX model. `std.image`
+produces the same tensor as `tf.image.resize` with its default `antialias=False`, and its `normalize` uses the
+same arithmetic. The table below is the measured comparison on the Kaggle fruit benchmark (real 200x200 and
+non-square JPEG/PNG sources resized to 160x160, ImageNet mean/std, NHWC `f32`); the deltas are the largest
+absolute per-pixel difference seen over 12 images, in 8-bit levels unless noted.
+
+| Step | Telvax | Python reference | Measured difference |
+|---|---|---|---|
+| decode | RGB `f32`, byte/255 | Pillow `convert("RGB")`, `np.asarray / 255` | exact for PNG; JPEG decoder-level (a few /255) |
+| `normalize` | `(t - mean) / std` in `f64`, one cast to `f32` | the same in `float32` | one `f32` ulp: 2.4e-7 in normalized units |
+| `resize`, upscale | centre-aligned bilinear in `f64`, one cast | Pillow BILINEAR | at most 1/255 (Pillow rounds its output to 8 bits) |
+| `resize`, downscale | centre-aligned bilinear in `f64`, one cast | Pillow BILINEAR | up to ~80/255 on the fruit images |
+
+The last row explains the small accuracy gap between the two fruit-classification pipelines. `std.image.resize`
+matches `tf.image.resize(..., method="bilinear", antialias=False)` to 0.0025/255 (pure `f32` rounding), while
+Pillow's BILINEAR **widens the filter by the reduction factor when shrinking**, i.e. it antialiases: Pillow's
+output matches `tf.image.resize(..., antialias=True)` to 1/255. So Telvax and the Pillow baseline use two
+different but equally valid resamplers, and the downscale difference feeds through the frozen backbone and the
+head fit into a small accuracy delta. Channel order (RGB, NHWC) and `normalize` are not the cause.
+
+To line up the numbers across the two pipelines:
+
+* To reproduce Telvax in Python, resize with `tf.image.resize(x, (160, 160), method="bilinear", antialias=False)`.
+  Normalize in `float32`; the one-ulp `normalize` difference is negligible.
+* To reproduce a Pillow baseline in Telvax, resize with Pillow on the Python side before exporting the images,
+  and treat the resulting pixels as the fixture. The `resize` kernel itself is deterministic: a 4x4 tensor whose
+  flat channel values are `j/48` resized to 2x2 gives
+  `[[0.15625, 0.177083, 0.197917], [0.28125, 0.302083, 0.322917]], [[0.65625, 0.677083, 0.697917], [0.78125,
+  0.802083, 0.822917]]`; a regression test in `runtime/tests/image.rs` checks this tensor, and
+  `docs/guide/images.md` documents the interpolation convention.
+
 ## `std.onnx` and `std.tokenize`
 
 ```telvax

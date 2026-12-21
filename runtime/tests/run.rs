@@ -154,6 +154,33 @@ fn f(v: List[i32], k: i32) -> Text:
     assert_eq!(text(run(src, "f", vec![v, Value::Int(10)])), "20-30");
 }
 
+// #583: `List.slice` is a method the checker knows and the runtime must dispatch.
+#[test]
+fn list_slice_method_runs_like_std_iter_slice() {
+    let src = r#"
+fn f(xs: List[Float]) -> List[Float]:
+    xs.slice(1, 3)
+"#;
+    let xs = Value::vec(vec![
+        Value::Float(1.0),
+        Value::Float(2.0),
+        Value::Float(3.0),
+        Value::Float(4.0),
+    ]);
+    assert_eq!(run(src, "f", vec![xs]).to_json(), json!([2.0, 3.0]));
+}
+
+#[test]
+fn slice_on_floats_from_a_model_output_runs() {
+    let src = r#"
+fn f() -> List[Float]:
+    let v = std.onnx.floats([1.0, 2.0, 3.0, 4.0], [4])
+    let flat = v.floats()
+    flat.slice(0, 2)
+"#;
+    assert_eq!(run(src, "f", vec![]).to_json(), json!([1.0, 2.0]));
+}
+
 #[test]
 fn structs_and_fields() {
     let src = r#"

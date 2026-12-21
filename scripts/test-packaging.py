@@ -85,4 +85,15 @@ assert 'pip install "telvax[kernel]"' in readme
 release = (HERE.parent / ".github" / "workflows" / "release.yml").read_text()
 assert "pypi-python" in release and "PYPI_PUBLISH_BINDINGS" in release
 
+# The CLI wheels are published by the same workflow, gated by PYPI_PUBLISH and using trusted publishing.
+pypi = release.split("\n  pypi:", 1)[1].split("\n  pypi-python:", 1)[0]
+assert "vars.PYPI_PUBLISH == 'true'" in pypi
+assert "scripts/build-wheels.py" in pypi
+assert "pypa/gh-action-pypi-publish@release/v1" in pypi
+assert "environment: pypi" in pypi and "id-token: write" in pypi
+
+# The PyPI README and the user guide both show how to install the CLI wheel.
+assert "uv tool install telvax-cli" in (HERE.parent / "packaging" / "pypi.md").read_text()
+assert "uv tool install telvax-cli" in (HERE.parent / "docs" / "guide" / "install.md").read_text()
+
 print("packaging: ok")

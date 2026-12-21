@@ -20,6 +20,13 @@ telvax --version
 The script downloads the latest stable release, checks its checksum, puts the programs in `~/.telvax/bin` and
 adds that folder to your `PATH` in the startup file of your shell.
 
+> **macOS and Gatekeeper:** the programs are not signed with an Apple Developer ID, so macOS may stop the first
+> run with "Apple could not verify that this app is free of malware". Open **System Settings → Privacy & Security**,
+> find the message about `telvax` and choose **Open Anyway**. From a terminal the same thing is done with
+> `xattr -d com.apple.quarantine ~/.telvax/bin/telvax ~/.telvax/bin/tvpm` (use the path of the programs you
+> installed). This is Apple's signature check; the checksum checked by the install script is what guarantees the
+> download is the one published in the release.
+
 ## Windows
 
 In PowerShell:
@@ -92,6 +99,35 @@ telvax self uninstall    # removes the programs and the PATH line
 
 ## Other ways
 
+* **Homebrew**, on macOS and Linux:
+
+  ```sh
+  brew install telvax/tap/telvax
+  ```
+
+  The formula is generated from each release, with the checksum of the archive for your system. Upgrade it with
+  `brew upgrade telvax`.
+
+* **Scoop**, on Windows:
+
+  ```powershell
+  scoop bucket add telvax https://github.com/telvax/scoop-bucket
+  scoop install telvax
+  ```
+
+* **winget**, on Windows:
+
+  ```powershell
+  winget install Telvax.Telvax
+  ```
+
+  Upgrade it with `winget upgrade Telvax.Telvax`.
+
+These three channels are published from the release: the release workflow writes the formula, the bucket and the
+winget manifests with that version and the checksums of its archives. The Homebrew tap and the Scoop bucket are
+pushed when the maintainer enables `PACKAGES_TOKEN`; the winget manifests are sent to `microsoft/winget-pkgs`
+by hand. Until a channel has published its first version, use the install script or the archive above.
+
 * **Docker**, `linux/amd64` and `linux/arm64`:
 
   ```sh
@@ -101,6 +137,16 @@ telvax self uninstall    # removes the programs and the PATH line
   [releases](https://github.com/telvax/telvax/releases), check it against its `.sha256` file and put the two
   programs in a folder of your `PATH`.
 * **From source:** `cargo install --locked --git https://github.com/telvax/telvax telvax_cli telvax_pkg`.
+* **pip / uv**, on macOS, Linux and Windows. The `telvax-cli` package on PyPI holds the native programs: no
+  Python code runs, and the wheel for your system is built from that system's release archive.
+
+  ```sh
+  uv tool install telvax-cli      # or: pipx install telvax-cli
+  telvax --version
+  ```
+
+  Upgrade with `uv tool upgrade telvax-cli`, remove with `uv tool uninstall telvax-cli`. To call Telvax from
+  Python or use it in Jupyter, install the `telvax` package instead; see [running models](models.md).
 
 ## Next
 

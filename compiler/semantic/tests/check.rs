@@ -5294,6 +5294,29 @@ fn rfc0039_a_named_import_may_agree_with_a_wildcard() {
     assert_clean("use std.time.*\nfrom std.time import now\nfn f() -> Float:\n    now()\n");
 }
 
+// #583: the checker must resolve `List.slice` to the same std function the runtime implements,
+// so that `check` passing is not a promise the interpreter cannot keep.
+#[test]
+fn list_slice_is_desugared_to_std_iter_slice() {
+    let (hir, errs) = check("fn f(xs: List[Float]) -> List[Float]:\n    xs.slice(0, 2)\n");
+    assert!(errs.is_empty(), "{errs:#?}");
+    let tail = hir.fns[0].body.tail.as_ref().unwrap();
+    assert_eq!(tail.ty, Ty::Vec(Box::new(Ty::Prim(telvax_hir::Prim::F64))));
+    let mut paths = Vec::new();
+    extern_paths(tail, &mut paths);
+    assert_eq!(paths, vec!["std::iter::slice".to_string()], "{paths:?}");
+    // The explicit form has exactly the same meaning.
+    let (explicit, errs) =
+        check("fn f(xs: List[Float]) -> List[Float]:\n    std.iter.slice(xs, 0, 2)\n");
+    assert!(errs.is_empty(), "{errs:#?}");
+    let mut explicit_paths = Vec::new();
+    extern_paths(
+        explicit.fns[0].body.tail.as_ref().unwrap(),
+        &mut explicit_paths,
+    );
+    assert_eq!(paths, explicit_paths);
+}
+
 #[test]
 fn a_local_binding_shadows_a_std_module() {
     // `image` is a parameter here, so `image.load` is a method call on it, not `std.image.load`.
