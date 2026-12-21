@@ -219,13 +219,7 @@ fn rows(t: &OnnxValue, width: i64) -> Result<Value, RuntimeError> {
     }
     Ok(Value::vec(
         data.chunks(width)
-            .map(|row| {
-                Value::vec(
-                    row.iter()
-                        .map(|x| Value::Float(f64::from(*x)))
-                        .collect(),
-                )
-            })
+            .map(|row| Value::vec(row.iter().map(|x| Value::Float(f64::from(*x))).collect()))
             .collect(),
     ))
 }
