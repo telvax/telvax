@@ -29,6 +29,10 @@ This section lists everything since 0.49.0.
   them every function is an error that says so. Each release has the `telvax-onnx` binaries for Linux (x86_64, arm64) and macOS (Apple silicon) and the image
   tag `-onnx`; elsewhere build it with `cargo install telvax_cli --features onnx`. See the guide "Running pretrained models". This closes #398.
 
+* **`OnnxValue.rows(width)` splits a `run_batch` output into feature rows natively:** the rows come straight from the
+  contiguous f32 buffer instead of an interpreter loop over `floats()` and `slice`. The Kaggle fruit example now uses
+  it to turn a batch output into one feature row per image. This closes #580.
+
 * **The packages `marian` and `ner`, over `std.onnx`:** `marian` translates with the `opus-mt` MarianMT models (the beam
   search of `generate`, with the key-value cache of the decoder), identical to `transformers` on 50 of 50 sentences
   English to Spanish; `ner` finds named entities with a token-classification model (the `simple` aggregation of the

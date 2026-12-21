@@ -5050,6 +5050,41 @@ fn infer(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> List[Float]:
 }
 
 #[test]
+fn onnx_rows_is_checked() {
+    assert_clean(
+        r#"
+from std.onnx import OnnxModel
+
+fn features(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> List[List[Float]]:
+    let batch = std.tensor.stack(ts)
+    return m.run_batch(batch).unwrap().rows(32)
+"#,
+    );
+}
+
+#[test]
+fn onnx_rows_rejects_wrong_arguments() {
+    assert_err(
+        r#"
+from std.onnx import OnnxValue
+
+fn bad(v: OnnxValue) -> List[List[Float]]:
+    return v.rows("32")
+"#,
+        "integer",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxValue
+
+fn bad(v: OnnxValue) -> List[List[Float]]:
+    return v.rows()
+"#,
+        "expected 1 argument(s), found 0",
+    );
+}
+
+#[test]
 fn onnx_tensor_handoff_rejects_wrong_types() {
     assert_err(
         r#"
