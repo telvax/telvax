@@ -8,7 +8,8 @@
 //! A model's inputs and outputs are `OnnxValue`s: tensors kept as ONNX Runtime has them, so an output goes back in as
 //! an input (the key-value cache of a decoder) without passing through Telvax lists. The operations a generation or a
 //! tagger needs on every step are native: `top_k` over the last dimension (a vocabulary of 60,000 at each step of a
-//! beam search) and `take_rows` (the reordering of the beams).
+//! beam search) and `take_rows` (the reordering of the beams). `rows` splits a `run_batch` output into feature rows
+//! straight from the contiguous f32 buffer, without a `floats` + `slice` loop in the interpreter (#580).
 
 use std::sync::Arc;
 
@@ -173,6 +174,10 @@ pub fn value_method(t: &OnnxValue, name: &str, args: &[Value]) -> Result<Value, 
             )),
             None => err(format!("OnnxValue.floats: the tensor is {}", t.kind())),
         },
+        "rows" => {
+            let width = crate::std_impl::want_i64(&args[0])?;
+            rows(t, width)
+        }
         "ints" => match &t.data {
             Data::I64(v) => Ok(ints(v.to_vec())),
             Data::Bool(v) => Ok(ints(v.iter().map(|b| i64::from(*b)).collect())),
@@ -189,6 +194,40 @@ pub fn value_method(t: &OnnxValue, name: &str, args: &[Value]) -> Result<Value, 
         }
         _ => err(format!("OnnxValue has no method `{name}`")),
     }
+}
+
+/// The contiguous f32 buffer as rows of `width` values, in row-major order. This is the native form
+/// of the `out.floats()` + `slice` loop that split a `run_batch` output into feature rows (#580): the
+/// values are read once from the slice the tensor already holds, with one list per row and no
+/// per-element interpreter step.
+fn rows(t: &OnnxValue, width: i64) -> Result<Value, RuntimeError> {
+    let Some(data) = t.f32_slice() else {
+        return err(format!(
+            "OnnxValue.rows: the tensor is {}, it has to be float32",
+            t.kind()
+        ));
+    };
+    if width < 1 {
+        return err("OnnxValue.rows: width has to be 1 or more");
+    }
+    let width = width as usize;
+    if data.len() % width != 0 {
+        return err(format!(
+            "OnnxValue.rows: width {width} does not divide the {} value(s) of the tensor",
+            data.len()
+        ));
+    }
+    Ok(Value::vec(
+        data.chunks(width)
+            .map(|row| {
+                Value::vec(
+                    row.iter()
+                        .map(|x| Value::Float(f64::from(*x)))
+                        .collect(),
+                )
+            })
+            .collect(),
+    ))
 }
 
 /// For every vector along the last dimension, the `k` largest values and their positions, largest first (a tie goes

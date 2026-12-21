@@ -64,15 +64,12 @@ fn preprocess_all(paths: List[Text]) -> Result[List[Tensor[f32, H, W, 3]], Text]
     Ok(xs)
 
 # Stack the images into one [N, 160, 160, 3] tensor and classify them in ONE ONNX Runtime call.
-# The output rows are in the same order as `xs`; each is split into its own feature row.
+# The output rows are in the same order as `xs`; `rows` splits the contiguous f32 buffer into
+# feature rows natively, without a `floats` + `slice` loop in the interpreter (#580).
 fn infer_all(model: OnnxModel, xs: List[Tensor[f32, H, W, 3]]) -> Result[List[List[Float]], Text]:
     let batch = std.tensor.stack(xs)
     let out = model.run_batch(batch)?
-    let flat = out.floats()
-    var rows: List[List[Float]] = []
-    for i in range(0, xs.len()):
-        rows.push(flat.slice(i * FEATURES, (i + 1) * FEATURES))
-    Ok(rows)
+    Ok(out.rows(FEATURES))
 
 # The rows of a CSV: paths first, labels second, in file order.
 fn rows_of(path: Text) -> (List[Text], List[Text]):

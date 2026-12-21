@@ -51,10 +51,13 @@ Several images make one batch in one model call. `stack` joins their buffers onc
 list order:
 
 ```telvax ignore
-fn features(model: OnnxModel, images: List[Tensor[f32, H, W, 3]]) -> List[Float]:
+fn features(model: OnnxModel, images: List[Tensor[f32, H, W, 3]], width: Int) -> List[List[Float]]:
     let batch = std.tensor.stack(images)
-    return model.run_batch(batch).unwrap().floats()
+    return model.run_batch(batch).unwrap().rows(width)
 ```
+
+`rows(width)` takes one output row per image straight from the contiguous buffer; with `floats()` you would have to
+`slice` the flat list yourself, copying every float in the interpreter.
 
 Both decoding functions return `Err` values naming the path or the bytes when the data is missing, corrupt, of an
 unsupported format or over 100 MB. A bad dimension or a bad list of means or standard deviations is an error naming

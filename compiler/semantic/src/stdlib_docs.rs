@@ -2894,6 +2894,12 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "OnnxValue",
+        "rows",
+        "(width: Int) -> List[List[Float]]",
+        "The values of a `float32` tensor as rows of `width` values, taken straight from the contiguous buffer in row-major order. `width` is normally the last dimension of a batch output, so `model.run_batch(batch).unwrap().rows(width)` gives one feature row per input without slicing a flat list in the interpreter (#580). It is an error when `width` is not positive or does not divide the number of values.",
+    ),
+    (
+        "OnnxValue",
         "ints",
         "() -> List[Int]",
         "The values of an `int64` or `bool` tensor, in row-major order.",

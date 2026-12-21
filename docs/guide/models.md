@@ -130,7 +130,8 @@ fn main() -> Result[Text, Text]:
   `std.onnx.ints` and `std.onnx.floats` make one from a list and a shape; `std.onnx.from_tensor(t)` wraps an f32
   `Tensor` without copying its buffer; `floats()`, `ints()` and `shape()` read one.
 * For several images, `std.tensor.stack(images)` makes one batch tensor and `model.run_batch(t)` classifies it in one
-  ONNX Runtime call, returning the first output with one row per image in list order.
+  ONNX Runtime call, returning the first output with one row per image in list order. `out.rows(width)` splits the
+  contiguous f32 buffer into those feature rows natively, without a `floats()` + `slice` loop in the interpreter.
 * `top_k` and `take_rows` run on a value natively: the best tokens over a vocabulary of 60,000 at each step of a beam
   search, and the reordering of the beams.
 * `std.tokenize.load("tokenizer.json")` reads the file Hugging Face models ship; `std.tokenize.sentencepiece(model,

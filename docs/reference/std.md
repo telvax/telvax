@@ -3801,6 +3801,7 @@ A tensor for or from a model, kept as ONNX Runtime has it, so an output goes bac
 | `shape() -> List[Int]` | The dimensions of the tensor. |
 | `kind() -> Text` | The element type: `float32`, `int64` or `bool`. |
 | `floats() -> List[Float]` | The values of a `float32` tensor, in row-major order. |
+| `rows(width: Int) -> List[List[Float]]` | The values of a `float32` tensor as rows of `width` values, taken straight from the contiguous buffer in row-major order. `width` is normally the last dimension of a batch output, so `model.run_batch(batch).unwrap().rows(width)` gives one feature row per input without slicing a flat list in the interpreter (#580). It is an error when `width` is not positive or does not divide the number of values. |
 | `ints() -> List[Int]` | The values of an `int64` or `bool` tensor, in row-major order. |
 | `top_k(k: Int, normalize: Text) -> List[List[(Int, Float)]]` | For each vector along the last dimension of a `float32` tensor (each row of the logits), its `k` largest values with their positions, largest first; a tie goes to the lower position. `normalize` is `none`, `softmax` or `log_softmax`, applied to each vector first. In native code: the step of a beam search over a vocabulary of 60,000 tokens, or the label of each token of a tagger. |
 | `take_rows(rows: List[Int]) -> OnnxValue` | The rows of the first dimension at `rows`, in that order, a row possibly more than once: the reordering of the cache of a decoder after a step of a beam search. |
