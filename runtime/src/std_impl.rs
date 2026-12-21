@@ -1519,6 +1519,44 @@ pub(crate) fn call_function(
                 },
             )
         }
+        "std::frame::from_image_dir" => {
+            let path = want_str(&args[0])?;
+            let classes = if args.len() > 1 {
+                let mut names = Vec::new();
+                for v in want_vec(&args[1])? {
+                    names.push(want_str(&v)?.to_string());
+                }
+                Some(names)
+            } else {
+                None
+            };
+            let limit = if args.len() > 2 {
+                let n = want_i64(&args[2])?;
+                if n < 0 {
+                    return Ok(Value::Err(Box::new(Value::str(
+                        "std.frame.from_image_dir: limit is 0 for all files or a positive number per class",
+                    ))));
+                }
+                n as usize
+            } else {
+                0
+            };
+            Ok(
+                match crate::table::frame_from_image_dir(
+                    &path,
+                    classes.as_deref(),
+                    limit,
+                ) {
+                    Ok(batch) => {
+                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
+                            schema: String::new(),
+                            batch,
+                        }))))
+                    }
+                    Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
+                },
+            )
+        }
         "std::frame::rows" => {
             let t = want_frame(&args[0])?;
             let rows = t.to_json();

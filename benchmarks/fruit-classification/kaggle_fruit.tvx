@@ -4,6 +4,7 @@
 # annotations. Fallible calls propagate implicitly; bare assignments carry the values.
 #
 # What maps to the Python notebook:
+#   * find/awk over train/<class>/*.jpg -> std.frame.from_image_dir, labels from folder names (#588);
 #   * the frozen MobileNetV2 backbone -> an ONNX graph with a "features" output;
 #   * tfi.convert_image_dtype + resize -> std.image.load/resize/normalize (ImageNet mean/std);
 #   * the Dense/softmax head + keras_tuner RandomSearch -> std.learn.linear logistic heads
@@ -64,10 +65,12 @@ fn tune(x_train: Sparse, y_train: List[Text], x_valid: Sparse, y_valid: List[Tex
             candidates.push([acc, c, it])
     Ok(candidates.max_by(x => x.get(0).unwrap()).unwrap())
 
-fn main(train_csv = "train.csv", valid_csv = "valid.csv", test_csv = "test.csv", backbone = "backbone.onnx", out = "telvax_result.json"):
-    train = frame.read_csv(train_csv, ["file", "label"])
-    valid = frame.read_csv(valid_csv, ["file", "label"])
-    test = frame.read_csv(test_csv, ["file", "label"])
+fn main(root: Text = "data", limit: Int = 1000, backbone = "backbone.onnx", out = "telvax_result.json"):
+    # The dataset is <root>/<split>/<class>/*.jpg; labels are the class folder names.
+    # No CSV, find or awk step: from_image_dir builds the file,label frame directly.
+    train = frame.from_image_dir(f"{root}/train", CLASS_NAMES, limit)
+    valid = frame.from_image_dir(f"{root}/valid", CLASS_NAMES)
+    test = frame.from_image_dir(f"{root}/test", CLASS_NAMES)
     model = onnx.load(backbone)
 
     y_train = labels_of(train)

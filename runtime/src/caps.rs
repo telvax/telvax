@@ -59,6 +59,7 @@ impl Capability {
             | "std::fs::read_lines"
             | "std::fs::glob" => Capability::FsRead,
             "std::frame::read_csv"
+            | "std::frame::from_image_dir"
             | "std::table::read_csv"
             | "std::table::read_parquet"
             | "std::table::read_ipc"

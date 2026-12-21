@@ -5591,6 +5591,53 @@ fn outer():
 }
 
 #[test]
+fn kaggle_fruit_example_is_clean() {
+    let src = include_str!("../../../benchmarks/fruit-classification/kaggle_fruit.tvx");
+    let (_, errs) = check(src);
+    // `Sparse` comes from the `learn` package, which is not loaded by a bare `lower`. Everything
+    // else in the example, including the folder helper, must check.
+    let unexpected: Vec<_> = errs
+        .iter()
+        .filter(|e| !e.contains("cannot find type `Sparse`"))
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn frame_from_image_dir_is_checked() {
+    assert_clean(
+        r#"
+fn all(root: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root)
+
+fn filtered(root: Text, classes: List[Text]) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, classes, 1000)
+"#,
+    );
+    assert_err(
+        r#"
+fn bad(root: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, 1000)
+"#,
+        "List[Text]",
+    );
+    assert_err(
+        r#"
+fn bad(root: Text, limit: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, [], limit)
+"#,
+        "integer",
+    );
+    assert_err(
+        r#"
+fn bad(root: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, [], 1, 2)
+"#,
+        "expected 1 to 3 argument(s), found 4",
+    );
+}
+
+#[test]
 fn rfc0034_dynamic_frame_csv_checks() {
     let (hir, errs) = check(
         r#"

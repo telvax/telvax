@@ -789,6 +789,98 @@ pub fn frame_read_csv(
     read_csv(path, &fields)
 }
 
+/// `std.frame.from_image_dir(path, classes?, limit?)`: a frame of `file,label` rows from a folder
+/// whose immediate subdirectories are classes (RFC 0045, #588). Labels are folder names; files are
+/// sorted by name and capped per class. No image is decoded here, so a 5000-image split stays a
+/// list of paths until a program preprocesses them.
+pub fn frame_from_image_dir(
+    path: &str,
+    classes: Option<&[String]>,
+    limit: usize,
+) -> Result<RecordBatch, RuntimeError> {
+    let root = std::path::Path::new(path);
+    if !root.is_dir() {
+        return err(format!(
+            "std.frame.from_image_dir: `{path}` is not a directory"
+        ));
+    }
+    let read = |dir: &std::path::Path| {
+        std::fs::read_dir(dir).map_err(|e| {
+            RuntimeError::new(format!(
+                "std.frame.from_image_dir: cannot read `{}`: {e}",
+                dir.display()
+            ))
+        })
+    };
+    let class_names: Vec<String> = match classes {
+        Some(cs) => cs.to_vec(),
+        None => {
+            let mut names = Vec::new();
+            for entry in read(root)? {
+                let entry = entry.map_err(|e| {
+                    RuntimeError::new(format!("std.frame.from_image_dir: cannot read `{path}`: {e}"))
+                })?;
+                if entry.path().is_dir() {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            names.sort();
+            if names.is_empty() {
+                return err(format!(
+                    "std.frame.from_image_dir: `{path}` has no class folders; expected `{path}/<class>/*.jpg` (a flat layout needs a CSV)"
+                ));
+            }
+            names
+        }
+    };
+    let mut files: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    for class in &class_names {
+        let dir = root.join(class);
+        if !dir.is_dir() {
+            return err(format!(
+                "std.frame.from_image_dir: class `{class}` is not a directory under `{path}`"
+            ));
+        }
+        let mut names = Vec::new();
+        for entry in read(&dir)? {
+            let entry = entry.map_err(|e| {
+                RuntimeError::new(format!(
+                    "std.frame.from_image_dir: cannot read `{}`: {e}",
+                    dir.display()
+                ))
+            })?;
+            if !entry.path().is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let ext = std::path::Path::new(&name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+                names.push(name);
+            }
+        }
+        names.sort();
+        if limit > 0 {
+            names.truncate(limit);
+        }
+        for name in names {
+            files.push(format!("{}/{class}/{name}", path.trim_end_matches('/')));
+            labels.push(class.clone());
+        }
+    }
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("file", DataType::Utf8, false),
+        Field::new("label", DataType::Utf8, false),
+    ]));
+    let file_col = Arc::new(StringArray::from(files)) as ArrayRef;
+    let label_col = Arc::new(StringArray::from(labels)) as ArrayRef;
+    RecordBatch::try_new(schema, vec![file_col, label_col]).map_err(io("std.frame.from_image_dir"))
+}
+
 fn write_csv(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let file = File::create(path).map_err(io(&format!("cannot create `{path}`")))?;
     let mut w = arrow::csv::WriterBuilder::new()
