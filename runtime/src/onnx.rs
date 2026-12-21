@@ -327,6 +327,15 @@ mod enabled {
     use super::*;
     use std::sync::{Mutex, OnceLock};
 
+    use ort::ep::ExecutionProviderDispatch;
+    #[cfg(feature = "onnx-coreml")]
+    use ort::ep::CoreML;
+    #[cfg(feature = "onnx-cuda")]
+    use ort::ep::CUDA;
+    #[cfg(feature = "onnx-directml")]
+    use ort::ep::DirectML;
+    #[cfg(feature = "onnx-tensorrt")]
+    use ort::ep::TensorRT;
     use ort::session::builder::GraphOptimizationLevel;
     use ort::session::{Session, SessionInputValue};
     use ort::value::{DynValue, TensorElementType, TensorRef, ValueType};
@@ -561,17 +570,61 @@ mod enabled {
     pub fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         match name {
             "std::onnx::load" => {
-                let path = crate::std_impl::want_str(&args[0])?;
+                if !(1..=2).contains(&args.len()) {
+                    return Ok(fail(Value::str(format!(
+                        "std.onnx.load takes a path and an optional provider, found {} argument(s)",
+                        args.len()
+                    ))));
+                }
+                let path = crate::std_impl::want_str(&args[0])?.to_string();
+                let provider = if args.len() == 2 {
+                    crate::std_impl::want_str(&args[1])?.to_string()
+                } else {
+                    "cpu".to_string()
+                };
                 // Check the capability first: a missing library is an Err naming the install command,
                 // not a "cannot load the model" message about a file that was never opened.
                 let env = environment()?;
+                let mut eps: Vec<ExecutionProviderDispatch> = Vec::new();
+                match provider.as_str() {
+                    "cpu" => {}
+                    #[cfg(feature = "onnx-cuda")]
+                    "cuda" => eps.push(CUDA::default().build()),
+                    #[cfg(feature = "onnx-tensorrt")]
+                    "tensorrt" => eps.push(TensorRT::default().build()),
+                    #[cfg(feature = "onnx-directml")]
+                    "directml" => eps.push(DirectML::default().build()),
+                    #[cfg(feature = "onnx-coreml")]
+                    "coreml" => eps.push(CoreML::default().build()),
+                    other => {
+                        let mut names = vec!["cpu"];
+                        #[cfg(feature = "onnx-cuda")]
+                        names.push("cuda");
+                        #[cfg(feature = "onnx-tensorrt")]
+                        names.push("tensorrt");
+                        #[cfg(feature = "onnx-directml")]
+                        names.push("directml");
+                        #[cfg(feature = "onnx-coreml")]
+                        names.push("coreml");
+                        return Ok(fail(Value::str(format!(
+                            "std.onnx.load: provider `{other}` is not in this build; available: {}",
+                            names.join(", ")
+                        ))));
+                    }
+                }
                 let threads = std::thread::available_parallelism().map_or(1, |p| p.get());
                 let built = (|| -> Result<Session, String> {
                     let b = Session::builder(env).map_err(|e| e.to_string())?;
-                    let b = b
+                    let mut b = b
                         .with_optimization_level(GraphOptimizationLevel::Level3)
+                        .map_err(|e| e.to_string())?
+                        .with_intra_threads(threads)
                         .map_err(|e| e.to_string())?;
-                    let mut b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
+                    if !eps.is_empty() {
+                        b = b
+                            .with_execution_providers(eps)
+                            .map_err(|e| e.to_string())?;
+                    }
                     b.commit_from_file(&*path).map_err(|e| e.to_string())
                 })();
                 Ok(match built {
@@ -594,6 +647,23 @@ mod enabled {
                     }
                     Err(e) => fail(Value::str(format!("cannot load the model {path}: {e}"))),
                 })
+            }
+            "std::onnx::providers" => {
+                // The capability has to be present: an empty list would make a health check look healthy
+                // on a machine with no ONNX Runtime at all.
+                let _env = environment()?;
+                let mut names = vec!["cpu".to_string()];
+                #[cfg(feature = "onnx-cuda")]
+                names.push("cuda".to_string());
+                #[cfg(feature = "onnx-tensorrt")]
+                names.push("tensorrt".to_string());
+                #[cfg(feature = "onnx-directml")]
+                names.push("directml".to_string());
+                #[cfg(feature = "onnx-coreml")]
+                names.push("coreml".to_string());
+                Ok(Value::vec(
+                    names.iter().map(|n| Value::str(n.as_str())).collect(),
+                ))
             }
             "std::tokenize::load" => {
                 let path = crate::std_impl::want_str(&args[0])?;
