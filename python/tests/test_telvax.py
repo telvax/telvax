@@ -723,7 +723,10 @@ def test_torch_cuda_capsule_round_trip_through_a_program():
     torch = cuda_torch()
     x = torch.arange(16, dtype=torch.float32, device="cuda").reshape(4, 4)
     d = telvax.from_dlpack(x)
-    prog = telvax.compile("fn ident(a: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]: a")
+    prog = telvax.compile("""
+fn ident(a: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
+    a
+""")
     out = prog.call("ident", d)
     assert out.device_ptr == x.data_ptr(), "the CUDA pointer is preserved by the bridge"
     y = torch.from_dlpack(out)
