@@ -142,6 +142,88 @@ fn main() -> Result[Text, Text]:
   vocab)` reads a SentencePiece model, as MarianMT has. `encode(text)` gives the `ids()`, `tokens()`, `offsets()` and
   `words()`, and `decode(ids)` turns ids into text.
 
+## Device-resident tensors and Telvax's own kernels
+
+`std.onnx` runs a whole model through a provider (RFC 0038). For arithmetic written in Telvax itself,
+a tensor can also stay on the GPU from one operation to the next. This needs a build with the `gpu`
+feature (`wgpu`: Vulkan on Linux and Windows, Metal on macOS, DirectX where available):
+
+```telvax
+fn forward(a: Tensor[f32, 4, 4], b: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
+    let x = std.tensor.to_device(a)          # the one host-to-device copy
+    let y = std.tensor.to_device(b)
+    std.tensor.matmul(std.tensor.scale(std.tensor.add(x, y), 0.5), y)
+```
+
+`to_device` gives a tensor whose elements live in a device buffer. The native value records its
+shape, the device that owns the buffer and a device address (an opaque handle for a buffer Telvax
+allocated, or a real CUDA/DLPack pointer for one it adopted). Cloning shares the buffer. The
+kernels below keep operands and results on that buffer; a chained expression keeps its
+intermediates there too:
+
+| Operation | Kernel |
+|---|---|
+| `std.tensor.add`, `std.tensor.mul` | one `f32` per output element, element-wise |
+| `std.tensor.scale` | every element times a scalar |
+| `std.tensor.matmul` | row-major `[M, K] x [K, N]` (or `[K]`), tiled `f32` product |
+| `std.tensor.sub`, `div`, `relu`, `sigmoid`, `softmax` | also available on device buffers |
+
+The interpreter on host buffers is the correctness reference: for the same seed the device result
+agrees with it to single-precision tolerance (the CPU path accumulates in `f64`, the device kernels
+in `f32`). Run the tests with `cargo test -p telvax_runtime --features gpu --test device_tensor`.
+
+### Device-copy rules
+
+* **`to_device` and `to_host` are the only transfers.** A kernel never copies an operand or an
+  intermediate through the host. `telvax build --emit device` prints the kernels and transfers a
+  program needs, and names the `std.tensor` call that made a function unsupported.
+* **No implicit copy into another API.** A device tensor is a native object, not a host `Tensor`.
+  Pass it to a model, a table or JSON only after `std.tensor.to_host(t)`, which is the one explicit
+  device-to-host copy. `std.onnx.from_tensor` wraps a host f32 tensor without copying; it does not
+  adopt a device tensor.
+* **Foreign pointers are carried, not changed.** The Python bridge adopts
+  `__cuda_array_interface__` buffers and CUDA DLPack capsules as native device tensors: the
+  pointer, device ordinal and shape survive a round trip through a Telvax program unchanged
+  (pointer-equality tests cover NumPy, PyTorch and JAX host capsules and a real PyTorch CUDA
+  tensor). Telvax does not run kernels on a buffer it did not allocate and does not silently copy
+  it to the host: upload explicitly with `telvax.to_device` first. A Telvax-managed wgpu buffer has
+  an opaque handle, not a CUDA address, so its `__cuda_array_interface__` and `__dlpack__` are
+  refused rather than handing a framework an unusable pointer. Running kernels directly on a
+  driver-allocated CUDA buffer needs a CUDA host launcher, which this change does not add; the
+  wgpu Vulkan/DX12 kernels are the device path on Windows. This is the same no-silent-copy rule
+  CPU DLPack imports already follow.
+* **Vulkan covers NVIDIA and AMD.** On Windows and Linux the wgpu Vulkan backend runs the kernels on
+  both vendors' GPUs. `cuda_array_interface` is NVIDIA-only; AMD interop goes through DLPack or
+  Vulkan. There is no ROCm kernel path until a supported AMD GPU and distribution are chosen (the
+  Radeon RX 5600 XT / gfx1010 is outside MIGraphX's supported list). RFC 0038's model providers
+  stay in `std.onnx`: this section is about Telvax's own tensor kernels, not model inference.
+
+### Comparison with `std.onnx`
+
+`std.onnx` is a separate path: it runs a whole exported model through ONNX Runtime's execution
+providers (`cpu`, `cuda`, `tensorrt`, `directml`, `coreml`, RFC 0038), while these are Telvax's own
+f32 tensor kernels. To compare them on the same data, export a tiny model whose single `[256, 256]`
+f32 input `x` produces `MatMul(x, x)`:
+
+```sh
+python -c "import onnx; from onnx import helper, TensorProto; x=helper.make_tensor_value_info('x',TensorProto.FLOAT,[256,256]); y=helper.make_tensor_value_info('y',TensorProto.FLOAT,[256,256]); g=helper.make_graph([helper.make_node('MatMul',['x','x'],['y'])],'mm',[x],[y]); m=helper.make_model(g,opset_imports=[helper.make_opsetid('',17)]); onnx.save(m,'mm.onnx')"
+tvpm install onnx-runtime
+TELVAX_ONNX_MODEL=mm.onnx TELVAX_CAP_PATH=/path/to/libonnxruntime.so.1.32.0 \
+  cargo run -p telvax_bench --features gpu --bin device_kernels --release
+```
+
+The benchmark prints the interpreter, the device-kernel path and `std.onnx` on the same seeded
+batch, with the largest absolute difference against `std.onnx`. `TELVAX_ONNX_PROVIDER=cuda`
+requires `tvpm install onnx-runtime-cuda` and an NVIDIA GPU; on Windows the provider can be
+`directml`. A PyTorch/CUDA tensor can be handed to the device kernels without a host copy through
+`telvax.from_dlpack` and a program that returns its input unchanged (pointer-equality round trip),
+or uploaded once with `telvax.to_device` for arithmetic.
+
+`telvax build --emit ptx` (with LLVM) emits the equivalent PTX kernels for the CUDA driver API,
+and reports every `std.tensor` operation it has no kernel for. The native CPU backend cannot own a
+device buffer, so a function using `to_device`/`to_host` reports that construct as unsupported and
+stays on the interpreter path; see `docs/design/open-issues.md`.
+
 ## The packages
 
 | Package | What it does | Checked against |

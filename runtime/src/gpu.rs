@@ -135,7 +135,8 @@ pub enum Elementwise {
 }
 
 /// `f32` data that lives on the GPU. Operations on `GpuBuf`s chain without copying through the
-/// host; only [`Gpu::download`] brings a result back.
+/// host; only [`Gpu::download`] brings a result back. Cloning shares the same buffer handle.
+#[derive(Clone)]
 pub struct GpuBuf {
     buffer: wgpu::Buffer,
     len: usize,
@@ -162,6 +163,7 @@ pub struct Gpu {
     queue: wgpu::Queue,
     pipelines: Mutex<HashMap<&'static str, Arc<wgpu::ComputePipeline>>>,
     name: String,
+    backend: wgpu::Backend,
     uploads: AtomicU64,
     downloads: AtomicU64,
 }
@@ -215,6 +217,7 @@ impl Gpu {
                 queue,
                 pipelines: Mutex::new(HashMap::new()),
                 name: format!("{} ({:?})", info.name, info.backend),
+                backend: info.backend,
                 uploads: AtomicU64::new(0),
                 downloads: AtomicU64::new(0),
             })
@@ -224,6 +227,17 @@ impl Gpu {
     /// Name and backend of the adapter, e.g. `Apple M4 (Metal)`.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The accelerator family a device tensor on this GPU is tagged with. Vulkan covers both
+    /// NVIDIA and AMD on Linux and Windows; CUDA/DLPack pointers are tagged when they are adopted.
+    pub fn device_kind(&self) -> crate::device_tensor::DeviceKind {
+        match self.backend {
+            wgpu::Backend::Vulkan => crate::device_tensor::DeviceKind::Vulkan,
+            wgpu::Backend::Metal => crate::device_tensor::DeviceKind::Metal,
+            wgpu::Backend::Dx12 => crate::device_tensor::DeviceKind::DirectX,
+            _ => crate::device_tensor::DeviceKind::Other,
+        }
     }
 
     fn pipeline(&self, key: &'static str, source: &'static str) -> Arc<wgpu::ComputePipeline> {

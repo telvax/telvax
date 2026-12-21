@@ -8,6 +8,8 @@ pub mod alloc_count;
 mod bytes;
 mod caps;
 pub mod debug;
+#[cfg(feature = "gpu")]
+pub mod device_tensor;
 #[cfg(feature = "flight")]
 mod flight;
 #[cfg(feature = "gpu")]
@@ -34,6 +36,8 @@ mod value;
 mod vecstore;
 
 pub use caps::{Capability, Caps};
+#[cfg(feature = "gpu")]
+pub use device_tensor::{DeviceKind, DeviceTensor};
 pub use interp::{
     DEFAULT_MAX_DEPTH, Device, EndpointError, EndpointReply, Executor, Interp, Parameter,
     RuntimeError,

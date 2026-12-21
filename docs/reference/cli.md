@@ -30,8 +30,8 @@ usage:
   telvax build --bundle <file.tvx> [-o out] [--function f] [--dockerfile]
                                                             single binary that runs `main` (or `f`) with its flags
   telvax jit <file.tvx> <function> [args...]                 (native, needs --features llvm)
-  telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo] [-O 0-3] [--sm sm_80]
-                                                    (all but stablehlo need --features llvm)
+  telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo|device] [-O 0-3] [--sm sm_80]
+                                                    (all but stablehlo and device need --features llvm)
 
 --allow takes a list of fs.read, fs.write, fs, env, net, process, all, none. Without it everything is allowed.
 ```
@@ -350,8 +350,10 @@ Cloud Run and Kubernetes.
 Compiles a program with the native backend (LLVM and MLIR), so it needs a `telvax` built with `--features llvm`; the
 published binaries are not, and `telvax doctor` says. `--emit` picks the output: `exe` (default, a program named after
 the file), `obj` (an object file), `llvm-ir` and `mlir` (printed), `ptx` (printed; `--sm sm_80` picks the GPU
-generation) and `stablehlo` (printed). `-o` names the output file. `-O 0` to `-O 3` is the optimisation level
-(default 2). `--emit ptx` and `--emit stablehlo` do not need the native backend.
+generation) and `stablehlo` (printed). `device` prints the device-kernel manifest for device-resident
+tensors: the kernels and explicit transfers a program needs, and the `std.tensor` call that made a
+function unsupported. `-o` names the output file. `-O 0` to `-O 3` is the optimisation level
+(default 2). `--emit ptx`, `--emit stablehlo` and `--emit device` do not need the native backend.
 
 ### `telvax jit`
 

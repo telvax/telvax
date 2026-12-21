@@ -211,6 +211,11 @@ pub(crate) fn call(
     quantization: telvax_hir::Quantization,
     device: crate::interp::Device,
 ) -> Res {
+    // Device tensors stay on the device: their kernels never copy operands through the host.
+    #[cfg(feature = "gpu")]
+    if let Some(r) = crate::device_tensor::call(path, args) {
+        return r;
+    }
     if device == crate::interp::Device::Gpu
         && let Some(r) = on_gpu(path, args, quantization)
     {

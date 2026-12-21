@@ -164,9 +164,29 @@ pub fn build(file: &str, flags: &[&str]) -> Result<(), CliError> {
         .and_then(|i| flags.get(i + 1).copied());
     match kind {
         Some("stablehlo") => stablehlo(file),
+        Some("device") => device(file),
         Some("ptx") => ptx(file, flags),
         _ => imp::build(file, flags),
     }
+}
+
+/// Prints the device-kernel manifest: the kernels a program needs over device-resident tensors,
+/// its explicit transfers, and any `std.tensor` construct that cannot run on the device path.
+fn device(file: &str) -> Result<(), crate::CliError> {
+    let checked = crate::check_project(file)?;
+    let out = telvax_accel::device_kernels(&checked.hir);
+    println!("kernels: {}", out.kernels.join(", "));
+    println!("transfers: {}", out.transfers.join(", "));
+    for u in &out.unsupported {
+        eprintln!(
+            "device: function `{}` is unsupported: `std::tensor::{}` has no device kernel (byte {}..{})",
+            u.function, u.op, u.span.start, u.span.end
+        );
+    }
+    if out.kernels.is_empty() && out.transfers.is_empty() {
+        return failed("no device tensor operation in this program");
+    }
+    Ok(())
 }
 
 fn stablehlo(file: &str) -> Result<(), crate::CliError> {

@@ -212,6 +212,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(from_dlpack, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(tensor::tensor, m)?)?;
+    m.add_function(wrap_pyfunction!(cuda::to_device, m)?)?;
+    m.add_function(wrap_pyfunction!(cuda::to_host, m)?)?;
     m.add_function(wrap_pyfunction!(tables::table, m)?)?;
     m.add("TelvaxError", m.py().get_type::<TelvaxError>())?;
     m.add("CompileError", m.py().get_type::<CompileError>())?;

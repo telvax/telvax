@@ -441,6 +441,10 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 let len = self.i64c(blk, n as i64);
                 ok(blk, vec![out, len])
             }
+            "to_device" | "to_host" => Err(self.unsupported(
+                "device-resident tensors (`std::tensor::to_device`/`to_host`); the native CPU backend does not own device buffers (use `telvax run`, or `telvax build --emit ptx` for CUDA)",
+                &e.span,
+            )),
             other => Err(self.unsupported(&format!("`std::tensor::{other}`"), &e.span)),
         }
     }

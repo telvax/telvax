@@ -4906,6 +4906,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(reshape_check, reshape_result),
     ),
     ("std::tensor::to_vec", sig(to_vec)),
+    // Device-resident tensors (RFC 0038, #592). The type is unchanged: residency is a runtime
+    // property, not a new language type. Both transfers are explicit; no implicit copy is made.
+    ("std::tensor::to_device", sig(tensor_unary)),
+    ("std::tensor::to_host", sig(tensor_unary)),
     ("std::tensor::add", sig(elementwise)),
     ("std::tensor::sub", sig(elementwise)),
     ("std::tensor::mul", sig(elementwise)),
