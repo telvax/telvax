@@ -327,13 +327,13 @@ mod enabled {
     use super::*;
     use std::sync::{Mutex, OnceLock};
 
-    use ort::ep::ExecutionProviderDispatch;
-    #[cfg(feature = "onnx-coreml")]
-    use ort::ep::CoreML;
     #[cfg(feature = "onnx-cuda")]
     use ort::ep::CUDA;
+    #[cfg(feature = "onnx-coreml")]
+    use ort::ep::CoreML;
     #[cfg(feature = "onnx-directml")]
     use ort::ep::DirectML;
+    use ort::ep::ExecutionProviderDispatch;
     #[cfg(feature = "onnx-tensorrt")]
     use ort::ep::TensorRT;
     use ort::session::builder::GraphOptimizationLevel;
@@ -621,9 +621,7 @@ mod enabled {
                         .with_intra_threads(threads)
                         .map_err(|e| e.to_string())?;
                     if !eps.is_empty() {
-                        b = b
-                            .with_execution_providers(eps)
-                            .map_err(|e| e.to_string())?;
+                        b = b.with_execution_providers(eps).map_err(|e| e.to_string())?;
                     }
                     b.commit_from_file(&*path).map_err(|e| e.to_string())
                 })();
