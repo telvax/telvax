@@ -917,6 +917,69 @@ pub struct TableVal {
     pub batch: arrow::record_batch::RecordBatch,
 }
 
+/// A table whose batches are read from a file only when a result is asked for.
+///
+/// `schema`, `fields` and the source are enough to re-open the stream; `transforms` are applied
+/// batch by batch in order. A forcing point materialises the rows once and keeps them in `rows`.
+#[derive(Debug, Clone)]
+pub struct LazyTableVal {
+    pub schema: String,
+    pub fields: Vec<(String, Ty)>,
+    pub source: LazySource,
+    pub batch_rows: usize,
+    pub transforms: Vec<LazyTransform>,
+    /// The rows produced by the last full forcing point, if there was one.
+    pub rows: Arc<std::sync::Mutex<Option<Vec<Value>>>>,
+    /// The row count of a streaming `len`, if it was already computed.
+    pub count: Arc<std::sync::Mutex<Option<usize>>>,
+}
+
+/// A source a lazy table can re-open without keeping a file handle or decoded data alive.
+#[derive(Debug, Clone)]
+pub enum LazySource {
+    Csv(String),
+    Parquet(String),
+}
+
+impl LazySource {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Csv(p) | Self::Parquet(p) => p,
+        }
+    }
+
+    pub fn is_parquet(&self) -> bool {
+        matches!(self, Self::Parquet(_))
+    }
+}
+
+/// One step of a lazy pipeline. The functions are closures already checked against the row type.
+#[derive(Debug, Clone)]
+pub enum LazyTransform {
+    /// Keep the first `n` surviving rows, stopping the stream as soon as `n` is reached.
+    Take(usize),
+    /// Keep the rows for which the `(Row) -> Bool` closure gives `Bool(true)`.
+    Filter(Value),
+    /// Replace each row with the struct the `(Row) -> Row` closure gives.
+    Map(Value),
+}
+
+impl LazyTableVal {
+    /// A new table with one more transform, leaving the receiver and its cache unchanged.
+    pub fn with_transform(&self, transform: LazyTransform) -> Self {
+        Self {
+            transforms: {
+                let mut out = self.transforms.clone();
+                out.push(transform);
+                out
+            },
+            rows: Arc::new(std::sync::Mutex::new(None)),
+            count: Arc::new(std::sync::Mutex::new(None)),
+            ..self.clone()
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Closure {
     pub params: Arc<[LocalId]>,
@@ -944,6 +1007,9 @@ pub enum Value {
     Tuple(Arc<Vec<Value>>),
     Tensor(Arc<TensorVal>),
     Table(Arc<TableVal>),
+    /// A table that reads its batches on demand. The checker still sees `Table[Row]`; forcing
+    /// turns it into an ordinary `Table`.
+    LazyTable(Arc<LazyTableVal>),
     /// A dynamic data frame backed by an Arrow table (what `Table.describe()` gives).
     Frame(Arc<TableVal>),
     Ok(Box<Value>),
@@ -1520,7 +1586,7 @@ impl Value {
             Value::Set(_) => "Set",
             Value::Tuple(_) => "tuple",
             Value::Tensor(_) => "Tensor",
-            Value::Table(_) => "Table",
+            Value::Table(_) | Value::LazyTable(_) => "Table",
             Value::Frame(_) => "Frame",
             Value::Ok(_) | Value::Err(_) => "Result",
             Value::Status(..) => "Status",
@@ -1570,6 +1636,13 @@ impl Value {
             (Value::Set(a), Value::Set(b)) => a.items() == b.items(),
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
             (Value::Table(a), Value::Table(b)) => a.schema == b.schema && a.batch == b.batch,
+            (Value::LazyTable(a), Value::LazyTable(b)) => {
+                a.schema == b.schema
+                    && a.source.path() == b.source.path()
+                    && a.source.is_parquet() == b.source.is_parquet()
+                    && a.batch_rows == b.batch_rows
+                    && a.transforms.len() == b.transforms.len()
+            }
             (Value::Frame(a), Value::Frame(b)) => a.schema == b.schema && a.batch == b.batch,
             (Value::Ok(a), Value::Ok(b)) | (Value::Err(a), Value::Err(b)) => a.equals(b),
             (Value::Status(a, m), Value::Status(b, n)) => a == b && m == n,
@@ -1621,6 +1694,10 @@ impl Value {
                 tensor_json(&t.shape, &t.to_f64_vec(), single)
             }
             Value::Table(t) => t.to_json(),
+            Value::LazyTable(t) => match t.rows.lock().unwrap().as_ref() {
+                Some(rows) => Json::Array(rows.iter().map(Value::to_json).collect()),
+                None => serde_json::json!({ "table": t.schema, "lazy": true }),
+            },
             Value::Frame(t) => crate::table::frame_summary(t),
             Value::Ok(v) => v.to_json(),
             Value::Err(v) => serde_json::json!({ "error": v.to_json() }),
@@ -1661,6 +1738,7 @@ impl Value {
         match self {
             Value::Tensor(t) => format!("Tensor{:?}", t.shape),
             Value::Table(t) => format!("Table[{} rows]", t.rows()),
+            Value::LazyTable(t) => format!("Table[{} stream]", t.schema),
             Value::Frame(t) => format!(
                 "Frame[{} columns, {} rows]",
                 t.batch.num_columns(),

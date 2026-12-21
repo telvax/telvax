@@ -2205,11 +2205,46 @@ fn ml_lda_e_step(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Tuple(vec![floats_ty(), floats_ty()]))
 }
 
-/// `std.table.take(t, rows)`.
+/// `std.table.take(t, rows)` for a list of row numbers, or `t.take(n)` for the first `n` rows
+/// of a lazy stream.
 fn table_take(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let schema = want_table(args, 0)?;
-    want(args, 1, &vec_of(int()))?;
+    match &args[1] {
+        Ty::Vec(items) if **items == int() => {}
+        t if *t == int() || is_dynamic(t) || matches!(t, Ty::IntVar(_)) => {}
+        other => {
+            return Err(format!(
+                "`take` needs a row count or a list of row numbers, found `{other}`"
+            ));
+        }
+    }
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `std.table.collect(t)`: force a lazy table into one eager batch.
+fn table_collect(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(want_table(args, 0)?.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// A lazy reader: the row type comes from the annotation, as for `read_csv`.
+fn lazy_read_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want_int(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+/// `std.table.map(t, f)`: apply `f` to each row, keeping the declared row type.
+fn table_map(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let schema = want_table(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, _) if p.len() == 1 => {}
+        Ty::Unknown => {}
+        other => return Err(format!("argument 2 must be a function, found `{other}`")),
+    }
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
 
@@ -4938,6 +4973,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         "std::table::read_csv",
         sig_expected(read_check, read_result),
     ),
+    (
+        "std::table::lazy_csv",
+        sig_expected(lazy_read_check, read_result),
+    ),
+    (
+        "std::table::lazy_parquet",
+        sig_expected(lazy_read_check, read_result),
+    ),
     ("std::table::describe", sig(describe_check)),
     ("std::frame::to_json", sig(frame_to_json_check)),
     ("std::frame::columns", sig(frame_columns_check)),
@@ -5069,6 +5112,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(table_from_json, table_from_json_result),
     ),
     ("std::table::to_rows", sig(to_rows)),
+    ("std::table::collect", sig(table_collect)),
     ("std::table::len", sig(table_len)),
     ("std::table::write_csv", sig(write_table)),
     ("std::table::write_parquet", sig(write_table)),
@@ -5122,6 +5166,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
             from_expected: None,
         },
     ),
+    ("std::table::map", sig(table_map)),
     ("std::io::print", sig(print)),
     ("std::io::println", sig(print)),
     ("std::io::read_stdin", sig(read_stdin)),
@@ -5604,6 +5649,9 @@ const TABLE_METHODS: &[BuiltinMethod] = &[
         "(query: Text, u: Table, v: Table, w: Table) -> Table",
     ),
     ("filter", "(keep: (row) -> Bool) -> Table"),
+    ("map", "(f: (row) -> row) -> Table"),
+    ("take", "(n: Int) -> Table"),
+    ("collect", "() -> Table"),
     ("head", "(n: Int) -> Table"),
     ("tail", "(n: Int) -> Table"),
     ("sort_by", "(column: Text) -> Table"),

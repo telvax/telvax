@@ -108,9 +108,10 @@ fn peek(e: &hir::Expr) -> Option<Place> {
 }
 
 /// The field `name` of a value.
-fn field_of(v: &Value, name: &str) -> Eval {
+fn field_of(it: &Interp, v: &Value, name: &str) -> Eval {
     match v {
         Value::Table(t) => Ok(t.column(name)?),
+        Value::LazyTable(l) => Ok(crate::table::force_table(it, l.as_ref())?.column(name)?),
         Value::Struct(s) => s
             .fields
             .iter()
@@ -178,10 +179,10 @@ pub(super) fn expr(it: &Interp, e: &hir::Expr) -> Code {
             let base_code = expr(it, base);
             match peek(base) {
                 Some(place) => Box::new(move |it, ctx| match place.get(it, ctx) {
-                    Some(v) => field_of(v, &name),
-                    None => field_of(&base_code(it, ctx)?, &name),
+                    Some(v) => field_of(it, v, &name),
+                    None => field_of(it, &base_code(it, ctx)?, &name),
                 }),
-                None => Box::new(move |it, ctx| field_of(&base_code(it, ctx)?, &name)),
+                None => Box::new(move |it, ctx| field_of(it, &base_code(it, ctx)?, &name)),
             }
         }
         ExprKind::Unary { op, expr: inner } => {
@@ -587,6 +588,16 @@ fn looping(it: &Interp, var: LocalId, iter: &hir::ForIter, body: &hir::Block) ->
                         }
                         return Ok(Value::Unit);
                     }
+                    Value::LazyTable(l) => {
+                        let t = crate::table::force_table(it, l.as_ref())?;
+                        for i in 0..t.rows() {
+                            ctx.env.insert(var, t.row(i)?);
+                            if !loop_step(&body, it, ctx)? {
+                                break;
+                            }
+                        }
+                        return Ok(Value::Unit);
+                    }
                     _ => return fail("`for` needs a Vec or a Table"),
                 };
                 // Live view: element assignments inside the loop are visible to later iterations.
@@ -616,11 +627,11 @@ fn indexing(it: &Interp, base: &hir::Expr, index: &hir::Expr) -> Code {
         {
             let i = index(it, ctx)?;
             let b = place.get(it, ctx).ok_or_else(unbound)?;
-            return super::index_value(b, i);
+            return super::index_value(it, b, i);
         }
         let b = base(it, ctx)?;
         let i = index(it, ctx)?;
-        super::index_value(&b, i)
+        super::index_value(it, &b, i)
     })
 }
 
@@ -735,7 +746,7 @@ fn method(
     if let Value::Native(Native::Llm(client)) = receiver {
         return Ok(std_impl::llm_method(it, client, name, &args)?);
     }
-    Ok(std_impl::call_method(receiver, name, args)?)
+    Ok(std_impl::call_method(receiver, name, args, Some(it))?)
 }
 
 fn structure(it: &Interp, e: &hir::Expr, name: &str, fields: &[(String, hir::Expr)]) -> Code {

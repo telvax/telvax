@@ -8,6 +8,7 @@ use arrow::array::{Array, ArrayRef, AsArray, UInt64Array};
 use arrow::compute::{cast, take_record_batch};
 use arrow::datatypes::{DataType, Int32Type, Int64Type, TimeUnit};
 
+use crate::Interp;
 use crate::RuntimeError;
 use crate::value::{GeneratorVal, Native, TableVal, TensorVal, Value};
 
@@ -64,9 +65,10 @@ fn want_texts(v: &Value) -> Result<Vec<String>, RuntimeError> {
     want_vec(v)?.iter().map(want_str).collect()
 }
 
-fn want_table(v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
+fn want_table(interp: &Interp, v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
     match v {
         Value::Table(t) => Ok(t.clone()),
+        Value::LazyTable(l) => crate::table::force_table(interp, l),
         other => err(format!("expected a Table, found {}", other.type_name())),
     }
 }
@@ -1154,7 +1156,7 @@ fn grow_forest(args: &[Value]) -> Result<Value, RuntimeError> {
     ))
 }
 
-pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     let f = name.strip_prefix("std::ml::").unwrap_or(name);
     match f {
         "lbfgs_direction" => lbfgs_direction(args),
@@ -1164,7 +1166,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         "lda_e_step" => lda_e_step(args),
         "grow_forest" => grow_forest(args),
         "split" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let share = test_size(&args[1], "split")?;
             let g = GeneratorVal::new(want_i64(&args[2])?);
             let mut order: Vec<u64> = (0..t.rows() as u64).collect();
@@ -1174,7 +1176,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
             split_pair(&t, train, order, "split")
         }
         "split_stratified" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let col = column(&t.batch, &want_str(&args[1])?, "split_stratified")?;
             let share = test_size(&args[2], "split_stratified")?;
             let g = GeneratorVal::new(want_i64(&args[3])?);
@@ -1198,7 +1200,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
             split_pair(&t, train, test, "split_stratified")
         }
         "split_by_time" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let share = test_size(&args[1], "split_by_time")?;
             let n = t.rows() as u64;
             let n_test = (share * n as f64).ceil() as u64;
@@ -1273,7 +1275,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
             }))))
         }
         "Features::fit" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let fitted = FeaturesVal::fit(
                 &t,
                 want_str(&args[1])?,
@@ -1353,13 +1355,14 @@ pub(crate) fn encoder_method(
 }
 
 pub(crate) fn features_method(
+    interp: &Interp,
     f: &FeaturesVal,
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     match name {
         "transform" => Ok(Value::Tensor(Arc::new(
-            f.transform(&*want_table(&args[0])?)?,
+            f.transform(&*want_table(interp, &args[0])?)?,
         ))),
         "names" => Ok(texts(&f.names())),
         "width" => Ok(Value::Int(f.width() as i64)),

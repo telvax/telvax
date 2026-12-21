@@ -32,7 +32,7 @@ use telvax_hir::table_ops::{JoinKind, Side};
 use telvax_hir::{Prim, Ty};
 
 use crate::interp::{Interp, RuntimeError};
-use crate::value::{StructVal, TableVal, TensorVal, Value};
+use crate::value::{LazySource, LazyTableVal, LazyTransform, StructVal, TableVal, TensorVal, Value};
 
 type Res = Result<Value, RuntimeError>;
 
@@ -611,9 +611,225 @@ pub(crate) fn conform(
     RecordBatch::try_new(schema, columns).map_err(io("building the table"))
 }
 
-fn want_table(v: &Value) -> Result<&Arc<TableVal>, RuntimeError> {
+/// Test hook: cap the bytes a lazy table may decode from its source. `None` removes the cap,
+/// which is the normal setting. The counter is per thread so parallel tests do not share it.
+pub fn set_lazy_byte_budget(bytes: Option<usize>) {
+    LAZY_BUDGET.with(|b| *b.borrow_mut() = bytes);
+    LAZY_BYTES.with(|n| n.set(0));
+}
+
+thread_local! {
+    static LAZY_BUDGET: std::cell::RefCell<Option<usize>> = const { std::cell::RefCell::new(None) };
+    static LAZY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Charge the decoded bytes of one batch to the current thread's budget.
+fn charge_batch(batch: &RecordBatch) -> Result<(), RuntimeError> {
+    LAZY_BUDGET.with(|limit| {
+        let Some(max) = *limit.borrow() else {
+            return Ok(());
+        };
+        let bytes: usize = batch.columns().iter().map(|c| c.get_buffer_memory_size()).sum();
+        let used = LAZY_BYTES.with(|n| {
+            let used = n.get().saturating_add(bytes);
+            n.set(used);
+            used
+        });
+        if used > max {
+            err(format!(
+                "lazy table memory budget exceeded: {used} bytes decoded with a limit of {max} bytes; use a smaller batch size or a bounded take"
+            ))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// The batches of a source, opened on demand. Reopening on every forcing point keeps the value
+/// re-usable and means an unforsed table holds no file handle or decoded data.
+enum LazyBatches {
+    Csv {
+        path: String,
+        reader: arrow::csv::Reader<File>,
+    },
+    #[cfg(feature = "tables")]
+    Parquet {
+        path: String,
+        reader: parquet::arrow::arrow_reader::ParquetRecordBatchReader,
+    },
+}
+
+impl LazyBatches {
+    fn open(lazy: &LazyTableVal) -> Result<Self, RuntimeError> {
+        match &lazy.source {
+            LazySource::Csv(path) => {
+                let spec = csv_spec(path, &lazy.fields)?;
+                let reader = open_csv(path, &spec, lazy.batch_rows)?;
+                Ok(Self::Csv {
+                    path: path.clone(),
+                    reader,
+                })
+            }
+            LazySource::Parquet(path) => {
+                #[cfg(feature = "tables")]
+                {
+                    let reader = open_parquet(path, lazy.batch_rows)?;
+                    Ok(Self::Parquet {
+                        path: path.clone(),
+                        reader,
+                    })
+                }
+                #[cfg(not(feature = "tables"))]
+                {
+                    let _ = (path, lazy);
+                    unavailable("Parquet")
+                }
+            }
+        }
+    }
+}
+
+impl Iterator for LazyBatches {
+    type Item = Result<RecordBatch, RuntimeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (path, next) = match self {
+            Self::Csv { path, reader } => (
+                path.as_str(),
+                reader.next().map(|r| r.map_err(|e| csv_error(path, e))),
+            ),
+            #[cfg(feature = "tables")]
+            Self::Parquet { path, reader } => (
+                path.as_str(),
+                reader.next().map(|r| r.map_err(io("reading Parquet"))),
+            ),
+        };
+        match next {
+            None => None,
+            Some(Ok(batch)) => Some(charge_batch(&batch).map(|()| batch)),
+            Some(Err(e)) => {
+                let _ = path;
+                Some(Err(e))
+            }
+        }
+    }
+}
+
+/// Apply the ordered transforms to the rows of one in-flight batch, handing each surviving row
+/// to `sink`. A `take` stops the stream as soon as its last stage has all the rows it needs.
+fn stream_lazy(
+    interp: &Interp,
+    lazy: &LazyTableVal,
+    mut sink: impl FnMut(Value),
+) -> Result<(), RuntimeError> {
+    let last_take = lazy
+        .transforms
+        .iter()
+        .rposition(|t| matches!(t, LazyTransform::Take(_)));
+    if let Some(i) = last_take
+        && let LazyTransform::Take(n) = &lazy.transforms[i]
+        && *n == 0
+    {
+        return Ok(());
+    }
+    let mut counts = vec![0usize; lazy.transforms.len()];
+    for batch in LazyBatches::open(lazy)? {
+        let batch = batch?;
+        let batch = conform(&batch, &lazy.fields)?;
+        let table = TableVal {
+            schema: lazy.schema.clone(),
+            batch,
+        };
+        for i in 0..table.rows() {
+            let mut row = table.row(i)?;
+            let mut dropped = false;
+            for (j, transform) in lazy.transforms.iter().enumerate() {
+                match transform {
+                    LazyTransform::Take(n) => {
+                        if counts[j] >= *n {
+                            dropped = true;
+                            break;
+                        }
+                        counts[j] += 1;
+                    }
+                    LazyTransform::Filter(f) => match interp.apply(f, vec![row.clone()])? {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => {
+                            dropped = true;
+                            break;
+                        }
+                        other => {
+                            return err(format!(
+                                "filter predicate returned {}",
+                                other.type_name()
+                            ));
+                        }
+                    },
+                    LazyTransform::Map(f) => {
+                        row = interp.apply(f, vec![row])?;
+                    }
+                }
+            }
+            if !dropped {
+                sink(row);
+            }
+        }
+        if let Some(i) = last_take
+            && let LazyTransform::Take(n) = &lazy.transforms[i]
+            && counts[i] >= *n
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The rows a lazy table produces, cached in the value after the first forcing point.
+pub(crate) fn lazy_rows(
+    interp: &Interp,
+    lazy: &LazyTableVal,
+) -> Result<Vec<Value>, RuntimeError> {
+    if let Some(rows) = lazy.rows.lock().unwrap().as_ref() {
+        return Ok(rows.clone());
+    }
+    let mut rows = Vec::new();
+    stream_lazy(interp, lazy, |row| rows.push(row))?;
+    *lazy.rows.lock().unwrap() = Some(rows.clone());
+    Ok(rows)
+}
+
+/// Count the surviving rows by streaming, without keeping them.
+pub(crate) fn lazy_len(interp: &Interp, lazy: &LazyTableVal) -> Result<usize, RuntimeError> {
+    if let Some(rows) = lazy.rows.lock().unwrap().as_ref() {
+        return Ok(rows.len());
+    }
+    if let Some(n) = lazy.count.lock().unwrap().as_ref() {
+        return Ok(*n);
+    }
+    let mut n = 0usize;
+    stream_lazy(interp, lazy, |_| n += 1)?;
+    *lazy.count.lock().unwrap() = Some(n);
+    Ok(n)
+}
+
+/// The only forcing point that holds the whole result as an eager table.
+pub(crate) fn force_table(
+    interp: &Interp,
+    lazy: &LazyTableVal,
+) -> Result<Arc<TableVal>, RuntimeError> {
+    let rows = lazy_rows(interp, lazy)?;
+    let batch = rows_to_batch(&lazy.fields, &rows)?;
+    Ok(Arc::new(TableVal {
+        schema: lazy.schema.clone(),
+        batch,
+    }))
+}
+
+/// Every other table operation forces a lazy table through the same path as an eager one.
+fn want_table(interp: &Interp, v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
     match v {
-        Value::Table(t) => Ok(t),
+        Value::Table(t) => Ok(t.clone()),
+        Value::LazyTable(t) => force_table(interp, t),
         other => err(format!("expected a Table, found {}", other.type_name())),
     }
 }
@@ -653,16 +869,21 @@ fn csv_header(path: &str) -> Result<Vec<String>, RuntimeError> {
     Ok(schema.fields().iter().map(|f| f.name().clone()).collect())
 }
 
-/// The rows of a CSV file in batches of at most `size` rows (not yet conformed to `fields`).
+/// What is needed to open a CSV file as batches: the declared file schema and the projection
+/// onto the columns named by the row type. Both are read from the header and the type only, so
+/// keeping a spec does not decode any data.
+#[derive(Clone)]
+struct CsvSpec {
+    schema: Arc<Schema>,
+    read_schema: Arc<Schema>,
+    projection: Option<Vec<usize>>,
+}
+
+/// The header and the row type decide the file schema and which columns are read, in any order.
 ///
-/// The columns are matched to `fields` by the names in the header, in any order, and the columns
-/// the type does not name are not read. A file whose header does not have every name of `fields`
-/// but has as many columns as `fields` is read by position, as it always was.
-fn csv_batches(
-    path: &str,
-    fields: &[(String, Ty)],
-    size: usize,
-) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeError> {
+/// A file whose header does not have every name of `fields` but has as many columns as `fields`
+/// is read by position, as it always was.
+fn csv_spec(path: &str, fields: &[(String, Ty)]) -> Result<CsvSpec, RuntimeError> {
     let header = csv_header(path)?;
     let by_name = fields.iter().all(|(n, _)| header.contains(n));
     // The columns of the file, in file order: the declared type of a column the type names, and
@@ -702,22 +923,45 @@ fn csv_batches(
         ));
     };
     let schema = Arc::new(Schema::new(file_fields));
-    let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
     let read_schema = match &projection {
         Some(p) => Arc::new(schema.project(p).map_err(io("reading CSV"))?),
         None => schema.clone(),
     };
-    let mut builder = arrow::csv::ReaderBuilder::new(schema.clone())
+    Ok(CsvSpec {
+        schema,
+        read_schema,
+        projection,
+    })
+}
+
+/// Open a CSV reader for one pass over a file. No batch is decoded until the reader is advanced.
+fn open_csv(
+    path: &str,
+    spec: &CsvSpec,
+    size: usize,
+) -> Result<arrow::csv::Reader<File>, RuntimeError> {
+    let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
+    let mut builder = arrow::csv::ReaderBuilder::new(spec.schema.clone())
         .with_header(true)
         .with_batch_size(size);
-    if let Some(p) = projection {
-        builder = builder.with_projection(p);
+    if let Some(p) = &spec.projection {
+        builder = builder.with_projection(p.clone());
     }
-    let reader = builder.build(file).map_err(io("reading CSV"))?;
+    builder.build(file).map_err(io("reading CSV"))
+}
+
+/// The rows of a CSV file in batches of at most `size` rows (not yet conformed to `fields`).
+fn csv_batches(
+    path: &str,
+    fields: &[(String, Ty)],
+    size: usize,
+) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeError> {
+    let spec = csv_spec(path, fields)?;
+    let reader = open_csv(path, &spec, size)?;
     let batches = reader
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| csv_error(path, e))?;
-    Ok((read_schema, batches))
+    Ok((spec.read_schema, batches))
 }
 
 /// A CSV error with the name of the file; Arrow's message says the column by number.
@@ -970,6 +1214,22 @@ fn write_ipc(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
         .map_err(io("writing Arrow IPC"))?;
     w.write(&t.batch).map_err(io("writing Arrow IPC"))?;
     w.finish().map_err(io("writing Arrow IPC"))
+}
+
+/// A Parquet reader for one pass over a file. Re-opening it reads the footer and the row groups
+/// on demand, never holding a batch until the reader is advanced.
+#[cfg(feature = "tables")]
+fn open_parquet(
+    path: &str,
+    size: usize,
+) -> Result<parquet::arrow::arrow_reader::ParquetRecordBatchReader, RuntimeError> {
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
+    ParquetRecordBatchReaderBuilder::try_new(file)
+        .map_err(io("reading Parquet"))?
+        .with_batch_size(size)
+        .build()
+        .map_err(io("reading Parquet"))
 }
 
 /// The rows of a Parquet file in batches of at most `size` rows, when given.
@@ -1996,17 +2256,63 @@ fn rank(t: &TableVal, schema: String, fields: &[(String, Ty)], name: &str) -> Re
     with_cells(t, schema, fields, name, &cells)
 }
 
+/// Open a lazy CSV or Parquet source. Only the header/schema is inspected; no data batch is
+/// decoded until a forcing point reads from the value.
+fn lazy_open(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Res {
+    let schema = schema_name(result, name)?;
+    let fields = fields_of(interp, &schema)?.to_vec();
+    let file = want_str(&args[0])?;
+    let batch_rows = chunk_size(&args[1])?;
+    let source = if name == "lazy_csv" {
+        csv_spec(&file, &fields)?;
+        LazySource::Csv(file.to_string())
+    } else {
+        #[cfg(feature = "tables")]
+        {
+            use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+            let f = File::open(file.as_ref()).map_err(io(&format!("cannot open `{file}`")))?;
+            let b = ParquetRecordBatchReaderBuilder::try_new(f).map_err(io("reading Parquet"))?;
+            for (n, _) in &fields {
+                if b.schema().index_of(n).is_err() {
+                    return err(format!("the file `{file}` has no column `{n}`"));
+                }
+            }
+            LazySource::Parquet(file.to_string())
+        }
+        #[cfg(not(feature = "tables"))]
+        {
+            let _ = file;
+            return unavailable("Parquet");
+        }
+    };
+    Ok(Value::LazyTable(Arc::new(LazyTableVal {
+        schema,
+        fields,
+        source,
+        batch_rows,
+        transforms: Vec::new(),
+        rows: Arc::new(std::sync::Mutex::new(None)),
+        count: Arc::new(std::sync::Mutex::new(None)),
+    })))
+}
+
 pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> Res {
     let name = path.rsplit("::").next().unwrap_or(path);
     match name {
+        "lazy_csv" | "lazy_parquet" => lazy_open(interp, name, args, result),
+        "collect" => Ok(Value::Table(want_table(interp, &args[0])?)),
         "describe" => {
             let t = match &args[0] {
-                Value::Table(t) | Value::Frame(t) => t,
+                Value::Frame(t) => t.clone(),
+                Value::Table(_) | Value::LazyTable(_) => want_table(interp, &args[0])?,
                 other => return err(format!("expected a Table, found {}", other.type_name())),
             };
-            Ok(Value::Frame(t.clone()))
+            Ok(Value::Frame(t))
         }
-        "len" => Ok(Value::Int(want_table(&args[0])?.rows() as i64)),
+        "len" => match &args[0] {
+            Value::LazyTable(t) => Ok(Value::Int(lazy_len(interp, t)? as i64)),
+            _ => Ok(Value::Int(want_table(interp, &args[0])?.rows() as i64)),
+        },
         "read_csv" | "read_parquet" | "read_ipc" => {
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
@@ -2062,7 +2368,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             ))
         }
         "split" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let size = chunk_size(&args[1])?;
             Ok(Value::vec(
                 slices(&t.batch, size)
@@ -2092,7 +2398,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             }
         }
         "write_flight" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let (url, name) = (want_str(&args[1])?, want_str(&args[2])?);
             #[cfg(feature = "flight")]
             {
@@ -2104,12 +2410,12 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 flight_unavailable()
             }
         }
-        "write_ipc" => write_ipc(want_table(&args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
-        "write_csv" => write_csv(want_table(&args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
+        "write_ipc" => write_ipc(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
+        "write_csv" => write_csv(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
         "write_parquet" => {
             #[cfg(feature = "tables")]
             {
-                write_parquet(want_table(&args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
+                write_parquet(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
             }
             #[cfg(not(feature = "tables"))]
             {
@@ -2120,11 +2426,12 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             #[cfg(feature = "tables")]
             {
                 let schema = schema_name(result, path)?;
-                let t = want_table(&args[0])?;
+                let t = want_table(interp, &args[0])?;
                 let others = args[2..]
                     .iter()
-                    .map(|a| want_table(a).map(|t| &t.batch))
+                    .map(|a| want_table(interp, a))
                     .collect::<Result<Vec<_>, _>>()?;
+                let others: Vec<&RecordBatch> = others.iter().map(|t| &t.batch).collect();
                 let out = run_sql(&t.batch, &want_str(&args[1])?, &others)?;
                 table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
             }
@@ -2178,13 +2485,35 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(schema.clone(), batch)
         }
         "to_rows" => {
-            let t = want_table(&args[0])?;
+            if let Value::LazyTable(t) = &args[0] {
+                return Ok(Value::vec(lazy_rows(interp, t)?));
+            }
+            let t = want_table(interp, &args[0])?;
             Ok(Value::vec(
                 (0..t.rows()).map(|i| t.row(i)).collect::<Result<_, _>>()?,
             ))
         }
+        "map" => {
+            if let Value::LazyTable(t) = &args[0] {
+                return Ok(Value::LazyTable(Arc::new(t.with_transform(
+                    LazyTransform::Map(args[1].clone()),
+                ))));
+            }
+            let t = want_table(interp, &args[0])?;
+            let schema = schema_name(result, path)?;
+            let fields = fields_of(interp, &schema)?;
+            let rows = (0..t.rows())
+                .map(|i| interp.apply(&args[1], vec![t.row(i)?]))
+                .collect::<Result<Vec<_>, _>>()?;
+            table(schema, rows_to_batch(fields, &rows)?)
+        }
         "filter" => {
-            let t = want_table(&args[0])?;
+            if let Value::LazyTable(t) = &args[0] {
+                return Ok(Value::LazyTable(Arc::new(t.with_transform(
+                    LazyTransform::Filter(args[1].clone()),
+                ))));
+            }
+            let t = want_table(interp, &args[0])?;
             let mut keep = Vec::with_capacity(t.rows());
             for i in 0..t.rows() {
                 match interp.apply(&args[1], vec![t.row(i)?])? {
@@ -2199,7 +2528,29 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(t.schema.clone(), batch)
         }
         "take" => {
-            let t = want_table(&args[0])?;
+            if let Value::LazyTable(t) = &args[0] {
+                let n = match &args[1] {
+                    Value::Int(n) if *n >= 0 => *n as usize,
+                    Value::Int(_) => return err("`take` needs a count that is not negative"),
+                    other => {
+                        return err(format!(
+                            "`take` needs a row count or a list of row numbers, found {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                return Ok(Value::LazyTable(Arc::new(t.with_transform(
+                    LazyTransform::Take(n),
+                ))));
+            }
+            let t = want_table(interp, &args[0])?;
+            // The count form is the lazy path too; an eager table keeps the first `n` rows.
+            if let Value::Int(n) = &args[1] {
+                let n = usize::try_from(*n)
+                    .map_err(|_| RuntimeError::new("`take` needs a count that is not negative"))?;
+                let n = n.min(t.rows());
+                return table(t.schema.clone(), t.batch.slice(0, n));
+            }
             let Value::Vec(items) = &args[1] else {
                 return err("`take` needs a list of row numbers");
             };
@@ -2221,7 +2572,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(t.schema.clone(), batch)
         }
         "sample" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let (Value::Int(n), Value::Int(seed)) = (&args[1], &args[2]) else {
                 return err("`sample` needs whole numbers for the row count and the seed");
             };
@@ -2245,7 +2596,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(t.schema.clone(), batch)
         }
         "with_column" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let name = want_str(&args[1])?;
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
@@ -2276,7 +2627,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(schema.clone(), batch)
         }
         "dropna" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let columns = want_names(&args[1])?
                 .iter()
                 .map(|name| column_of(&t.batch, name))
@@ -2289,7 +2640,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(t.schema.clone(), batch)
         }
         "head" | "tail" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let Value::Int(n) = args[1] else {
                 return err("the row count must be an integer");
             };
@@ -2300,7 +2651,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(t.schema.clone(), t.batch.slice(start, n))
         }
         "sort_by" | "sort_by_desc" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let column = want_str(&args[1])?;
             let Some(i) = t.batch.schema().index_of(&column).ok() else {
                 let names: Vec<_> = t
@@ -2327,13 +2678,13 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(t.schema.clone(), batch)
         }
         "select" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let schema = schema_name(result, path)?;
             let batch = conform(&t.batch, fields_of(interp, &schema)?)?;
             table(schema, batch)
         }
         "group_by" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let schema = schema_name(result, path)?;
             let out = group_by(&t.batch, &want_names(&args[1])?, &want_names(&args[2])?)?;
             table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
@@ -2345,8 +2696,8 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                     args.len()
                 ));
             }
-            let a = want_table(&args[0])?;
-            let b = want_table(&args[1])?;
+            let a = want_table(interp, &args[0])?;
+            let b = want_table(interp, &args[1])?;
             let keys = want_names(&args[2])?;
             let suffix = args.get(3).map(want_str).transpose()?;
             let kind = match name {
@@ -2386,7 +2737,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             if args.len() != 5 {
                 return err(format!("expected 5 arguments, found {}", args.len()));
             }
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let index = want_str(&args[1])?;
             let category = want_str(&args[2])?;
             let values = want_names(&args[3])?;
@@ -2408,7 +2759,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             if args.len() != 5 {
                 return err(format!("expected 5 arguments, found {}", args.len()));
             }
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let ids = want_names(&args[1])?;
             let values = want_names(&args[2])?;
             let variable = want_str(&args[3])?;
@@ -2427,17 +2778,17 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             )
         }
         "rolling" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let name = want_str(&args[1])?;
             let Value::Int(n) = args[2] else {
                 return err("`rolling` needs a whole number of rows");
             };
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
-            rolling(interp, t, schema, fields, &name, n, &args[3])
+            rolling(interp, &t, schema, fields, &name, n, &args[3])
         }
         "rolling_by" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let name = want_str(&args[1])?;
             let time = want_str(&args[2])?;
             let seconds = match &args[3] {
@@ -2451,10 +2802,10 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             };
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
-            rolling_by(interp, t, schema, fields, &name, &time, seconds, &args[4])
+            rolling_by(interp, &t, schema, fields, &name, &time, seconds, &args[4])
         }
         "resample" | "resample_in_zone" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let time = want_str(&args[1])?;
             let interval = want_str(&args[2])?;
             let column = want_str(&args[3])?;
@@ -2467,7 +2818,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let fields = fields_of(interp, &schema)?;
             resample(
                 interp,
-                t,
+                &t,
                 schema,
                 fields,
                 &time,
@@ -2478,7 +2829,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             )
         }
         "shift" | "diff" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let column = want_str(&args[1])?;
             let Value::Int(n) = args[2] else {
                 return err(format!("`{name}` needs a whole number of rows"));
@@ -2486,24 +2837,24 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
             if name == "shift" {
-                shift(t, schema, fields, &column, n)
+                shift(&t, schema, fields, &column, n)
             } else {
-                diff(t, schema, fields, &column, n)
+                diff(&t, schema, fields, &column, n)
             }
         }
         "cum_sum" | "rank" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let column = want_str(&args[1])?;
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
             if name == "cum_sum" {
-                cum_sum(t, schema, fields, &column)
+                cum_sum(&t, schema, fields, &column)
             } else {
-                rank(t, schema, fields, &column)
+                rank(&t, schema, fields, &column)
             }
         }
         "concat" => {
-            let (a, b) = (want_table(&args[0])?, want_table(&args[1])?);
+            let (a, b) = (want_table(interp, &args[0])?, want_table(interp, &args[1])?);
             if a.schema != b.schema {
                 return err(format!(
                     "`concat` needs two tables with the same rows, found `Table[{}]` and `Table[{}]`",

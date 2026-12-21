@@ -1172,9 +1172,24 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `\"12.5\"` becomes a `Float`, `12` a `Text`, `\"true\"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and use `pivot` when the categories are known, or `sql` when they are not.",
     ),
     f(
+        "std::table::lazy_csv",
+        "std.table.lazy_csv(path: Text, batch_rows: Int) -> Table[Row]",
+        "Opens a CSV file as a lazy table: the header is checked but no data batch is decoded until a result is asked for. The row type is the one written in the annotation, exactly as for `read_csv`, and needs `fs.read`. `batch_rows` must be at least 1. `take`, `filter` and `map` add transforms that run batch by batch; `to_rows`, `len` and `collect` force them, as does any other table operation.",
+    ),
+    f(
+        "std::table::lazy_parquet",
+        "std.table.lazy_parquet(path: Text, batch_rows: Int) -> Table[Row]",
+        "The same as `lazy_csv` for a Parquet file. The row type comes from the annotation and needs `fs.read`; batches are decoded on demand in groups of `batch_rows` rows.",
+    ),
+    f(
         "std::table::to_rows",
         "std.table.to_rows(t: Table[Row]) -> List[Row]",
-        "The rows as a list of values of the row type.",
+        "The rows as a list of values of the row type. On a lazy table this forces the stream and caches the result.",
+    ),
+    f(
+        "std::table::collect",
+        "std.table.collect(t: Table[Row]) -> Table[Row]",
+        "Joins the surviving batches of a lazy table into one eager table. This is the forcing point that holds the whole result; on an eager table it gives the table back unchanged.",
     ),
     f(
         "std::table::len",
@@ -1285,6 +1300,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::table::filter",
         "std.table.filter(t: Table[Row], keep: (Row) -> Bool) -> Table[Row]",
         "The rows for which `keep` is true.",
+    ),
+    f(
+        "std::table::map",
+        "std.table.map(t: Table[Row], f: (Row) -> Row) -> Table[Row]",
+        "Builds a new row from each row. On a lazy table the function runs as each batch is read and does not change the receiver; the result keeps the declared row type.",
     ),
     // ---- task
     f(
@@ -1832,8 +1852,8 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::table::take",
-        "std.table.take(t: Table[Row], rows: List[Int]) -> Table[Row]",
-        "The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error.",
+        "std.table.take(t: Table[Row], rows: List[Int]) -> Table[Row]\nstd.table.take(t: Table[Row], n: Int) -> Table[Row]",
+        "The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error. On a lazy table the second form keeps the first `n` surviving rows and stops reading as soon as it has them.",
     ),
     f(
         "std::time::weekday",
@@ -3647,6 +3667,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("Table", "to_rows", "See `std.table.to_rows`."),
     ("Table", "sql", "See `std.table.sql`."),
     ("Table", "filter", "See `std.table.filter`."),
+    ("Table", "map", "See `std.table.map`."),
+    ("Table", "take", "See `std.table.take`."),
+    ("Table", "collect", "See `std.table.collect`."),
     ("Table", "head", "See `std.table.head`."),
     ("Table", "tail", "See `std.table.tail`."),
     ("Table", "sort_by", "See `std.table.sort_by`."),

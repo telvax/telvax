@@ -415,6 +415,9 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "diff"
                     | "cum_sum"
                     | "rank"
+                    | "map"
+                    | "take"
+                    | "collect"
             ) =>
         {
             Some("table")
@@ -6700,7 +6703,7 @@ impl Checker {
                 | "split" | "select" | "group_by" | "to_rows" | "dropna" | "sample"
                 | "with_column" | "left_join" | "inner_join" | "right_join" | "pivot" | "melt"
                 | "rolling" | "rolling_by" | "resample" | "resample_in_zone" | "shift" | "diff"
-                | "cum_sum" | "rank" => Ty::Unknown,
+                | "cum_sum" | "rank" | "map" | "take" | "collect" => Ty::Unknown,
                 "is_empty" => Ty::Fn(vec![], Box::new(Ty::bool())),
                 "len" => Ty::Fn(vec![], Box::new(Ty::Prim(Prim::U64))),
                 _ => {

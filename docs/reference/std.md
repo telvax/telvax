@@ -1476,13 +1476,37 @@ std.table.from_json(values: List[Value]) -> Table[Row]
 
 A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `"12.5"` becomes a `Float`, `12` a `Text`, `"true"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and use `pivot` when the categories are known, or `sql` when they are not.
 
+#### `std.table.lazy_csv`
+
+```text
+std.table.lazy_csv(path: Text, batch_rows: Int) -> Table[Row]
+```
+
+Opens a CSV file as a lazy table: the header is checked but no data batch is decoded until a result is asked for. The row type is the one written in the annotation, exactly as for `read_csv`, and needs `fs.read`. `batch_rows` must be at least 1. `take`, `filter` and `map` add transforms that run batch by batch; `to_rows`, `len` and `collect` force them, as does any other table operation.
+
+#### `std.table.lazy_parquet`
+
+```text
+std.table.lazy_parquet(path: Text, batch_rows: Int) -> Table[Row]
+```
+
+The same as `lazy_csv` for a Parquet file. The row type comes from the annotation and needs `fs.read`; batches are decoded on demand in groups of `batch_rows` rows.
+
 #### `std.table.to_rows`
 
 ```text
 std.table.to_rows(t: Table[Row]) -> List[Row]
 ```
 
-The rows as a list of values of the row type.
+The rows as a list of values of the row type. On a lazy table this forces the stream and caches the result.
+
+#### `std.table.collect`
+
+```text
+std.table.collect(t: Table[Row]) -> Table[Row]
+```
+
+Joins the surviving batches of a lazy table into one eager table. This is the forcing point that holds the whole result; on an eager table it gives the table back unchanged.
 
 #### `std.table.len`
 
@@ -1663,6 +1687,14 @@ std.table.filter(t: Table[Row], keep: (Row) -> Bool) -> Table[Row]
 
 The rows for which `keep` is true.
 
+#### `std.table.map`
+
+```text
+std.table.map(t: Table[Row], f: (Row) -> Row) -> Table[Row]
+```
+
+Builds a new row from each row. On a lazy table the function runs as each batch is read and does not change the receiver; the result keeps the declared row type.
+
 #### `std.table.rolling`
 
 ```text
@@ -1731,9 +1763,10 @@ Replaces the named column with the rank of its value among the non-null values, 
 
 ```text
 std.table.take(t: Table[Row], rows: List[Int]) -> Table[Row]
+std.table.take(t: Table[Row], n: Int) -> Table[Row]
 ```
 
-The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error.
+The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error. On a lazy table the second form keeps the first `n` surviving rows and stops reading as soon as it has them.
 
 ### `frame`
 
@@ -4197,6 +4230,9 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `to_rows() -> List[row]` | See `std.table.to_rows`. |
 | `sql(query: Text, u: Table, v: Table, w: Table) -> Table` | See `std.table.sql`. |
 | `filter(keep: (row) -> Bool) -> Table` | See `std.table.filter`. |
+| `map(f: (row) -> row) -> Table` | See `std.table.map`. |
+| `take(n: Int) -> Table` | See `std.table.take`. |
+| `collect() -> Table` | See `std.table.collect`. |
 | `head(n: Int) -> Table` | See `std.table.head`. |
 | `tail(n: Int) -> Table` | See `std.table.tail`. |
 | `sort_by(column: Text) -> Table` | See `std.table.sort_by`. |
