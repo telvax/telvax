@@ -443,6 +443,7 @@ fn lower_fn<'c>(cx: &Cx<'c, '_>, f: &hir::FnDef) -> Result<melior::ir::Operation
             format!("the native backend does not support {what} yet"),
         )
         .with_note(format!("in function `{}`", f.name))
+        .with_note(format!("construct: {what}"))
     };
     if f.is_async {
         return Err(unsupported("`async fn`".to_string()));
@@ -566,6 +567,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             format!("the native backend does not support {what} yet"),
         )
         .with_note(format!("in function `{}`", self.func.name))
+        .with_note(format!("construct: {what}"))
     }
 
     fn flat(&self, ty: &Ty, span: &Span) -> Result<Vec<Type<'c>>, Diagnostic> {

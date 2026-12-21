@@ -45,3 +45,29 @@ fn ptx_needs_llvm() {
     let (ok, _, err) = emit("ptx");
     assert!(!ok && err.contains("needs LLVM"), "{err}");
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn build_reports_the_unsupported_construct() {
+    let dir = std::env::temp_dir().join(format!("telvax-report-{}-{}", std::process::id(), line!()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unsupported.tvx");
+    let src = r#"
+fn f(x: Result[i32, Text]) -> i32:
+    1
+
+fn main() -> i32:
+    f(Ok(1))
+"#;
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(TELVAX)
+        .args(["build", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("native build refused"), "{err}");
+    assert!(err.contains("in `f`") && err.contains("Result"), "{err}");
+    assert!(err.contains("unsupported.tvx:2"), "{err}");
+}
