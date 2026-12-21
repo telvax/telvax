@@ -317,6 +317,47 @@ fn take_rows(t: &OnnxValue, rows: &[i64]) -> Result<Value, RuntimeError> {
     Ok(value(OnnxValue { shape, data }))
 }
 
+/// The input budget of one default `run_batch` call: about 16 MB of f32 values. Chunking below
+/// this keeps the stack and the split small; see `auto_chunk` (#581).
+#[allow(dead_code)]
+const CHUNK_BUDGET_FLOATS: usize = 16 * 1024 * 1024 / std::mem::size_of::<f32>();
+
+/// The chunk size picked when `run_batch` is given no hint: rows whose f32 inputs add up to about
+/// `CHUNK_BUDGET_FLOATS`, clamped to 32..=128 and never more than the batch. A 160x160x3 image is
+/// 76,800 f32 values, so the budget gives 54 rows per call; a batch smaller than that stays one
+/// call. This is a starting point, not a promise about a particular model: `run_batch(t, chunk)`
+/// overrides it (#581).
+#[allow(dead_code)]
+fn auto_chunk(n_rows: usize, row_floats: usize) -> usize {
+    if n_rows == 0 {
+        return 1;
+    }
+    let ideal = (CHUNK_BUDGET_FLOATS / row_floats.max(1)).max(1);
+    ideal.clamp(32, 128).min(n_rows)
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::auto_chunk;
+
+    #[test]
+    fn auto_chunk_stays_in_the_32_to_128_starting_range() {
+        // A 160x160x3 image (76,800 f32 values): about 16 MB per call gives 54 rows.
+        assert_eq!(auto_chunk(5000, 160 * 160 * 3), 54);
+        // Tiny rows would give a huge ideal chunk; the upper bound keeps dispatch amortised.
+        assert_eq!(auto_chunk(5000, 4), 128);
+        // A row bigger than the whole budget falls back to the lower bound.
+        assert_eq!(auto_chunk(5000, 2_000_000), 32);
+    }
+
+    #[test]
+    fn auto_chunk_never_uses_more_than_the_batch() {
+        assert_eq!(auto_chunk(10, 160 * 160 * 3), 10);
+        assert_eq!(auto_chunk(1, 4), 1);
+        assert_eq!(auto_chunk(0, 4), 1);
+    }
+}
+
 #[cfg(not(any(feature = "onnx", feature = "onnx-dynamic")))]
 pub use disabled::*;
 #[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
@@ -913,6 +954,103 @@ mod enabled {
         }
     }
 
+    /// Join the first output of consecutive chunks along the first dimension, so a chunked
+    /// `run_batch` gives the same rows in the same order as one call over the whole batch (#581).
+    fn concat_outputs(values: &[OnnxValue]) -> Result<OnnxValue, RuntimeError> {
+        let Some(first) = values.first() else {
+            return err("OnnxModel.run_batch: the model produced no output");
+        };
+        if first.shape.is_empty() {
+            return err("OnnxModel.run_batch: the output has no batch dimension");
+        }
+        let data = match &first.data {
+            Data::F32(_) | Data::F32Shared(_) => {
+                let mut joined = Vec::new();
+                for v in values {
+                    let Some(s) = v.f32_slice() else {
+                        return err("OnnxModel.run_batch: a chunk output is not float32");
+                    };
+                    joined.extend_from_slice(s);
+                }
+                Data::F32(Arc::new(joined))
+            }
+            Data::I64(_) => {
+                let mut joined = Vec::new();
+                for v in values {
+                    let Data::I64(s) = &v.data else {
+                        return err("OnnxModel.run_batch: chunk outputs have different types");
+                    };
+                    joined.extend_from_slice(s);
+                }
+                Data::I64(Arc::new(joined))
+            }
+            Data::Bool(_) => {
+                let mut joined = Vec::new();
+                for v in values {
+                    let Data::Bool(s) = &v.data else {
+                        return err("OnnxModel.run_batch: chunk outputs have different types");
+                    };
+                    joined.extend_from_slice(s);
+                }
+                Data::Bool(Arc::new(joined))
+            }
+        };
+        let mut shape = first.shape.clone();
+        if let Some(d) = shape.first_mut() {
+            *d = values
+                .iter()
+                .map(|v| v.shape.first().copied().unwrap_or(0))
+                .sum();
+        }
+        Ok(OnnxValue { shape, data })
+    }
+
+    #[cfg(test)]
+    mod concat_tests {
+        use super::*;
+
+        #[test]
+        fn chunk_outputs_join_back_into_one_value() {
+            let a = OnnxValue {
+                shape: vec![2, 2],
+                data: Data::F32(Arc::new(vec![1.0, 2.0, 3.0, 4.0])),
+            };
+            let b = OnnxValue {
+                shape: vec![1, 2],
+                data: Data::F32(Arc::new(vec![5.0, 6.0])),
+            };
+            let joined = concat_outputs(&[a, b]).expect("concat should work");
+            assert_eq!(joined.shape, vec![3, 2]);
+            assert_eq!(joined.f32_slice().unwrap(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        }
+
+        #[test]
+        fn chunk_outputs_keep_int_and_bool_data() {
+            let a = OnnxValue {
+                shape: vec![2],
+                data: Data::I64(Arc::new(vec![1, 2])),
+            };
+            let b = OnnxValue {
+                shape: vec![1],
+                data: Data::I64(Arc::new(vec![3])),
+            };
+            let joined = concat_outputs(&[a, b]).expect("concat should work");
+            assert_eq!(joined.shape, vec![3]);
+            assert!(matches!(&joined.data, Data::I64(v) if v.as_slice() == [1, 2, 3]));
+
+            let a = OnnxValue {
+                shape: vec![1],
+                data: Data::Bool(Arc::new(vec![true])),
+            };
+            let b = OnnxValue {
+                shape: vec![1],
+                data: Data::Bool(Arc::new(vec![false])),
+            };
+            let joined = concat_outputs(&[a, b]).expect("concat should work");
+            assert!(matches!(&joined.data, Data::Bool(v) if v.as_slice() == [true, false]));
+        }
+    }
+
     pub fn model_method(m: &ModelVal, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         match name {
             "inputs" => Ok(io_list(&m.inputs)),
@@ -950,8 +1088,9 @@ mod enabled {
                 })
             }
             "run_batch" => {
-                // A batch is one ONNX Runtime call: the tensor keeps its batch dimension, and the
-                // output rows keep the order of the images that made them.
+                // A batch is one or more ONNX Runtime calls over consecutive rows of the tensor.
+                // The output rows keep the order of the images that made them whichever chunk was
+                // used (#581).
                 let Value::Tensor(t) = &args[0] else {
                     return err(format!(
                         "OnnxModel.run_batch takes a Tensor[f32, ..], found {}",
@@ -964,15 +1103,41 @@ mod enabled {
                         t.dtype()
                     ));
                 };
-                let shape: Vec<i64> = t.shape.iter().map(|d| *d as i64).collect();
+                let n_rows = t.shape.first().copied().unwrap_or(0);
+                let row_floats: usize = t.shape.iter().skip(1).product();
+                if n_rows.saturating_mul(row_floats) != slice.len() {
+                    return err(format!(
+                        "OnnxModel.run_batch: the tensor has {} shape and {} value(s)",
+                        t.shape
+                            .iter()
+                            .map(usize::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        slice.len()
+                    ));
+                }
+                let chunk = match args.get(1) {
+                    None => auto_chunk(n_rows, row_floats),
+                    Some(v) => {
+                        let c = crate::std_impl::want_i64(v)?;
+                        if c < 0 {
+                            return err(
+                                "OnnxModel.run_batch: chunk is 0 for one call, or a positive number of rows",
+                            );
+                        }
+                        if c == 0 { n_rows } else { (c as usize).min(n_rows) }
+                    }
+                };
                 let Some((name, _, _)) = m.inputs.first() else {
                     return err("OnnxModel.run_batch: the model has no input");
                 };
-                let input = TensorRef::from_array_view((shape, slice))
-                    .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
                 let mut session = m.session.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(
-                    match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
+                if chunk >= n_rows {
+                    // The whole batch in one call: the fastest path for a small batch.
+                    let shape: Vec<i64> = t.shape.iter().map(|d| *d as i64).collect();
+                    let input = TensorRef::from_array_view((shape, slice))
+                        .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
+                    Ok(match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
                         Ok(outputs) => match outputs.iter().next() {
                             Some((name, v)) => match from_ort(name, &v) {
                                 Ok(t) => ok(value(t)),
@@ -983,8 +1148,43 @@ mod enabled {
                             )),
                         },
                         Err(e) => fail(Value::str(format!("the model failed: {e}"))),
-                    },
-                )
+                    })
+                } else {
+                    // Consecutive chunks, one call each; their first outputs are joined back into
+                    // one value so the caller sees the same result as a single call.
+                    let mut outputs = Vec::new();
+                    for start in (0..n_rows).step_by(chunk) {
+                        let end = (start + chunk).min(n_rows);
+                        let part = &slice[start * row_floats..end * row_floats];
+                        let mut shape = t.shape.clone();
+                        if let Some(d) = shape.first_mut() {
+                            *d = end - start;
+                        }
+                        let shape: Vec<i64> = shape.iter().map(|d| *d as i64).collect();
+                        let input = TensorRef::from_array_view((shape, part))
+                            .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
+                        match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
+                            Ok(ran) => match ran.iter().next() {
+                                Some((out_name, v)) => match from_ort(out_name, &v) {
+                                    Ok(out) => outputs.push(out),
+                                    Err(e) => return Ok(fail(Value::str(e))),
+                                },
+                                None => {
+                                    return Ok(fail(Value::str(
+                                        "OnnxModel.run_batch: the model produced no output",
+                                    )));
+                                }
+                            },
+                            Err(e) => {
+                                return Ok(fail(Value::str(format!("the model failed: {e}"))));
+                            }
+                        }
+                    }
+                    Ok(match concat_outputs(&outputs) {
+                        Ok(out) => ok(value(out)),
+                        Err(e) => fail(Value::str(e.to_string())),
+                    })
+                }
             }
             _ => err(format!("OnnxModel has no method `{name}`")),
         }

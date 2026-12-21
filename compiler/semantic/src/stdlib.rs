@@ -1703,9 +1703,15 @@ fn onnx_run(args: &[Ty]) -> Result<Ty, String> {
     Ok(result_of(inputs, s()))
 }
 
-/// `OnnxModel.run_batch(t)`: one Runtime call for a tensor whose first dimension is the batch.
+/// `OnnxModel.run_batch(t, chunk?)`: one Runtime call per chunk of rows, with a hint or an
+/// automatically picked chunk size (#581).
 fn onnx_run_batch(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!(
+            "expected 1 or 2 argument(s), found {}",
+            args.len()
+        ));
+    }
     match want_tensor(args, 0)? {
         Some((elem, _)) if !matches!(elem, Ty::Prim(Prim::F32)) => {
             return Err(format!(
@@ -1714,6 +1720,9 @@ fn onnx_run_batch(args: &[Ty]) -> Result<Ty, String> {
         }
         None => return Ok(result_of(Ty::Unknown, s())),
         _ => {}
+    }
+    if args.len() == 2 {
+        want_int(args, 1)?;
     }
     Ok(result_of(onnx_value(), s()))
 }

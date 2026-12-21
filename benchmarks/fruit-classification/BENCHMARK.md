@@ -42,6 +42,33 @@ Python / Telvax total-time ratio then: **2.34x**.
 
 - Match: **yes**. 25/25 predictions and all four metrics identical.
 
+## Batch size: one call vs chunks (#581)
+
+The 50/25 generated split above is too small to show the batch-size trade-off. Reported on the full Kaggle fruit
+classification dataset (5000 train / 200 valid / 100 test images, frozen CNN backbone, script-mode pipeline) with the
+Telvax `large` build:
+
+| Inference strategy | Telvax large |
+|---|---|
+| one `run` per image | 9.109 s |
+| one `run_batch` of 5000 | 18.408 s |
+| `run_batch` in chunks of 64 | 5.717 s |
+
+One call over 5000 images was **2x slower** than per-image `run`: stacking 5000 tensors and splitting the flat output
+dominated the saved dispatch. Chunking fixes the stack, and `OnnxValue.rows(width)` removes the interpreter's
+`floats()` + `slice` loop as well. Machines and models differ, so 32-128 rows per call is a starting range, not a fixed
+value: `run_batch(t)` now picks a chunk from the tensor shape (about 16 MB of f32 input per call, clamped to 32-128),
+`run_batch(t, 64)` sets it explicitly, and `run_batch(t, 0)` keeps the old one-call behaviour.
+
+To measure it on the generated dataset on your machine (one discarded warm-up and the median of 5 runs per size, with
+a check that every size returns the same rows):
+
+```sh
+cd benchmarks/fruit-classification
+python prepare.py
+telvax run bench_batch.tvx main
+```
+
 ## Reproduce
 
 ```sh
