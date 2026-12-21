@@ -313,9 +313,9 @@ enum Kind {
 fn kind(t: &Token) -> Kind {
     use Token::*;
     match t {
-        Import | From | Use | Fn | Async | Await | Let | Var | Enum | Trait | Extend | Match | Case
-        | Return | Break | Continue | Pass | If | Elif | Else | For | In | Is | While | And
-        | Or | Not => Kind::Keyword,
+        Import | From | Use | Fn | Async | Await | Let | Var | Enum | Trait | Extend | Match
+        | Case | Return | Break | Continue | Pass | If | Elif | Else | For | In | Is | While
+        | And | Or | Not => Kind::Keyword,
         True | False | Int(_) | Float(_) | Str(_) | TStr(_) | RStr(_) | FStr(_) | FTStr(_)
         | Ellipsis => Kind::Literal,
         Ident(_) => Kind::Word,

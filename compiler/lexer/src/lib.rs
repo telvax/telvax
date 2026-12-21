@@ -515,7 +515,10 @@ mod tests {
 
     #[test]
     fn keywords_vs_identifiers() {
-        assert_eq!(flat("use std.time.*"), [Use, Ident("std"), Dot, Ident("time"), Dot, Star]);
+        assert_eq!(
+            flat("use std.time.*"),
+            [Use, Ident("std"), Dot, Ident("time"), Dot, Star]
+        );
         assert_eq!(flat("fn define"), [Fn, Ident("define")]);
         assert_eq!(
             flat("def class type lambda mut"),

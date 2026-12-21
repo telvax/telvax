@@ -337,6 +337,20 @@ fn f(s: Text) -> Text:
 "#,
             "method",
         ),
+        (
+            r#"
+fn f(t: Timestamp) -> Timestamp:
+    t + std.time.duration(5.0)
+"#,
+            "std::time::add",
+        ),
+        (
+            r#"
+fn f(d: Date) -> Date:
+    d + 1
+"#,
+            "std::time::add_days",
+        ),
     ];
     for (src, needle) in cases {
         let h = hir(src);

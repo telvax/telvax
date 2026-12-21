@@ -738,9 +738,15 @@ fn wildcard_imports() {
         assert!(i.wildcard, "{i:?}");
         assert!(i.group.is_empty());
     }
-    let Item::Import(first) = &p.items[0] else { panic!() };
+    let Item::Import(first) = &p.items[0] else {
+        panic!()
+    };
     assert_eq!(
-        first.path.iter().map(|s| s.node.as_str()).collect::<Vec<_>>(),
+        first
+            .path
+            .iter()
+            .map(|s| s.node.as_str())
+            .collect::<Vec<_>>(),
         vec!["std", "time"]
     );
     // A wildcard needs the star: `use std.time` is not an import.

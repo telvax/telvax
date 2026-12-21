@@ -762,59 +762,62 @@ impl Checker {
                                     local: &ast::Ident,
                                     full: Vec<String>,
                                     from_wildcard: bool| {
-                        let joined = full.join("::");
-                        let is_std = full.first().is_some_and(|f| f == "std");
-                        if is_std && full.get(1).is_some_and(|m| m == "string") {
-                            // `import std.string` or `import std.string.join`.
-                            let path = if full.len() == 3 {
-                                full.clone()
-                            } else {
-                                vec!["std".into(), "string".into(), "...".into()]
-                            };
-                            this.std_in_edition(&path, &name.span);
-                        }
-                        let known = stdlib::function(&joined).is_some()
-                            || stdlib::is_type(&joined)
-                            || stdlib::is_module(&joined);
-                        if is_std && !known {
-                            this.err(name.span.clone(), format!("unresolved import `{joined}`"));
-                        }
-                        if let Some(previous) = this.import_origins.get(&local.node) {
-                            let first = this
-                                .imports
-                                .get(&local.node)
-                                .map(|p| p.join("::"))
-                                .unwrap_or_default();
-                            let same_item = this.imports.get(&local.node) == Some(&full);
-                            let agreed_wildcard = from_wildcard
-                                || this.import_from_wildcard.contains(&local.node);
-                            if same_item && agreed_wildcard {
-                                if from_wildcard {
-                                    this.import_from_wildcard.insert(local.node.clone());
-                                }
-                                return;
+                    let joined = full.join("::");
+                    let is_std = full.first().is_some_and(|f| f == "std");
+                    if is_std && full.get(1).is_some_and(|m| m == "string") {
+                        // `import std.string` or `import std.string.join`.
+                        let path = if full.len() == 3 {
+                            full.clone()
+                        } else {
+                            vec!["std".into(), "string".into(), "...".into()]
+                        };
+                        this.std_in_edition(&path, &name.span);
+                    }
+                    let known = stdlib::function(&joined).is_some()
+                        || stdlib::is_type(&joined)
+                        || stdlib::is_module(&joined);
+                    if is_std && !known {
+                        this.err(name.span.clone(), format!("unresolved import `{joined}`"));
+                    }
+                    if let Some(previous) = this.import_origins.get(&local.node) {
+                        let first = this
+                            .imports
+                            .get(&local.node)
+                            .map(|p| p.join("::"))
+                            .unwrap_or_default();
+                        let same_item = this.imports.get(&local.node) == Some(&full);
+                        let agreed_wildcard =
+                            from_wildcard || this.import_from_wildcard.contains(&local.node);
+                        if same_item && agreed_wildcard {
+                            if from_wildcard {
+                                this.import_from_wildcard.insert(local.node.clone());
                             }
-                            this.diags.push(
-                                Diagnostic::error(
-                                    name.span.clone(),
-                                    format!(
-                                        "the name `{}` is imported from both `{first}` and `{joined}`",
-                                        local.node
-                                    ),
-                                )
-                                .with_label(previous.clone(), format!("first imported from `{first}`"))
-                                .with_label(name.span.clone(), format!("imported again from `{joined}`")),
-                            );
+                            return;
                         }
-                        this.import_origins
-                            .insert(local.node.clone(), name.span.clone());
-                        this.imports.insert(local.node.clone(), full.clone());
-                        out.imports.push(full);
-                        out.import_spans.push(local.span.clone());
-                        if from_wildcard {
-                            this.import_from_wildcard.insert(local.node.clone());
-                        }
-                    };
+                        this.diags.push(
+                            Diagnostic::error(
+                                name.span.clone(),
+                                format!(
+                                    "the name `{}` is imported from both `{first}` and `{joined}`",
+                                    local.node
+                                ),
+                            )
+                            .with_label(previous.clone(), format!("first imported from `{first}`"))
+                            .with_label(
+                                name.span.clone(),
+                                format!("imported again from `{joined}`"),
+                            ),
+                        );
+                    }
+                    this.import_origins
+                        .insert(local.node.clone(), name.span.clone());
+                    this.imports.insert(local.node.clone(), full.clone());
+                    out.imports.push(full);
+                    out.import_spans.push(local.span.clone());
+                    if from_wildcard {
+                        this.import_from_wildcard.insert(local.node.clone());
+                    }
+                };
                 if i.wildcard {
                     // `use std.time.*` is the list of items declared directly in the module. It
                     // is expanded here, so the rest of the checker sees only named imports and a
@@ -831,20 +834,20 @@ impl Checker {
                             members.insert(member.to_string());
                         }
                     }
-                    let at = i
-                        .path
-                        .last()
-                        .cloned()
-                        .unwrap_or_else(|| ast::Ident {
-                            node: base.last().cloned().unwrap_or_default(),
-                            span: i.span.clone(),
-                        });
+                    let at = i.path.last().cloned().unwrap_or_else(|| ast::Ident {
+                        node: base.last().cloned().unwrap_or_default(),
+                        span: i.span.clone(),
+                    });
                     if members.is_empty() {
                         self.err(
                             at.span.clone(),
                             format!(
                                 "unresolved wildcard import `{}.*`",
-                                i.path.iter().map(|s| s.node.as_str()).collect::<Vec<_>>().join(".")
+                                i.path
+                                    .iter()
+                                    .map(|s| s.node.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(".")
                             ),
                         );
                     }
@@ -3104,7 +3107,10 @@ impl Checker {
             self.diags.push(
                 Diagnostic::error(
                     name.span.clone(),
-                    format!("`{}` is imported from `{path}` and bound here as a local", name.node),
+                    format!(
+                        "`{}` is imported from `{path}` and bound here as a local",
+                        name.node
+                    ),
                 )
                 .with_label(imported_at, format!("imported from `{path}`")),
             );
@@ -7525,6 +7531,152 @@ impl Checker {
         )
     }
 
+    /// The diagnostic for an operator that is not defined for a pair of time types. The message
+    /// names both operands so the fix is clear.
+    fn time_operator_error(
+        &mut self,
+        span: &Span,
+        symbol: &str,
+        lt: &Ty,
+        rt: &Ty,
+        note: &str,
+    ) -> hir::Expr {
+        self.diags.push(
+            Diagnostic::error(
+                span.clone(),
+                format!("cannot apply `{symbol}` to `{lt}` and `{rt}`"),
+            )
+            .with_note(note),
+        );
+        Self::mk(hir::ExprKind::Error, Ty::Unknown, span)
+    }
+
+    /// Operators on `Date`, `Timestamp` and `Duration` (RFC 0040), lowered to std calls like
+    /// tensor operators. `None` leaves an expression with no time type to the ordinary rules.
+    fn time_operator(
+        &mut self,
+        op: ast::BinOp,
+        l: hir::Expr,
+        r: hir::Expr,
+        span: &Span,
+    ) -> Option<hir::Expr> {
+        use ast::BinOp::*;
+        let (lt, rt) = (self.resolve(&l.ty), self.resolve(&r.ty));
+        let is_date = |t: &Ty| *t == Ty::Prim(Prim::Date);
+        let is_stamp = |t: &Ty| *t == Ty::Prim(Prim::Timestamp);
+        let is_duration = |t: &Ty| matches!(t, Ty::Named(n) if n == "Duration");
+        let is_int = |t: &Ty| {
+            matches!(t, Ty::Prim(p) if p.is_int())
+                || matches!(t, Ty::IntVar(_) | Ty::Unknown | Ty::Never)
+        };
+        if !(is_date(&lt)
+            || is_stamp(&lt)
+            || is_duration(&lt)
+            || is_date(&rt)
+            || is_stamp(&rt)
+            || is_duration(&rt))
+        {
+            return None;
+        }
+        let symbol = match op {
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            Div => "/",
+            Rem => "%",
+            Lt => "<",
+            LtEq => "<=",
+            Gt => ">",
+            GtEq => ">=",
+            Eq => "==",
+            NotEq => "!=",
+            And => "&&",
+            Or => "||",
+            BitAnd => "&",
+            BitOr => "|",
+            BitXor => "^",
+            Shl => "<<",
+            Shr => ">>",
+        };
+        // ISO 8601 text of the same shape sorts chronologically; a `Duration` sorts by its
+        // seconds. The interpreter already compares both as values.
+        if matches!(op, Lt | LtEq | Gt | GtEq | Eq | NotEq) {
+            let same = (is_date(&lt) && is_date(&rt))
+                || (is_stamp(&lt) && is_stamp(&rt))
+                || (is_duration(&lt) && is_duration(&rt));
+            if same {
+                return Some(Self::mk(
+                    hir::ExprKind::Binary {
+                        op,
+                        lhs: Box::new(l),
+                        rhs: Box::new(r),
+                    },
+                    Ty::bool(),
+                    span,
+                ));
+            }
+            return Some(self.time_operator_error(
+                span,
+                symbol,
+                &lt,
+                &rt,
+                "compare values of the same time type",
+            ));
+        }
+        match op {
+            Add | Sub => {
+                // `date + n` and `date - n` take a whole number of days.
+                if (is_date(&lt) && is_int(&rt)) || (is_date(&rt) && is_int(&lt)) {
+                    let (date, days) = if is_date(&lt) { (l, r) } else { (r, l) };
+                    let days = if op == Sub {
+                        let ty = days.ty.clone();
+                        Self::mk(
+                            hir::ExprKind::Unary {
+                                op: ast::UnOp::Neg,
+                                expr: Box::new(days),
+                            },
+                            ty,
+                            span,
+                        )
+                    } else {
+                        days
+                    };
+                    return Some(self.std_call_expr("time", "add_days", vec![date, days], span));
+                }
+                if is_stamp(&lt) && is_duration(&rt) {
+                    let name = if op == Add { "add" } else { "sub" };
+                    return Some(self.std_call_expr("time", name, vec![l, r], span));
+                }
+                if is_duration(&lt) && is_stamp(&rt) && op == Add {
+                    return Some(self.std_call_expr("time", "add", vec![r, l], span));
+                }
+                if is_duration(&lt) && is_duration(&rt) {
+                    let name = if op == Add {
+                        "duration_add"
+                    } else {
+                        "duration_sub"
+                    };
+                    return Some(self.std_call_expr("time", name, vec![l, r], span));
+                }
+                Some(self.time_operator_error(
+                    span,
+                    symbol,
+                    &lt,
+                    &rt,
+                    "add whole days to a `Date` with `date + 1`; add a `Duration` to a `Timestamp`; \
+                     two `Duration`s add or subtract",
+                ))
+            }
+            _ => Some(self.time_operator_error(
+                span,
+                symbol,
+                &lt,
+                &rt,
+                "only `+`, `-`, comparisons and equality are defined for time values",
+            )),
+        }
+    }
+
     fn binary(
         &mut self,
         op: ast::BinOp,
@@ -7550,6 +7702,10 @@ impl Checker {
             if is_tensor(&lt) || is_tensor(&rt) {
                 return self.tensor_operator(op, l, r, span);
             }
+        }
+        // Operators on `Date`, `Timestamp` and `Duration` are overloads lowered to std calls.
+        if let Some(out) = self.time_operator(op, l.clone(), r.clone(), span) {
+            return out;
         }
         // `"ab" * 3` repeats a text and `xs + ys` joins two lists.
         {
