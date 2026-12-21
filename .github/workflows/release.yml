@@ -166,9 +166,10 @@ jobs:
           name: telvax-${{ matrix.target }}
           path: telvax-*${{ matrix.target }}.tar.gz*
 
-  # The Windows build is experimental (nothing has run on a real Windows machine until `verify-windows`) and the
-  # slowest one, 23 to 39 minutes. `publish` does not wait for it: the release goes out with the other systems,
-  # and `publish-windows` adds these files to it when this job succeeds. A failure here does not fail the run.
+  # The Windows build has been exercised on physical Windows 11 machines (install.ps1, run, tvpm, serve) and is
+  # no longer called experimental. It is still the slowest one, 23 to 39 minutes. `publish` does not wait for it:
+  # the release goes out with the other systems, and `publish-windows` adds these files to it when this job
+  # succeeds. A failure here does not fail the run.
   build-windows:
     needs: plan
     if: needs.plan.outputs.publish == 'true'
