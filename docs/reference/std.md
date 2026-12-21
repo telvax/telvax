@@ -2367,6 +2367,202 @@ std.ml.Features.fit(train: Table[Row], target: Text, numeric: List[Text], catego
 
 Learns, from the training rows only, how a row becomes the input of a model: each `numeric` column standardized with its training mean and deviation (a `Date` or `Timestamp` as seconds since 1970, a `Bool` as 1 or 0), then each `categorical` column one-hot with its training classes. `target` names the column the model predicts; giving it as a feature is an error, since the model would read its answer. A column with missing values is an error.
 
+### `nn`
+
+Training small networks on `Tensor[f32, ..]`: a reverse-mode tape, layers, losses, SGD and Adam. Shapes are checked before the program runs; a trained model is a tuple of tensors that `std.model` can save.
+
+#### `std.nn.Tape.new`
+
+```text
+std.nn.Tape.new() -> Tape
+```
+
+A fresh recording for one training step. Create one inside the loop: its nodes and gradients are dropped at the end of the iteration.
+
+#### `std.nn.bind`
+
+```text
+std.nn.bind(tape: Tape, name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Registers a parameter under `name`, so `backward` accumulates its gradient and an optimizer can update it. Returns the tensor unchanged.
+
+#### `std.nn.init`
+
+```text
+std.nn.init(seed: Int, salt: Int) -> Tensor[f32, ..]
+```
+
+Deterministic initial weights of the annotated shape, from xoshiro256** seeded with `(seed, salt)` and scaled by the fan-in. The same seed and salt always give the same tensor.
+
+#### `std.nn.linear`
+
+```text
+std.nn.linear(tape: Tape, x: Tensor[f32, N, I], weight: Tensor[f32, I, O], bias: Tensor[f32, O]) -> Tensor[f32, N, O]
+```
+
+The Linear layer: `x @ weight + bias`. The inner dimension of the weight must be the number of columns of `x`; the bias must have the output shape. Both operands are recorded.
+
+#### `std.nn.add`
+
+```text
+std.nn.add(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Elementwise sum, recorded for autodiff. The two shapes must agree.
+
+#### `std.nn.sub`
+
+```text
+std.nn.sub(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Elementwise difference, recorded for autodiff.
+
+#### `std.nn.mul`
+
+```text
+std.nn.mul(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Elementwise product, recorded for autodiff.
+
+#### `std.nn.matmul`
+
+```text
+std.nn.matmul(tape: Tape, a: Tensor[f32, M, K], b: Tensor[f32, K, N]) -> Tensor[f32, M, N]
+```
+
+Matrix product, recorded for autodiff. `[M, K] x [K]` is allowed too.
+
+#### `std.nn.scale`
+
+```text
+std.nn.scale(tape: Tape, a: Tensor[f32, ..], factor: Float) -> Tensor[f32, ..]
+```
+
+Multiplies every element by a constant, recording the operation.
+
+#### `std.nn.relu`
+
+```text
+std.nn.relu(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Rectified linear activation, recorded for autodiff.
+
+#### `std.nn.sigmoid`
+
+```text
+std.nn.sigmoid(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Logistic activation, recorded for autodiff.
+
+#### `std.nn.tanh`
+
+```text
+std.nn.tanh(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Hyperbolic tangent activation, recorded for autodiff.
+
+#### `std.nn.softmax`
+
+```text
+std.nn.softmax(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Softmax over the last axis, recorded with its Jacobian-vector product.
+
+#### `std.nn.sum`
+
+```text
+std.nn.sum(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Sums all elements into a scalar tensor; its gradient broadcasts back.
+
+#### `std.nn.mean`
+
+```text
+std.nn.mean(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Averages all elements into a scalar tensor.
+
+#### `std.nn.mse`
+
+```text
+std.nn.mse(tape: Tape, prediction: Tensor[f32, ..], target: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Mean squared error, reduced to a scalar and recorded for autodiff.
+
+#### `std.nn.bce`
+
+```text
+std.nn.bce(tape: Tape, probability: Tensor[f32, ..], target: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Binary cross entropy from probabilities in (0, 1), clamped for numerical stability.
+
+#### `std.nn.cross_entropy`
+
+```text
+std.nn.cross_entropy(tape: Tape, logits: Tensor[f32, N, C], labels: Tensor[f32, N]) -> Tensor[f32, 1]
+```
+
+Softmax cross entropy from logits and class indices, recorded for autodiff.
+
+#### `std.nn.backward`
+
+```text
+std.nn.backward(tape: Tape, loss: Tensor[f32, 1]) -> Grads
+```
+
+Runs the reverse pass and stores one gradient per parameter name. The loss must have been computed on this tape.
+
+#### `std.nn.grad`
+
+```text
+std.nn.grad(grads: Grads, name: Text) -> Tensor[f32, ..]
+```
+
+A gradient by parameter name, with the shape from the annotated result. `grads.get(name)` is the same call without a shape check.
+
+#### `std.nn.param`
+
+```text
+std.nn.param(tape: Tape, name: Text) -> Tensor[f32, ..]
+```
+
+The current value of a parameter after `step`, with the shape from the annotated result. Use it to carry weights into the next loop iteration.
+
+#### `std.nn.SGD.new`
+
+```text
+std.nn.SGD.new(learning_rate: Float) -> SGD
+```
+
+Plain stochastic gradient descent: `parameter -= learning_rate * gradient`.
+
+#### `std.nn.Adam.new`
+
+```text
+std.nn.Adam.new(learning_rate: Float, beta1: Float, beta2: Float, epsilon: Float) -> Adam
+```
+
+Adam with bias correction. Moments are kept in the optimizer, so a fresh tape does not reset them. `beta1` and `beta2` must be in [0, 1) and `epsilon` positive.
+
+#### `std.nn.step`
+
+```text
+std.nn.step(optimizer: SGD | Adam, tape: Tape) -> None
+```
+
+Applies the gradients of the last `backward` to the parameters of `tape`. `optimizer.step(tape)` is the same call.
+
 ### `sparse`
 
 `Sparse`, a matrix of `f32` where only the values that are not zero are stored (compressed sparse rows), for text features and other wide data.
@@ -3549,6 +3745,40 @@ Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything l
 | `names() -> List[Text]` | The name of each column of `transform`: the numeric features, then `column=class` for each class of each categorical one. |
 | `width() -> Int` | How many columns `transform` gives. |
 | `target() -> Text` | The column the model predicts. |
+
+### `std.nn.Tape`
+
+Made by `std.nn.Tape.new()`: the operations of one training step, the named parameters and their gradients. Create a new tape each iteration of the training loop.
+
+| Method | What it does |
+|---|---|
+| `bind(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]` | Registers a parameter under `name` and returns it unchanged. The same call as `std.nn.bind(tape, name, value)`. |
+| `backward(loss: Tensor[f32, 1]) -> Grads` | Runs the reverse pass from `loss` and returns the gradients of the parameters. |
+| `param(name: Text) -> Tensor[f32, ..]` | The current value of a parameter, after the last optimizer step. The function form `std.nn.param` also checks the annotated shape. |
+
+### `std.nn.Grads`
+
+Made by `backward`: a gradient for each parameter of the tape, read by name with `get` or `std.nn.grad`.
+
+| Method | What it does |
+|---|---|
+| `get(name: Text) -> Tensor[f32, ..]` | The gradient of a parameter by name. The function form `std.nn.grad` also checks the annotated shape. |
+
+### `std.nn.SGD`
+
+Made by `std.nn.SGD.new(rate)`: plain stochastic gradient descent.
+
+### `std.nn.Adam`
+
+Made by `std.nn.Adam.new(rate, beta1, beta2, epsilon)`: Adam with bias correction and moments kept between steps.
+
+### `std.nn.Optimizer`
+
+Either `std.nn.SGD` or `std.nn.Adam`; both have `step(tape)`.
+
+| Method | What it does |
+|---|---|
+| `step(tape: Tape) -> None` | Applies the gradients recorded on the tape to its parameters. Adam keeps its moments in the optimizer. |
 
 ### `std.onnx.OnnxModel`
 

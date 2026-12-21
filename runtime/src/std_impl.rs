@@ -873,6 +873,12 @@ pub(crate) fn call_function(
     if path.starts_with("std::ml::") {
         return crate::ml::call(path, &args);
     }
+    if path.starts_with("std::nn::") {
+        if path.ends_with("::SGD::new") || path.ends_with("::Adam::new") {
+            return crate::nn::new_opt(path, &args);
+        }
+        return crate::nn::call(path, &args, result);
+    }
     if let Some(f) = path.strip_prefix("std::onnx::")
         && matches!(f, "ints" | "floats" | "from_tensor")
     {
@@ -3712,6 +3718,9 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),
         Value::Native(Native::Features(f)) => crate::ml::features_method(f, name, &args),
+        Value::Native(Native::NnTape(_))
+        | Value::Native(Native::NnOptimizer(_))
+        | Value::Native(Native::NnGrad(_)) => crate::nn::method(receiver, name, &args),
         Value::Native(Native::Generator(g)) => match name {
             "int" => {
                 let (low, high) = (want_i64(&args[0])?, want_i64(&args[1])?);

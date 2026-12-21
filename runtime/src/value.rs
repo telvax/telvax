@@ -1208,6 +1208,12 @@ pub enum Native {
     LabelEncoder(Arc<crate::ml::EncoderVal>),
     /// `std.ml.Features`, fitted on a training table.
     Features(Arc<crate::ml::FeaturesVal>),
+    /// `std.nn.Tape`: the recorded operations of one training step.
+    NnTape(Arc<crate::nn::NnTape>),
+    /// `std.nn.SGD` or `std.nn.Adam`.
+    NnOptimizer(Arc<crate::nn::NnOptimizer>),
+    /// Grads returned by `backward`, keyed by parameter name.
+    NnGrad(Arc<crate::nn::NnGrad>),
     /// The answer to a request of `std.http.client`.
     HttpResponse(Arc<HttpResponseVal>),
     /// A file of a form (`req.uploads()`).
