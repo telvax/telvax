@@ -472,6 +472,176 @@ def test_device_tensors_cannot_enter_cpu_functions(prog):
         prog.call("tsum", FakeCudaArray(shape=(4,)))
 
 
+# ---- DLPack on device buffers ---------------------------------------------------------------
+
+
+class _DLDevice(ctypes.Structure):
+    _fields_ = [("device_type", ctypes.c_int), ("device_id", ctypes.c_int)]
+
+
+class _DLDataType(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint8), ("bits", ctypes.c_uint8), ("lanes", ctypes.c_uint16)]
+
+
+class _DLTensor(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device", _DLDevice),
+        ("ndim", ctypes.c_int),
+        ("dtype", _DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+class _DLManagedTensorVersioned(ctypes.Structure):
+    _fields_ = [
+        ("major", ctypes.c_uint32),
+        ("minor", ctypes.c_uint32),
+        ("manager_ctx", ctypes.c_void_p),
+        ("deleter", ctypes.c_void_p),
+        ("flags", ctypes.c_uint64),
+        ("dl_tensor", _DLTensor),
+    ]
+
+
+_FAKE_CAPSULE_KEEPALIVE = []
+_CAPI.PyCapsule_New.restype = ctypes.py_object
+_CAPI.PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+
+
+def c_contiguous_strides(shape):
+    out = [1] * len(shape)
+    for i in range(len(shape) - 2, -1, -1):
+        out[i] = out[i + 1] * shape[i + 1]
+    return tuple(out)
+
+
+def fake_device_capsule(device_type=13, device_id=1, dtype=(2, 32, 1), shape=(2, 3),
+                        strides=None, ptr=0x1000, flags=0, name=b"dltensor_versioned"):
+    """A real PyCapsule over a C struct with a device `DLTensor`, no GPU needed.
+
+    The deleter is null, so the adopted capsule simply releases our own holder.
+    """
+    shape_buf = (ctypes.c_int64 * len(shape))(*shape)
+    stride_values = c_contiguous_strides(shape) if strides is None else strides
+    stride_buf = (ctypes.c_int64 * len(stride_values))(*stride_values)
+    tensor = _DLTensor(
+        data=ctypes.c_void_p(ptr),
+        device=_DLDevice(device_type, device_id),
+        ndim=len(shape),
+        dtype=_DLDataType(*dtype),
+        shape=shape_buf,
+        strides=stride_buf,
+        byte_offset=0,
+    )
+    managed = _DLManagedTensorVersioned(1, 0, None, None, flags, tensor)
+    capsule = _CAPI.PyCapsule_New(
+        ctypes.cast(ctypes.pointer(managed), ctypes.c_void_p).value, name, None
+    )
+    # The capsule only holds a raw pointer; keep the Python allocations alive.
+    _FAKE_CAPSULE_KEEPALIVE.extend([managed, shape_buf, stride_buf])
+    return capsule
+
+
+def test_device_dlpack_capsule_import_is_zero_copy():
+    cap = fake_device_capsule(ptr=0x1000, device_id=2, shape=(2, 3))
+    d = telvax.from_dlpack(cap)
+    assert isinstance(d, telvax.DeviceTensor), "a CUDA capsule stays on the device"
+    assert d.device_ptr == 0x1000 and d.shape == (2, 3) and d.typestr == "<f4"
+    assert d.device_id == 2 and d.dtype == "float32"
+    assert d.__dlpack_device__() == (13, 2), "kDLCUDA and the producer's device id"
+    assert telvax.Tensor.from_dlpack(fake_device_capsule()).device_ptr == 0x1000
+
+    # Re-export: the capsule's data pointer is the device pointer, not a host one.
+    out = d.__dlpack__()
+    assert capsule_data_ptr(out) == d.device_ptr
+    assert _CAPI.PyCapsule_GetName(out) == b"dltensor_versioned"
+    legacy = d.__dlpack__(max_version=(0, 9))
+    assert _CAPI.PyCapsule_GetName(legacy) == b"dltensor"
+    assert capsule_data_ptr(legacy) == d.device_ptr
+    del out, legacy
+    gc.collect()  # unconsumed capsules free their holder, not the device buffer
+
+
+def test_device_dlpack_capsule_honours_readonly_and_rejects_copy():
+    d = telvax.from_dlpack(fake_device_capsule(flags=1))
+    assert d.readonly
+    out = d.__dlpack__()
+    managed = ctypes.cast(
+        _CAPI.PyCapsule_GetPointer(out, b"dltensor_versioned"),
+        ctypes.POINTER(_DLManagedTensorVersioned),
+    ).contents
+    assert managed.flags & 1, "the read-only bit survives the round trip"
+    with pytest.raises(telvax.TelvaxError, match="device copy"):
+        d.__dlpack__(copy=True)
+    with pytest.raises(telvax.TelvaxError, match="copy=True"):
+        telvax.from_dlpack(fake_device_capsule(), copy=True)
+    with pytest.raises(BufferError, match="device tensor is on device"):
+        d.__dlpack__(dl_device=(13, 9))
+
+
+def test_device_dlpack_capsule_rejects_bad_dtype_layout_and_device():
+    with pytest.raises(telvax.TelvaxError, match="unsupported DLPack dtype"):
+        telvax.from_dlpack(fake_device_capsule(dtype=(5, 64, 1)))  # complex64
+    with pytest.raises(telvax.TelvaxError, match="C-contiguous"):
+        telvax.from_dlpack(fake_device_capsule(strides=(1, 2)))
+    with pytest.raises(telvax.TelvaxError, match="not CPU or CUDA"):
+        telvax.from_dlpack(fake_device_capsule(device_type=18))
+    with pytest.raises(telvax.TelvaxError, match="null data pointer"):
+        telvax.from_dlpack(fake_device_capsule(ptr=0))
+    # Legacy kDLGPU (2) is accepted too, and reported as the modern kDLCUDA (13).
+    d = telvax.from_dlpack(fake_device_capsule(device_type=2))
+    assert d.__dlpack_device__() == (13, 1)
+
+
+def cuda_torch():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device available")
+    return torch
+
+
+def test_torch_cuda_dlpack_round_trip_is_pointer_equal():
+    torch = cuda_torch()
+    x = torch.arange(6, dtype=torch.float32, device="cuda").reshape(2, 3)
+    d = telvax.from_dlpack(x)
+    assert isinstance(d, telvax.DeviceTensor)
+    assert d.device_ptr == x.data_ptr(), "torch -> DeviceTensor, no host copy"
+    assert d.shape == (2, 3) and d.dtype == "float32"
+    assert d.__dlpack_device__() == (13, x.device.index or 0)
+    assert capsule_data_ptr(d.__dlpack__()) == x.data_ptr()
+
+    y = torch.from_dlpack(d)
+    assert y.data_ptr() == d.device_ptr == x.data_ptr(), "DeviceTensor -> torch, no copy"
+    assert y.shape == (2, 3) and y.dtype == torch.float32
+    y[0, 0] = 42.0
+    torch.cuda.synchronize()
+    assert x[0, 0].item() == 42.0, "one buffer: a write on one side is visible on the other"
+    del y
+    gc.collect()
+    torch.cuda.synchronize()
+    assert x[0, 0].item() == 42.0
+
+
+def test_torch_cuda_device_capsule_outlives_the_producer():
+    torch = cuda_torch()
+    x = torch.tensor([1.0, 2.0, 3.0, 4.0], dtype=torch.float32, device="cuda")
+    src_ptr = x.data_ptr()
+    d = telvax.from_dlpack(x.__dlpack__())
+    assert isinstance(d, telvax.DeviceTensor) and d.device_ptr == src_ptr
+    del x
+    gc.collect()
+    torch.cuda.synchronize()
+    # The producer and its capsule are gone; the owner still keeps the buffer.
+    y = torch.from_dlpack(d)
+    assert y.data_ptr() == src_ptr
+    y[0] = 7.0
+    torch.cuda.synchronize()
+    assert y[0].item() == 7.0
+
+
 # ---- overhead -------------------------------------------------------------------------------
 
 

@@ -190,8 +190,18 @@ its destructor frees it, while a consumer that adopts it renames it to `used_dlt
 `used_dltensor` and calls the deleter itself, so the buffer is freed exactly once. An imported
 capsule keeps the producer's buffer alive until the last Telvax reference is gone, even if the
 producer drops its own array or capsule right after the import.
-Only CPU, C-contiguous tensors are exchanged: a device capsule raises instead of being copied to
-the host, and `__dlpack__(stream=...)` is not supported on the CPU.
+Only C-contiguous tensors are exchanged. On the CPU a `kDLCPU` capsule is adopted as a `Tensor`;
+`__dlpack__(stream=...)` is refused there (`BufferError`). A CUDA capsule (`kDLGPU` or `kDLCUDA`)
+is instead adopted as a `DeviceTensor`: the device pointer, shape, dtype and device id are kept
+as-is, and the producer's managed tensor becomes a strong owner, so the buffer is not copied to
+the host. `torch.from_dlpack(d)` then gets the same pointer back from `DeviceTensor.__dlpack__`,
+which exports a writable versioned device capsule with the matching device id. As on the CPU there
+is one buffer, so writes are shared, and the owner keeps the memory alive until both the Telvax
+tensor and any consumer are done with it. Telvax runs no GPU kernels and does not synchronise
+streams (a consumer's `stream` is accepted and ignored), so the producer owns stream ordering.
+NumPy and JAX only take the CPU path; unsupported dtypes, non-contiguous layouts, other device
+types and `copy=True` on a device are refused with clear errors rather than copied through the
+host.
 
 `std.table.read_csv(path)`, `read_parquet` and `read_ipc` need the result type to be written down
 (`let t: Table[Row] = ...`), as do `std.tensor.zeros()`, `from_vec` and `reshape`.

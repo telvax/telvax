@@ -7,7 +7,8 @@
 //!   `__array_interface__`, so PyArrow, Polars, NumPy, PyTorch and JAX exchange data with Telvax
 //!   without copying.
 //! * `DeviceTensor` carries a GPU buffer described by `__cuda_array_interface__` (PyTorch, CuPy,
-//!   Numba, ...) through Telvax by pointer, again without copying.
+//!   Numba, ...) or a CUDA DLPack capsule through Telvax by pointer, again without copying, and
+//!   re-exports it through both protocols.
 //! * Scalars cross the boundary by value; calling a Telvax function costs a few microseconds.
 
 mod convert;
@@ -185,11 +186,12 @@ fn load(path: &str, live: bool) -> PyResult<Program> {
     build(&source, path, live)
 }
 
-/// Imports a DLPack capsule (or an object with `__dlpack__()`) as a zero-copy `Tensor`.
+/// Imports a DLPack capsule (or an object with `__dlpack__()`) without copying:
+/// a CPU capsule yields a `Tensor`, a CUDA capsule a `DeviceTensor`.
 #[pyfunction]
 #[pyo3(signature = (obj, *, copy = None))]
-fn from_dlpack(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: Option<bool>) -> PyResult<tensor::Tensor> {
-    dlpack::import(py, obj, dlpack::copy_flag(copy))
+fn from_dlpack(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: Option<bool>) -> PyResult<Py<PyAny>> {
+    dlpack::import_any(py, obj, dlpack::copy_flag(copy))
 }
 
 #[pyfunction]
@@ -204,6 +206,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<tensor::Tensor>()?;
     m.add_class::<tables::Table>()?;
     m.add_class::<cuda::DeviceTensor>()?;
+    m.add_class::<dlpack::DlpackOwner>()?;
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add_function(wrap_pyfunction!(load, m)?)?;
     m.add_function(wrap_pyfunction!(from_dlpack, m)?)?;
