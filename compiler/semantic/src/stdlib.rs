@@ -3364,6 +3364,22 @@ fn frame_rows_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(json_value_ty()))
 }
 
+/// `std.frame.from_image_dir(path, classes?, limit?)`. Labels come from the immediate folder name
+/// of `path/<class>/*.jpg` (RFC 0045, #588).
+fn frame_from_image_dir_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() >= 2 {
+        want(args, 1, &vec_of(s()))?;
+    }
+    if args.len() >= 3 {
+        want_int(args, 2)?;
+    }
+    Ok(result_of(Ty::Frame, s()))
+}
+
 fn frame_column_check(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_frame(args, 0)?;
@@ -4910,6 +4926,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::frame::to_json", sig(frame_to_json_check)),
     ("std::frame::columns", sig(frame_columns_check)),
     ("std::frame::read_csv", sig(frame_read_csv_check)),
+    ("std::frame::from_image_dir", sig(frame_from_image_dir_check)),
     ("std::frame::rows", sig(frame_rows_check)),
     ("std::frame::column", sig(frame_column_check)),
     (

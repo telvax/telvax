@@ -1102,6 +1102,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. The optional `columns` states the header the file must have; when the first row is data instead of a header, the `Err` names those columns and the row that was found, instead of failing later on a missing field. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.",
     ),
     f(
+        "std::frame::from_image_dir",
+        "std.frame.from_image_dir(path: Text, classes?: List[Text], limit?: Int) -> Result[Frame, Text]",
+        "A frame of `file,label` rows from `path/<class>/*.jpg` (RFC 0045): the label is the name of the class's immediate folder, and `file` is the path passed to `std.image.load`. Without `classes`, every immediate subdirectory is a class, with names and files sorted for a reproducible order; with it, only those folders are read, in that order, and a missing one is an `Err`. `limit` caps the files taken per class (`0`, the default, means all; negative is an `Err`). Files ending in `.jpg`, `.jpeg` or `.png` (case-insensitive) are included; other files and deeper levels are skipped. A flat layout gives an `Err` explaining the expected folder layout. Needs `fs.read`.",
+    ),
+    f(
         "std::frame::rows",
         "std.frame.rows(frame: Frame) -> List[Value]",
         "One dynamic JSON object per row, keyed by column name (RFC 0034). A field is read with `row.get(\"name\").unwrap().as_text().unwrap()`; wrong types and missing fields give an empty `Option`. Needs no capability.",
