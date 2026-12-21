@@ -127,8 +127,9 @@ buffer is allocated, and the producer's memory stays alive while the
 `DeviceTensor` (or a consumer that adopted its own capsule) needs it. Writes
 through either side are visible on the other. `DeviceTensor.__dlpack__` exports
 a writable `dltensor_versioned` capsule over the same device pointer (legacy
-`dltensor` on request), with a device id matching `__dlpack_device__`; a
-`kDLGPU` producer is normalised to `kDLCUDA` when re-exported.
+`dltensor` on request), with a device id matching `__dlpack_device__`. Producers
+using either `kDLGPU` or `kDLCUDA` are re-exported as `kDLGPU` (2), the device
+value CUDA consumers accept on both the legacy and the versioned path.
 
 Telvax has no GPU kernels and does not synchronise streams: a `stream` passed
 to `DeviceTensor.__dlpack__` is accepted for protocol compatibility and

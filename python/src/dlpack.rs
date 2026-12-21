@@ -697,7 +697,7 @@ fn import_device(py: Python<'_>, capsule: Bound<'_, PyCapsule>, meta: ImportMeta
         meta.address,
         meta.shape,
         typestr,
-        K_DL_CUDA, // kDLGPU (2) is a legacy alias; re-export the modern kDLCUDA (13)
+        K_DL_GPU, // the legacy CUDA value is accepted by every current DLPack consumer
         meta.device_id,
         meta.readonly,
         owner,
@@ -732,10 +732,11 @@ pub fn device(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
     PyTuple::new(py, [K_DL_CPU, 0])
 }
 
-/// `(13, id)`: `kDLCUDA` and the device id from the producer's capsule, so
-/// `torch.from_dlpack()` can pick the right CUDA stream before exporting.
-pub fn device_cuda(py: Python<'_>, device_id: i32) -> PyResult<Bound<'_, PyTuple>> {
-    PyTuple::new(py, [K_DL_CUDA, device_id])
+/// `(2, id)`: `kDLGPU` and the device id from the producer's capsule. This is
+/// the alias CUDA consumers understand on both the legacy and versioned paths;
+/// they match it to the device value in our exported capsule.
+pub fn device_gpu(py: Python<'_>, device_id: i32) -> PyResult<Bound<'_, PyTuple>> {
+    PyTuple::new(py, [K_DL_GPU, device_id])
 }
 
 /// `copy=None` (the default) and `copy=False` both mean zero-copy; `True` copies.

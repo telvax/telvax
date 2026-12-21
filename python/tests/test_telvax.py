@@ -551,7 +551,7 @@ def test_device_dlpack_capsule_import_is_zero_copy():
     assert isinstance(d, telvax.DeviceTensor), "a CUDA capsule stays on the device"
     assert d.device_ptr == 0x1000 and d.shape == (2, 3) and d.typestr == "<f4"
     assert d.device_id == 2 and d.dtype == "float32"
-    assert d.__dlpack_device__() == (13, 2), "kDLCUDA and the producer's device id"
+    assert d.__dlpack_device__() == (2, 2), "kDLGPU and the producer's device id"
     assert telvax.Tensor.from_dlpack(fake_device_capsule()).device_ptr == 0x1000
 
     # Re-export: the capsule's data pointer is the device pointer, not a host one.
@@ -591,9 +591,9 @@ def test_device_dlpack_capsule_rejects_bad_dtype_layout_and_device():
         telvax.from_dlpack(fake_device_capsule(device_type=18))
     with pytest.raises(telvax.TelvaxError, match="null data pointer"):
         telvax.from_dlpack(fake_device_capsule(ptr=0))
-    # Legacy kDLGPU (2) is accepted too, and reported as the modern kDLCUDA (13).
-    d = telvax.from_dlpack(fake_device_capsule(device_type=2))
-    assert d.__dlpack_device__() == (13, 1)
+    # The modern kDLCUDA (13) is accepted too, and re-exported as kDLGPU (2).
+    d = telvax.from_dlpack(fake_device_capsule(device_type=13))
+    assert d.__dlpack_device__() == (2, 1)
 
 
 def cuda_torch():
@@ -610,7 +610,7 @@ def test_torch_cuda_dlpack_round_trip_is_pointer_equal():
     assert isinstance(d, telvax.DeviceTensor)
     assert d.device_ptr == x.data_ptr(), "torch -> DeviceTensor, no host copy"
     assert d.shape == (2, 3) and d.dtype == "float32"
-    assert d.__dlpack_device__() == (13, x.device.index or 0)
+    assert d.__dlpack_device__() == (2, x.device.index or 0)
     assert capsule_data_ptr(d.__dlpack__()) == x.data_ptr()
 
     y = torch.from_dlpack(d)

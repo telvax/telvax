@@ -100,7 +100,7 @@ impl DeviceTensor {
             readonly,
             stream,
             version,
-            device_type: dlpack::K_DL_CUDA,
+            device_type: dlpack::K_DL_GPU,
             device_id,
             owner: obj.clone().unbind(),
         })
@@ -227,10 +227,10 @@ impl DeviceTensor {
         dlpack::export_device(py, self, versioned, copy.unwrap_or(false))
     }
 
-    /// `(kDLCUDA, device id)`: consumers check this before asking for a
-    /// capsule, and pick the matching CUDA stream.
+    /// `(kDLGPU, device id)`: consumers check this before asking for a
+    /// capsule; it matches the device value in the exported capsule.
     fn __dlpack_device__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        dlpack::device_cuda(py, self.device_id)
+        dlpack::device_gpu(py, self.device_id)
     }
 
     /// Whether the elements are densely packed in C order.
