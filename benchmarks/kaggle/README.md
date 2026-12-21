@@ -1,7 +1,8 @@
 # Kaggle benchmark
 
 `compare.py` times the same CSV through a typed Telvax table and through Python baselines, with the
-median of 5 runs after one discarded warm-up. The standard-library baseline always runs; the pandas
+median of 5 runs after one discarded warm-up; it also prints the min and max of those runs so the
+spread is visible. The standard-library baseline always runs; the pandas
 baseline is added automatically when pandas is installed. It needs only `python3` and a release
 `telvax` binary, so it can be checked on any machine:
 
