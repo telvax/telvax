@@ -2294,6 +2294,96 @@ fn lazy_open(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Res {
         rows: Arc::new(std::sync::Mutex::new(None)),
         count: Arc::new(std::sync::Mutex::new(None)),
     })))
+
+}
+
+/// A typed column reduction. `sum` returns the field's integer or float type; `mean` always a
+/// float. Nulls are skipped, and an empty or all-null nullable column gives `None`, as the
+/// interpreter's `group_by` reduction does.
+fn reduce_scalar(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Res {
+    let t = want_table(interp, &args[0])?;
+    let column = want_str(&args[1])?;
+    let names: Vec<_> = t
+        .batch
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    let idx = t.batch.schema().index_of(&column).map_err(|_| {
+        RuntimeError::new(format!(
+            "`{name}` has no column `{column}`; the columns are {}",
+            names.join(", ")
+        ))
+    })?;
+    let field = t.batch.schema().field(idx).clone();
+    let col = t.batch.column(idx).clone();
+    let nullable = field.is_nullable();
+    let dt = col.data_type().clone();
+    if !matches!(
+        dt,
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64
+    ) {
+        return err(format!(
+            "`{name}` needs a numeric column, found `{column}` of type `{dt}`"
+        ));
+    }
+    let is_mean = name == "mean";
+    let wrap = |v: Value| {
+        if matches!(result, Ty::Option(_)) {
+            Value::some(v)
+        } else {
+            v
+        }
+    };
+    let none = || {
+        if matches!(result, Ty::Option(_)) {
+            Value::none()
+        } else if is_mean {
+            Value::Float(0.0)
+        } else {
+            Value::Int(0)
+        }
+    };
+    if is_mean || matches!(dt, DataType::Float32 | DataType::Float64) {
+        let casted = cast(&col, &DataType::Float64).map_err(io("reducing"))?;
+        let v = casted.as_any().downcast_ref::<Float64Array>().expect("f64");
+        let (mut total, mut n) = (0.0f64, 0usize);
+        for x in v.iter().flatten() {
+            total += x;
+            n += 1;
+        }
+        if n == 0 {
+            return Ok(none());
+        }
+        let value = if is_mean { total / n as f64 } else { total };
+        Ok(wrap(Value::Float(value)))
+    } else {
+        let casted = cast(&col, &DataType::Int64).map_err(io("reducing"))?;
+        let v = casted.as_any().downcast_ref::<Int64Array>().expect("i64");
+        let (mut total, mut n) = (0i128, 0usize);
+        for x in v.iter().flatten() {
+            total += i128::from(x);
+            n += 1;
+        }
+        if n == 0 {
+            return Ok(none());
+        }
+        let out = i64::try_from(total).map_err(|_| {
+            RuntimeError::new(format!("the sum of `{column}` does not fit in an Int"))
+        })?;
+        let _ = nullable;
+        Ok(wrap(Value::Int(out)))
+    }
 }
 
 pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> Res {
@@ -2301,6 +2391,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
     match name {
         "lazy_csv" | "lazy_parquet" => lazy_open(interp, name, args, result),
         "collect" => Ok(Value::Table(want_table(interp, &args[0])?)),
+        "sum" | "mean" => reduce_scalar(interp, name, args, result),
         "describe" => {
             let t = match &args[0] {
                 Value::Frame(t) => t.clone(),

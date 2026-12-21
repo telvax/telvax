@@ -4087,6 +4087,34 @@ fn to_rows(args: &[Ty]) -> Result<Ty, String> {
     })
 }
 
+/// `std.table.sum(t, column)` and `std.table.mean(t, column)`: the result type comes from the
+/// annotation, and defaults to `Int` for `sum` and `Float` for `mean`.
+fn table_reduce_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn numeric_expected(name: &str, fallback: Ty, expected: &Ty) -> Result<Ty, String> {
+    match expected {
+        Ty::Unknown => Ok(fallback),
+        Ty::Option(inner) if matches!(&**inner, Ty::Prim(p) if p.is_numeric()) => {
+            Ok(expected.clone())
+        }
+        Ty::Prim(p) if p.is_numeric() => Ok(expected.clone()),
+        other => Err(format!("`{name}` needs a numeric result, found `{other}`")),
+    }
+}
+
+fn sum_expected(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    numeric_expected("sum", int(), expected)
+}
+
+fn mean_expected(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    numeric_expected("mean", Ty::Prim(Prim::F64), expected)
+}
+
 fn table_len(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want_table(args, 0)?;
@@ -5114,6 +5142,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::table::to_rows", sig(to_rows)),
     ("std::table::collect", sig(table_collect)),
     ("std::table::len", sig(table_len)),
+    (
+        "std::table::sum",
+        sig_expected(table_reduce_check, sum_expected),
+    ),
+    (
+        "std::table::mean",
+        sig_expected(table_reduce_check, mean_expected),
+    ),
     ("std::table::write_csv", sig(write_table)),
     ("std::table::write_parquet", sig(write_table)),
     ("std::table::write_ipc", sig(write_table)),

@@ -165,6 +165,10 @@ fn result_ty(name: &str, defs: &[StructDef]) -> Result<Ty, RuntimeError> {
     Ok(match name {
         "#frame" => Ty::Frame,
         "#unit" => Ty::Unit,
+        "#int" => Ty::Prim(Prim::I64),
+        "#float" => Ty::Prim(Prim::F64),
+        "#int?" => Ty::Option(Box::new(Ty::Prim(Prim::I64))),
+        "#float?" => Ty::Option(Box::new(Ty::Prim(Prim::F64))),
         other => {
             let i: usize = other
                 .parse()
@@ -1000,11 +1004,58 @@ pub unsafe extern "C" fn tv_nt_call(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_nt_i64(h: *const c_void) -> i64 {
     match unsafe { borrow(h) } {
+        Ok(Value::Enum(e)) if e.name == "Option" => match e.fields.first() {
+            Some(Value::Int(i)) => *i,
+            _ => 0,
+        },
         Ok(Value::Int(i)) => i,
         Ok(other) => {
             set_error(format!("expected an Int, found {}", other.type_name()));
             0
         }
+        Err(e) => {
+            set_error(e);
+            0
+        }
+    }
+}
+
+/// The floating-point result inside a handle, for reductions such as `std.table.mean`.
+///
+/// # Safety
+///
+/// `h` must be a live handle pointer returned by this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tv_nt_f64(h: *const c_void) -> f64 {
+    match unsafe { borrow(h) } {
+        Ok(Value::Enum(e)) if e.name == "Option" => match e.fields.first() {
+            Some(Value::Float(x)) => *x,
+            Some(Value::Int(i)) => *i as f64,
+            _ => f64::NAN,
+        },
+        Ok(Value::Float(x)) => x,
+        Ok(Value::Int(i)) => i as f64,
+        Ok(other) => {
+            set_error(format!("expected a Float, found {}", other.type_name()));
+            f64::NAN
+        }
+        Err(e) => {
+            set_error(e);
+            f64::NAN
+        }
+    }
+}
+
+/// Whether the handle holds a null scalar (`None`), for nullable reductions.
+///
+/// # Safety
+///
+/// `h` must be a live handle pointer returned by this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tv_nt_is_null(h: *const c_void) -> i32 {
+    match unsafe { borrow(h) } {
+        Ok(Value::Enum(e)) if e.name == "Option" && e.variant == "None" => 1,
+        Ok(_) => 0,
         Err(e) => {
             set_error(e);
             0

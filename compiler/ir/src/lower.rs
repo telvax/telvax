@@ -357,6 +357,8 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
     if cx.state.table.get() {
         let ptr = cx.ptr();
         let i64t = cx.i(64);
+        let i32t = cx.i(32);
+        let f64t = Type::float64(ctx);
         let usz = i64t;
         let abi = [
             (
@@ -365,6 +367,8 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
                 vec![ptr],
             ),
             ("tv_nt_i64", vec![ptr], vec![i64t]),
+            ("tv_nt_f64", vec![ptr], vec![f64t]),
+            ("tv_nt_is_null", vec![ptr], vec![i32t]),
             ("tv_nt_clone", vec![ptr], vec![ptr]),
             ("tv_nt_drop", vec![ptr], vec![]),
             ("tv_nt_error", vec![ptr, usz], vec![usz]),
@@ -2439,6 +2443,14 @@ pub fn jit_call_with(
         engine.register_symbol(
             "tv_nt_i64",
             addr(telvax_runtime::native_table::tv_nt_i64 as *const ()),
+        );
+        engine.register_symbol(
+            "tv_nt_f64",
+            addr(telvax_runtime::native_table::tv_nt_f64 as *const ()),
+        );
+        engine.register_symbol(
+            "tv_nt_is_null",
+            addr(telvax_runtime::native_table::tv_nt_is_null as *const ()),
         );
         engine.register_symbol(
             "tv_nt_clone",

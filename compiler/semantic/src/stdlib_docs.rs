@@ -1197,6 +1197,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The number of rows.",
     ),
     f(
+        "std::table::sum",
+        "std.table.sum(t: Table[Row], column: Text) -> Int | Int? | Float | Float?",
+        "Totals a numeric column. Nulls are skipped; an all-null nullable column gives `None`, a non-nullable one `0`. An integer column sums with checked addition (the same overflow message as `group_by`), a float column gives a `Float`. A `Date`, `Timestamp` or other non-numeric column, or an unknown name, is an error that names the column and its type.",
+    ),
+    f(
+        "std::table::mean",
+        "std.table.mean(t: Table[Row], column: Text) -> Float | Float?",
+        "The average of a numeric column, always a `Float`; an all-null nullable column gives `None` and a non-nullable one `0.0`. Nulls are skipped and the same diagnostics as `sum` apply to non-numeric columns and unknown names.",
+    ),
+    f(
         "std::table::write_csv",
         "std.table.write_csv(t: Table[Row], path: Text)",
         "Writes a CSV file with a header line. Needs `fs.write`.",

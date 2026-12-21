@@ -45,6 +45,8 @@ fn main() {
         fn write_pq(t: Table<Event>, p: String) { std::table::write_parquet(t, p); }
         fn rows(t: Table<Event>) -> u64 { t.len() }
         fn mean_amount(t: Table<Event>) -> f32 { std::tensor::mean(t.amount) }
+        fn total_users(t: Table<Event>) -> Int { std.table.sum(t, "user") }
+        fn mean_amount_col(t: Table<Event>) -> Float { std.table.mean(t, "amount") }
         fn big(t: Table<Event>) -> Table<Event> { t |> std::table::sql("SELECT * FROM t WHERE amount > 90.0") }
         fn totals(t: Table<Event>) -> Table<Event> {
             t |> std::table::sql("SELECT min(id) AS id, user, sum(amount) AS amount, 'sum' AS label FROM t GROUP BY user")
@@ -138,6 +140,25 @@ fn main() {
         "rows",
         t.elapsed().as_secs_f64(),
         &format!("  mean={mean}"),
+    );
+
+    let t = Instant::now();
+    let total = i.call("total_users", vec![table.clone()]).unwrap();
+    rate(
+        "typed column sum (std.table.sum)",
+        rows as f64,
+        "rows",
+        t.elapsed().as_secs_f64(),
+        &format!("  total={total}"),
+    );
+    let t = Instant::now();
+    let avg = i.call("mean_amount_col", vec![table.clone()]).unwrap();
+    rate(
+        "typed column mean (std.table.mean)",
+        rows as f64,
+        "rows",
+        t.elapsed().as_secs_f64(),
+        &format!("  mean={avg}"),
     );
 
     let t = Instant::now();

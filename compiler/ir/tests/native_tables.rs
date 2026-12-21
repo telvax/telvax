@@ -80,6 +80,18 @@ fn grouped() -> u64:
 fn profile():
     let t: Table[Row] = read_csv("{csv}")
     t.describe().to_json("{out}")
+
+fn total_units() -> Int:
+    let t: Table[Row] = read_csv("{csv}")
+    std.table.sum(t, "units")
+
+fn total_price() -> Float:
+    let t: Table[Row] = read_csv("{csv}")
+    std.table.sum(t, "price")
+
+fn mean_price() -> Float:
+    let t: Table[Row] = read_csv("{csv}")
+    std.table.mean(t, "price")
 "#,
         csv = csv.display(),
         out = out.display(),
@@ -97,6 +109,104 @@ fn both(_csv: &PathBuf, _out: &PathBuf, program: &telvax_hir::hir::Program, f: &
         panic!("{f}: interpreter did not return an Int");
     };
     (native, want)
+}
+
+fn both_float(
+    _csv: &PathBuf,
+    _out: &PathBuf,
+    program: &telvax_hir::hir::Program,
+    f: &str,
+) -> (f64, f64) {
+    let native = match jit_call(program, f, &[]) {
+        Ok(JitValue::Float(x)) => x,
+        Ok(other) => panic!("{f}: unexpected JIT value {other:?}"),
+        Err(e) => panic!("{f}: JIT failed: {e}"),
+    };
+    let interp = Interp::new(program.clone()).unwrap();
+    let Value::Float(want) = interp.call(f, vec![]).unwrap() else {
+        panic!("{f}: interpreter did not return a Float");
+    };
+    (native, want)
+}
+
+#[test]
+fn scalar_reductions_match_the_interpreter_on_the_jit() {
+    let (csv, out) = fixture();
+    let program = hir(&source(&csv, &out));
+    for f in ["total_price", "mean_price"] {
+        let (native, want) = both_float(&csv, &out, &program, f);
+        assert!(
+            (native - want).abs() < 1e-12,
+            "{f}: native {native} != interpreter {want}"
+        );
+    }
+    let (native, want) = both(&csv, &out, &program, "total_units");
+    assert_eq!(native, want, "total_units: native and interpreter disagree");
+}
+
+/// Call the reduction ABI directly: generated code reaches the same dispatcher with the same
+/// result tags, but a null scalar cannot be returned from a lowered function yet (RFC 0044).
+fn scalar_call(csv: &Path, op: &str, result: &str) -> *mut std::ffi::c_void {
+    let json_path = serde_json::to_string(&csv.display().to_string()).unwrap();
+    let read_args = format!("[{json_path}]");
+    let schemas = serde_json::json!([{
+        "name": "Row",
+        "fields": [["id", "i64"], ["units", "i64?"]]
+    }])
+    .to_string();
+    let call = |h, a: &str, r: &str| unsafe {
+        telvax_runtime::native_table::tv_nt_call(
+            h,
+            std::ptr::null(),
+            if h.is_null() { "read_csv" } else { op }.as_ptr(),
+            if h.is_null() { 8 } else { op.len() },
+            a.as_ptr(),
+            a.len(),
+            schemas.as_ptr(),
+            schemas.len(),
+            r.as_ptr(),
+            r.len(),
+        )
+    };
+    let table = call(std::ptr::null(), &read_args, "0");
+    assert!(!table.is_null(), "read_csv failed");
+    let arg = r#"["units"]"#;
+    let h = call(table, arg, result);
+    unsafe { telvax_runtime::native_table::tv_nt_drop(table) };
+    if h.is_null() {
+        let mut buf = vec![0u8; 512];
+        let n = unsafe { telvax_runtime::native_table::tv_nt_error(buf.as_mut_ptr(), buf.len()) };
+        panic!("{op}: {}", String::from_utf8_lossy(&buf[..n]));
+    }
+    h
+}
+
+#[test]
+fn nullable_scalar_crosses_the_abi_with_a_null_flag() {
+    let (dir, _) = fixture();
+    let csv = dir.parent().unwrap().join(format!("{}-nulls.csv", dir.file_name().unwrap().to_string_lossy()));
+    std::fs::write(&csv, "id,units\n1,\n2,\n").unwrap();
+
+    unsafe {
+        let h = scalar_call(&csv, "sum", "#int?");
+        assert!(!h.is_null());
+        assert_eq!(telvax_runtime::native_table::tv_nt_is_null(h), 1);
+        telvax_runtime::native_table::tv_nt_drop(h);
+
+        let csv_ok = dir.parent().unwrap().join(format!("{}-values.csv", dir.file_name().unwrap().to_string_lossy()));
+        std::fs::write(&csv_ok, "id,units\n1,4\n2,6\n").unwrap();
+        let h = scalar_call(&csv_ok, "sum", "#int?");
+        assert!(!h.is_null());
+        assert_eq!(telvax_runtime::native_table::tv_nt_is_null(h), 0);
+        assert_eq!(telvax_runtime::native_table::tv_nt_i64(h), 10);
+        telvax_runtime::native_table::tv_nt_drop(h);
+
+        let h = scalar_call(&csv_ok, "mean", "#float?");
+        assert!(!h.is_null());
+        assert_eq!(telvax_runtime::native_table::tv_nt_is_null(h), 0);
+        assert_eq!(telvax_runtime::native_table::tv_nt_f64(h), 5.0);
+        telvax_runtime::native_table::tv_nt_drop(h);
+    }
 }
 
 #[test]
