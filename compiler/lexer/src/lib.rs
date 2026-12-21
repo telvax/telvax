@@ -25,6 +25,9 @@ pub enum Token<'src> {
     Import,
     #[token("from")]
     From,
+    /// `use std.time.*`: import every public item of a module (RFC 0039).
+    #[token("use")]
+    Use,
     #[token("fn")]
     Fn,
     #[token("async")]
@@ -205,6 +208,7 @@ impl std::fmt::Display for Token<'_> {
         let s = match self {
             Import => "import",
             From => "from",
+            Use => "use",
             Fn => "fn",
             Async => "async",
             Await => "await",
@@ -511,6 +515,7 @@ mod tests {
 
     #[test]
     fn keywords_vs_identifiers() {
+        assert_eq!(flat("use std.time.*"), [Use, Ident("std"), Dot, Ident("time"), Dot, Star]);
         assert_eq!(flat("fn define"), [Fn, Ident("define")]);
         assert_eq!(
             flat("def class type lambda mut"),

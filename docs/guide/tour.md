@@ -755,8 +755,12 @@ from mathx.vec import dot  # dependency `mathx`, file vec.tvx
 A top-level `let` is imported the same way (`from settings import LIMIT`); it is one value for the whole program, so a
 `List` or `Map` changed in one module is changed in all. `import util.clamp` brings in the same name. A name can be renamed with `as`:
 `from util import clamp as limit`, `import util.clamp as limit`, `from std.text import trim as strip`.
-Names from `std` need no import: `std.text.trim(s)`. A module is not a name: `import util` is an error
-that says to write `from util import name`.
+Names from `std` need no import: `std.text.trim(s)`. They can also be brought in under their short
+names: `from std.time import now, duration` imports two names, and `use std.text.*` imports every
+public item of a module. Both keep the full path in HIR, so a diagnostic, hover or profile shows
+`std::time::now` even when the program wrote `now()`. A short name has one meaning: a name imported
+from two places, or bound as a local as well, is an error that names both sources (RFC 0039).
+A module is not a name: `import util` is an error that says to write `from util import name`.
 
 ```sh
 tvpm new app && cd app

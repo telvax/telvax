@@ -81,15 +81,18 @@ pub struct Serve {
     pub span: Span,
 }
 
-/// `import a.b.C` or `from std.http import Request, Response`, each name optionally `as other`.
+/// `import a.b.C`, `from std.http import Request, Response` or `use std.http.*`, each name
+/// optionally `as other`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Import {
     pub path: Vec<Ident>,
-    /// Empty for a plain import; the names after `import` in `from a import b, c`.
+    /// Empty for a plain or wildcard import; the names after `import` in `from a import b, c`.
     pub group: Vec<Ident>,
     /// The `as` names, one per imported name (`group`, or the last part of `path` for a plain
     /// import). May be empty or shorter than that list: a missing entry means no `as`.
     pub aliases: Vec<Option<Ident>>,
+    /// `use path.*`: bring every public item of the module into the file (RFC 0039).
+    pub wildcard: bool,
     pub span: Span,
 }
 

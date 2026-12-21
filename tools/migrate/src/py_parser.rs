@@ -1505,6 +1505,7 @@ where
                 path,
                 group: Vec::new(),
                 aliases: Vec::new(),
+                wildcard: false,
                 span: rng(e.span()),
             })
         });
@@ -1528,6 +1529,7 @@ where
                 path,
                 group,
                 aliases: Vec::new(),
+                wildcard: false,
                 span: rng(e.span()),
             })
         });

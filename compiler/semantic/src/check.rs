@@ -180,6 +180,9 @@ pub(crate) struct Checker {
     imports: HashMap<String, Vec<String>>,
     /// Where each imported name was brought in, for duplicate/conflict diagnostics (RFC 0032).
     import_origins: HashMap<String, Span>,
+    /// Names supplied by `use path.*`; a named import that resolves to the same item is not a
+    /// conflict (RFC 0039).
+    import_from_wildcard: HashSet<String>,
     struct_fields: HashMap<String, Vec<(String, Ty)>>,
     /// Enum name -> its variants and their payload types.
     enums: HashMap<String, Vec<(String, Vec<Ty>)>>,
@@ -754,8 +757,11 @@ impl Checker {
                         base.insert(0, "std".to_string());
                     }
                 }
-                let mut bring_in =
-                    |this: &mut Self, name: &ast::Ident, local: &ast::Ident, full: Vec<String>| {
+                let mut bring_in = |this: &mut Self,
+                                    name: &ast::Ident,
+                                    local: &ast::Ident,
+                                    full: Vec<String>,
+                                    from_wildcard: bool| {
                         let joined = full.join("::");
                         let is_std = full.first().is_some_and(|f| f == "std");
                         if is_std && full.get(1).is_some_and(|m| m == "string") {
@@ -774,13 +780,30 @@ impl Checker {
                             this.err(name.span.clone(), format!("unresolved import `{joined}`"));
                         }
                         if let Some(previous) = this.import_origins.get(&local.node) {
+                            let first = this
+                                .imports
+                                .get(&local.node)
+                                .map(|p| p.join("::"))
+                                .unwrap_or_default();
+                            let same_item = this.imports.get(&local.node) == Some(&full);
+                            let agreed_wildcard = from_wildcard
+                                || this.import_from_wildcard.contains(&local.node);
+                            if same_item && agreed_wildcard {
+                                if from_wildcard {
+                                    this.import_from_wildcard.insert(local.node.clone());
+                                }
+                                return;
+                            }
                             this.diags.push(
                                 Diagnostic::error(
                                     name.span.clone(),
-                                    format!("the name `{}` is imported twice", local.node),
+                                    format!(
+                                        "the name `{}` is imported from both `{first}` and `{joined}`",
+                                        local.node
+                                    ),
                                 )
-                                .with_label(previous.clone(), "first imported here")
-                                .with_note(format!("the first import is `{}`", joined)),
+                                .with_label(previous.clone(), format!("first imported from `{first}`"))
+                                .with_label(name.span.clone(), format!("imported again from `{joined}`")),
                             );
                         }
                         this.import_origins
@@ -788,16 +811,61 @@ impl Checker {
                         this.imports.insert(local.node.clone(), full.clone());
                         out.imports.push(full);
                         out.import_spans.push(local.span.clone());
+                        if from_wildcard {
+                            this.import_from_wildcard.insert(local.node.clone());
+                        }
                     };
-                if i.group.is_empty() {
+                if i.wildcard {
+                    // `use std.time.*` is the list of items declared directly in the module. It
+                    // is expanded here, so the rest of the checker sees only named imports and a
+                    // resolved use always carries the full path in HIR (RFC 0039).
+                    let prefix = format!("{}::", base.join("::"));
+                    let mut members: std::collections::BTreeSet<String> =
+                        std::collections::BTreeSet::new();
+                    for path in stdlib::function_paths().chain(stdlib::type_paths()) {
+                        if let Some(member) = path.strip_prefix(&prefix)
+                            && !member.is_empty()
+                            && !member.contains("::")
+                            && !member.starts_with('_')
+                        {
+                            members.insert(member.to_string());
+                        }
+                    }
+                    let at = i
+                        .path
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| ast::Ident {
+                            node: base.last().cloned().unwrap_or_default(),
+                            span: i.span.clone(),
+                        });
+                    if members.is_empty() {
+                        self.err(
+                            at.span.clone(),
+                            format!(
+                                "unresolved wildcard import `{}.*`",
+                                i.path.iter().map(|s| s.node.as_str()).collect::<Vec<_>>().join(".")
+                            ),
+                        );
+                    }
+                    for member in members {
+                        let name = ast::Ident {
+                            node: member.clone(),
+                            span: at.span.clone(),
+                        };
+                        let mut full = base.clone();
+                        full.push(member);
+                        bring_in(self, &name, &name, full, true);
+                    }
+                } else if i.group.is_empty() {
                     if let Some(last) = i.path.last() {
-                        bring_in(self, last, &i.local_name(0, last), base);
+                        bring_in(self, last, &i.local_name(0, last), base, false);
                     }
                 } else {
                     for (n, name) in i.group.iter().enumerate() {
                         let mut full = base.clone();
                         full.push(name.node.clone());
-                        bring_in(self, name, &i.local_name(n, name), full);
+                        bring_in(self, name, &i.local_name(n, name), full, false);
                     }
                 }
             }
@@ -3024,6 +3092,23 @@ impl Checker {
     }
 
     fn declare_mut(&mut self, name: &ast::Ident, ty: Ty, mutable: bool) -> hir::Local {
+        // Issue #479 / RFC 0039: an import owns its short name for the whole file. A local that
+        // takes the same name is an error that says where the name came from.
+        if let Some(full) = self.imports.get(&name.node).cloned() {
+            let path = full.join("::");
+            let imported_at = self
+                .import_origins
+                .get(&name.node)
+                .cloned()
+                .unwrap_or_else(|| name.span.clone());
+            self.diags.push(
+                Diagnostic::error(
+                    name.span.clone(),
+                    format!("`{}` is imported from `{path}` and bound here as a local", name.node),
+                )
+                .with_label(imported_at, format!("imported from `{path}`")),
+            );
+        }
         let id = LocalId(self.next_local);
         self.next_local += 1;
         if let Some(scope) = self.scopes.last_mut() {

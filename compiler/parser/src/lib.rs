@@ -214,7 +214,6 @@ fn foreign_word(word: &str) -> Option<&'static str> {
         "impl" => {
             "`impl` is not used in Telvax: put the methods in the `type`, or use `extend Name:`"
         }
-        "use" => "`use` is not used in Telvax: write `from a.b import C` or `import a.b.C`",
         "const" => "`const` is not used in Telvax: write `let` for a name that does not change",
         "function" | "func" | "fun" => "`function` is not used in Telvax: write `fn name(...)`",
         "pub" => {
@@ -236,6 +235,8 @@ fn import_heads(tokens: &[(Token<'_>, std::ops::Range<usize>)]) -> HashSet<Strin
         FromPath,
         /// `from a.b import C, D`
         FromNames,
+        /// `use a.b.*`
+        UsePath,
     }
     let mut heads = HashSet::from(["std".to_string()]);
     let mut mode = Mode::Outside;
@@ -245,7 +246,11 @@ fn import_heads(tokens: &[(Token<'_>, std::ops::Range<usize>)]) -> HashSet<Strin
             (Token::Import, Mode::Outside) => mode = Mode::Plain,
             (Token::Import, Mode::FromPath) => mode = Mode::FromNames,
             (Token::From, Mode::Outside) => mode = Mode::FromPath,
+            (Token::Use, Mode::Outside) => mode = Mode::UsePath,
             (Token::Ident(name), Mode::Plain) => last = Some(name),
+            (Token::Ident(name), Mode::UsePath) => {
+                heads.insert((*name).to_string());
+            }
             (Token::Ident(name), Mode::FromNames) => {
                 heads.insert((*name).to_string());
             }
@@ -2682,6 +2687,7 @@ where
                 path,
                 group: Vec::new(),
                 aliases: vec![alias],
+                wildcard: false,
                 span: rng(e.span()),
             })
         });
@@ -2707,6 +2713,22 @@ where
                 path,
                 group,
                 aliases,
+                wildcard: false,
+                span: rng(e.span()),
+            })
+        });
+    // `use std.time.*`: every public item of the module, under its own name (RFC 0039).
+    let use_all = just(Token::Use)
+        .ignore_then(path())
+        .then_ignore(just(Token::Dot))
+        .then_ignore(just(Token::Star))
+        .then_ignore(just(Token::Newline))
+        .map_with(|path, e| {
+            Item::Import(Import {
+                path,
+                group: Vec::new(),
+                aliases: Vec::new(),
+                wildcard: true,
                 span: rng(e.span()),
             })
         });
@@ -3154,6 +3176,7 @@ where
     let item_start = one_of([
         Token::Import,
         Token::From,
+        Token::Use,
         Token::Enum,
         Token::Extend,
         Token::Trait,
@@ -3168,6 +3191,7 @@ where
 
     choice((
         import.map(|i| vec![i]),
+        use_all.map(|i| vec![i]),
         serve,
         from.map(|i| vec![i]),
         alias,
