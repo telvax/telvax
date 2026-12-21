@@ -5682,6 +5682,29 @@ fn predict(req):
 }
 
 #[test]
+fn ml_fit_logistic_is_typed() {
+    assert_clean(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [0], 2, 1.0, 10)\n",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic([[0.0]], [0], 2, 1.0, 10)\n",
+        "argument 1 must be `Sparse`",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [\"a\"], 2, 1.0, 10)\n",
+        "argument 2 must be `List[Int]`",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [0], 2, 1.0, 1.5)\n",
+        "argument 5 must be an integer",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [0], 2, 1.0)\n",
+        "expected 5 argument(s), found 4",
+    );
+}
+
+#[test]
 fn rfc0034_onnx_model_has_a_save_method() {
     assert_clean(
         r#"

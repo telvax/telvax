@@ -2146,6 +2146,17 @@ fn ml_logistic_objective(args: &[Ty]) -> Result<Ty, String> {
     Ok(objective_ty())
 }
 
+/// `fit_logistic(x, y, classes, c, iterations)`.
+fn ml_fit_logistic(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    want(args, 0, &sparse_ty())?;
+    want(args, 1, &vec_of(Ty::Prim(Prim::I64)))?;
+    want_int(args, 2)?;
+    want_number(args, 3)?;
+    want_int(args, 4)?;
+    Ok(floats_ty())
+}
+
 /// `squared_hinge_objective(x, y, w, c)`.
 fn ml_hinge_objective(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 4)?;
@@ -4721,6 +4732,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::split_by_time", sig(ml_split_by_time)),
     ("std::ml::k_fold", sig(ml_k_fold)),
     ("std::ml::logistic_objective", sig(ml_logistic_objective)),
+    ("std::ml::fit_logistic", sig(ml_fit_logistic)),
     ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
     ("std::ml::lda_e_step", sig(ml_lda_e_step)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
