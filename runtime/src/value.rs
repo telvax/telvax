@@ -169,10 +169,9 @@ pub fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
         (Value::Float(x), Value::Int(y)) => Ok(x.total_cmp(&(*y as f64))),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
-        (
-            Value::Native(Native::Duration(x)),
-            Value::Native(Native::Duration(y)),
-        ) => Ok(x.total_cmp(y)),
+        (Value::Native(Native::Duration(x)), Value::Native(Native::Duration(y))) => {
+            Ok(x.total_cmp(y))
+        }
         _ => Err(format!(
             "cannot compare {} with {}: this needs numbers, strings or bools",
             a.type_name(),
@@ -1570,10 +1569,7 @@ impl Value {
             (Value::Frame(a), Value::Frame(b)) => a.schema == b.schema && a.batch == b.batch,
             (Value::Ok(a), Value::Ok(b)) | (Value::Err(a), Value::Err(b)) => a.equals(b),
             (Value::Status(a, m), Value::Status(b, n)) => a == b && m == n,
-            (
-                Value::Native(Native::Duration(a)),
-                Value::Native(Native::Duration(b)),
-            ) => a == b,
+            (Value::Native(Native::Duration(a)), Value::Native(Native::Duration(b))) => a == b,
             _ => false,
         }
     }

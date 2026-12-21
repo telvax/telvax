@@ -762,59 +762,62 @@ impl Checker {
                                     local: &ast::Ident,
                                     full: Vec<String>,
                                     from_wildcard: bool| {
-                        let joined = full.join("::");
-                        let is_std = full.first().is_some_and(|f| f == "std");
-                        if is_std && full.get(1).is_some_and(|m| m == "string") {
-                            // `import std.string` or `import std.string.join`.
-                            let path = if full.len() == 3 {
-                                full.clone()
-                            } else {
-                                vec!["std".into(), "string".into(), "...".into()]
-                            };
-                            this.std_in_edition(&path, &name.span);
-                        }
-                        let known = stdlib::function(&joined).is_some()
-                            || stdlib::is_type(&joined)
-                            || stdlib::is_module(&joined);
-                        if is_std && !known {
-                            this.err(name.span.clone(), format!("unresolved import `{joined}`"));
-                        }
-                        if let Some(previous) = this.import_origins.get(&local.node) {
-                            let first = this
-                                .imports
-                                .get(&local.node)
-                                .map(|p| p.join("::"))
-                                .unwrap_or_default();
-                            let same_item = this.imports.get(&local.node) == Some(&full);
-                            let agreed_wildcard = from_wildcard
-                                || this.import_from_wildcard.contains(&local.node);
-                            if same_item && agreed_wildcard {
-                                if from_wildcard {
-                                    this.import_from_wildcard.insert(local.node.clone());
-                                }
-                                return;
+                    let joined = full.join("::");
+                    let is_std = full.first().is_some_and(|f| f == "std");
+                    if is_std && full.get(1).is_some_and(|m| m == "string") {
+                        // `import std.string` or `import std.string.join`.
+                        let path = if full.len() == 3 {
+                            full.clone()
+                        } else {
+                            vec!["std".into(), "string".into(), "...".into()]
+                        };
+                        this.std_in_edition(&path, &name.span);
+                    }
+                    let known = stdlib::function(&joined).is_some()
+                        || stdlib::is_type(&joined)
+                        || stdlib::is_module(&joined);
+                    if is_std && !known {
+                        this.err(name.span.clone(), format!("unresolved import `{joined}`"));
+                    }
+                    if let Some(previous) = this.import_origins.get(&local.node) {
+                        let first = this
+                            .imports
+                            .get(&local.node)
+                            .map(|p| p.join("::"))
+                            .unwrap_or_default();
+                        let same_item = this.imports.get(&local.node) == Some(&full);
+                        let agreed_wildcard =
+                            from_wildcard || this.import_from_wildcard.contains(&local.node);
+                        if same_item && agreed_wildcard {
+                            if from_wildcard {
+                                this.import_from_wildcard.insert(local.node.clone());
                             }
-                            this.diags.push(
-                                Diagnostic::error(
-                                    name.span.clone(),
-                                    format!(
-                                        "the name `{}` is imported from both `{first}` and `{joined}`",
-                                        local.node
-                                    ),
-                                )
-                                .with_label(previous.clone(), format!("first imported from `{first}`"))
-                                .with_label(name.span.clone(), format!("imported again from `{joined}`")),
-                            );
+                            return;
                         }
-                        this.import_origins
-                            .insert(local.node.clone(), name.span.clone());
-                        this.imports.insert(local.node.clone(), full.clone());
-                        out.imports.push(full);
-                        out.import_spans.push(local.span.clone());
-                        if from_wildcard {
-                            this.import_from_wildcard.insert(local.node.clone());
-                        }
-                    };
+                        this.diags.push(
+                            Diagnostic::error(
+                                name.span.clone(),
+                                format!(
+                                    "the name `{}` is imported from both `{first}` and `{joined}`",
+                                    local.node
+                                ),
+                            )
+                            .with_label(previous.clone(), format!("first imported from `{first}`"))
+                            .with_label(
+                                name.span.clone(),
+                                format!("imported again from `{joined}`"),
+                            ),
+                        );
+                    }
+                    this.import_origins
+                        .insert(local.node.clone(), name.span.clone());
+                    this.imports.insert(local.node.clone(), full.clone());
+                    out.imports.push(full);
+                    out.import_spans.push(local.span.clone());
+                    if from_wildcard {
+                        this.import_from_wildcard.insert(local.node.clone());
+                    }
+                };
                 if i.wildcard {
                     // `use std.time.*` is the list of items declared directly in the module. It
                     // is expanded here, so the rest of the checker sees only named imports and a
@@ -831,20 +834,20 @@ impl Checker {
                             members.insert(member.to_string());
                         }
                     }
-                    let at = i
-                        .path
-                        .last()
-                        .cloned()
-                        .unwrap_or_else(|| ast::Ident {
-                            node: base.last().cloned().unwrap_or_default(),
-                            span: i.span.clone(),
-                        });
+                    let at = i.path.last().cloned().unwrap_or_else(|| ast::Ident {
+                        node: base.last().cloned().unwrap_or_default(),
+                        span: i.span.clone(),
+                    });
                     if members.is_empty() {
                         self.err(
                             at.span.clone(),
                             format!(
                                 "unresolved wildcard import `{}.*`",
-                                i.path.iter().map(|s| s.node.as_str()).collect::<Vec<_>>().join(".")
+                                i.path
+                                    .iter()
+                                    .map(|s| s.node.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(".")
                             ),
                         );
                     }
@@ -3104,7 +3107,10 @@ impl Checker {
             self.diags.push(
                 Diagnostic::error(
                     name.span.clone(),
-                    format!("`{}` is imported from `{path}` and bound here as a local", name.node),
+                    format!(
+                        "`{}` is imported from `{path}` and bound here as a local",
+                        name.node
+                    ),
                 )
                 .with_label(imported_at, format!("imported from `{path}`")),
             );

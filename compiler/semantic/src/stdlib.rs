@@ -3039,7 +3039,11 @@ fn nn_linear(args: &[Ty]) -> Result<Ty, String> {
             shape_str(&w)
         ));
     }
-    if b.is_empty() || b.len() > 2 || b.last().is_none_or(|d| !matches!(d, Dim::Lit(1) | Dim::Named(_))) {
+    if b.is_empty()
+        || b.len() > 2
+        || b.last()
+            .is_none_or(|d| !matches!(d, Dim::Lit(1) | Dim::Named(_)))
+    {
         return Err(format!(
             "`std.nn.linear`: bias must have one output value per row, found {}",
             shape_str(&b)
@@ -4733,14 +4737,8 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::nn::bce", sig(nn_loss)),
     ("std::nn::cross_entropy", sig(nn_cross_entropy)),
     ("std::nn::backward", sig(nn_backward)),
-    (
-        "std::nn::grad",
-        sig_expected(nn_grad, nn_grad_result),
-    ),
-    (
-        "std::nn::param",
-        sig_expected(nn_param, nn_param_result),
-    ),
+    ("std::nn::grad", sig_expected(nn_grad, nn_grad_result)),
+    ("std::nn::param", sig_expected(nn_param, nn_param_result)),
     ("std::nn::SGD::new", sig(nn_sgd_new)),
     ("std::nn::Adam::new", sig(nn_adam_new)),
     ("std::nn::step", sig(nn_step)),
@@ -5169,11 +5167,7 @@ const METHODS: &[(&str, &str, Sig)] = &[
         "param",
         sig_expected(nn_method_param, nn_param_result),
     ),
-    (
-        "Grads",
-        "get",
-        sig_expected(nn_grad_get, nn_grad_result),
-    ),
+    ("Grads", "get", sig_expected(nn_grad_get, nn_grad_result)),
     ("Optimizer", "step", sig(nn_method_step)),
     ("OnnxModel", "inputs", sig(onnx_io)),
     ("OnnxModel", "outputs", sig(onnx_io)),

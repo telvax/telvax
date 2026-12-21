@@ -151,14 +151,23 @@ fn subtract_float(t: Float, seconds: Float) -> Float:
     )));
     assert!(boolean(call(
         "stamps_equal",
-        vec![Value::str("2026-01-01T00:00:00Z"), Value::str("2026-01-01T00:00:00Z")]
+        vec![
+            Value::str("2026-01-01T00:00:00Z"),
+            Value::str("2026-01-01T00:00:00Z")
+        ]
     )));
     assert_eq!(
-        float(call("shifted_float", vec![Value::Float(100.0), Value::Float(5.0)])),
+        float(call(
+            "shifted_float",
+            vec![Value::Float(100.0), Value::Float(5.0)]
+        )),
         105.0
     );
     assert_eq!(
-        float(call("subtract_float", vec![Value::Float(100.0), Value::Float(5.0)])),
+        float(call(
+            "subtract_float",
+            vec![Value::Float(100.0), Value::Float(5.0)]
+        )),
         95.0
     );
     // The ISO text, and therefore the JSON form of a date or a timestamp, is unchanged.

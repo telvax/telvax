@@ -5232,7 +5232,10 @@ fn f() -> Float:
     let mut paths = Vec::new();
     block_paths(&hir.fns[0].body, &mut paths);
     assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
-    assert!(paths.iter().any(|p| p == "std::time::duration"), "{paths:?}");
+    assert!(
+        paths.iter().any(|p| p == "std::time::duration"),
+        "{paths:?}"
+    );
 }
 
 #[test]
@@ -5251,12 +5254,19 @@ fn f() -> Float:
     for item in ["now", "duration", "date", "datetime", "Duration"] {
         let mut full = vec!["std".to_string(), "time".to_string()];
         full.push(item.to_string());
-        assert!(hir.imports.contains(&full), "{item} missing from {:?}", hir.imports);
+        assert!(
+            hir.imports.contains(&full),
+            "{item} missing from {:?}",
+            hir.imports
+        );
     }
     let mut paths = Vec::new();
     block_paths(&hir.fns[0].body, &mut paths);
     assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
-    assert!(paths.iter().any(|p| p == "std::time::duration"), "{paths:?}");
+    assert!(
+        paths.iter().any(|p| p == "std::time::duration"),
+        "{paths:?}"
+    );
 }
 
 #[test]
@@ -5576,7 +5586,6 @@ fn f(fr: Frame, m: Map[Text, Int]) -> Result:
     );
 }
 
-
 // ---- RFC 0040: operators on Date, Timestamp and Duration ---------------------------------------
 
 fn time_tail(src: &str) -> (Ty, Vec<String>, hir::Expr) {
@@ -5604,7 +5613,13 @@ fn rfc0040_date_minus_int_negates_the_days() {
         panic!("expected a std call, got {:?}", tail.kind);
     };
     assert!(
-        matches!(&args[1].kind, hir::ExprKind::Unary { op: hir::UnOp::Neg, .. }),
+        matches!(
+            &args[1].kind,
+            hir::ExprKind::Unary {
+                op: hir::UnOp::Neg,
+                ..
+            }
+        ),
         "the days must be negated: {:?}",
         args[1].kind
     );
@@ -5612,18 +5627,16 @@ fn rfc0040_date_minus_int_negates_the_days() {
 
 #[test]
 fn rfc0040_timestamp_plus_duration_keeps_the_type() {
-    let (ty, paths, _) = time_tail(
-        "fn f(t: Timestamp, d: std.time.Duration) -> Timestamp:\n    t + d\n",
-    );
+    let (ty, paths, _) =
+        time_tail("fn f(t: Timestamp, d: std.time.Duration) -> Timestamp:\n    t + d\n");
     assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Timestamp));
     assert_eq!(paths, vec!["std::time::add".to_string()]);
 }
 
 #[test]
 fn rfc0040_duration_plus_timestamp_swaps_the_arguments() {
-    let (ty, paths, tail) = time_tail(
-        "fn f(d: std.time.Duration, t: Timestamp) -> Timestamp:\n    d + t\n",
-    );
+    let (ty, paths, tail) =
+        time_tail("fn f(d: std.time.Duration, t: Timestamp) -> Timestamp:\n    d + t\n");
     assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Timestamp));
     assert_eq!(paths, vec!["std::time::add".to_string()]);
     let hir::ExprKind::Call { args, .. } = &tail.kind else {
@@ -5638,9 +5651,8 @@ fn rfc0040_duration_plus_timestamp_swaps_the_arguments() {
 
 #[test]
 fn rfc0040_timestamp_minus_duration_uses_sub() {
-    let (ty, paths, _) = time_tail(
-        "fn f(t: Timestamp, d: std.time.Duration) -> Timestamp:\n    t - d\n",
-    );
+    let (ty, paths, _) =
+        time_tail("fn f(t: Timestamp, d: std.time.Duration) -> Timestamp:\n    t - d\n");
     assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Timestamp));
     assert_eq!(paths, vec!["std::time::sub".to_string()]);
 }
@@ -5665,29 +5677,31 @@ fn f(a: Date, b: Date, t: Timestamp, x: std.time.Duration, y: std.time.Duration)
     a < b and t >= t and x == y and x != y
 "#,
     );
-    let (ty, paths, _) = time_tail(
-        "fn f(a: Date, b: Date) -> Bool:\n    a < b\n",
-    );
+    let (ty, paths, _) = time_tail("fn f(a: Date, b: Date) -> Bool:\n    a < b\n");
     assert_eq!(ty, Ty::bool());
-    assert!(paths.is_empty(), "comparisons stay in the interpreter: {paths:?}");
+    assert!(
+        paths.is_empty(),
+        "comparisons stay in the interpreter: {paths:?}"
+    );
 }
 
 #[test]
 fn rfc0040_unsupported_time_operators_name_both_types() {
-    let errs = errors(
-        "fn f(d: Date, w: std.time.Duration) -> Date:\n    d + w\n",
-    );
+    let errs = errors("fn f(d: Date, w: std.time.Duration) -> Date:\n    d + w\n");
     assert!(
-        errs.iter().any(|e| e.contains("`+`") && e.contains("Date") && e.contains("Duration")),
+        errs.iter()
+            .any(|e| e.contains("`+`") && e.contains("Date") && e.contains("Duration")),
         "{errs:#?}"
     );
-    let errs = errors(
-        "fn f(t: Timestamp, d: Date) -> Bool:\n    t < d\n",
-    );
+    let errs = errors("fn f(t: Timestamp, d: Date) -> Bool:\n    t < d\n");
     assert!(
-        errs.iter().any(|e| e.contains("`<`") && e.contains("Timestamp") && e.contains("Date")),
+        errs.iter()
+            .any(|e| e.contains("`<`") && e.contains("Timestamp") && e.contains("Date")),
         "{errs:#?}"
     );
     let errs = errors("fn f(d: Date) -> Date:\n    d + 1.0\n");
-    assert!(!errs.is_empty(), "a float day count is not an Int: {errs:?}");
+    assert!(
+        !errs.is_empty(),
+        "a float day count is not an Int: {errs:?}"
+    );
 }

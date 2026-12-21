@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use telvax_hir::{Dim, Prim, Ty};
 
-use crate::value::{GeneratorVal, Native, TensorVal, Value};
 use crate::RuntimeError;
+use crate::value::{GeneratorVal, Native, TensorVal, Value};
 
 type Res = Result<Value, RuntimeError>;
 
@@ -99,7 +99,9 @@ impl NnTape {
     }
 
     fn register(&self, name: &str, t: Arc<TensorVal>) {
-        let id = self.node(&t).unwrap_or_else(|| self.push(t.clone(), Node::Leaf));
+        let id = self
+            .node(&t)
+            .unwrap_or_else(|| self.push(t.clone(), Node::Leaf));
         let mut p = self.params.lock().unwrap_or_else(|e| e.into_inner());
         if !p.names.iter().any(|n| n == name) {
             p.names.push(name.to_string());
@@ -144,35 +146,50 @@ pub struct NnGrad {
 fn want_tensor(v: &Value) -> Result<Arc<TensorVal>, RuntimeError> {
     match v {
         Value::Tensor(t) => Ok(t.clone()),
-        other => err(format!("std.nn: expected a Tensor, found {}", other.type_name())),
+        other => err(format!(
+            "std.nn: expected a Tensor, found {}",
+            other.type_name()
+        )),
     }
 }
 
 fn want_tape(v: &Value) -> Result<Arc<NnTape>, RuntimeError> {
     match v {
         Value::Native(Native::NnTape(t)) => Ok(t.clone()),
-        other => err(format!("std.nn: expected a Tape, found {}", other.type_name())),
+        other => err(format!(
+            "std.nn: expected a Tape, found {}",
+            other.type_name()
+        )),
     }
 }
 
 fn want_opt(v: &Value) -> Result<Arc<NnOptimizer>, RuntimeError> {
     match v {
         Value::Native(Native::NnOptimizer(o)) => Ok(o.clone()),
-        other => err(format!("std.nn: expected an optimizer, found {}", other.type_name())),
+        other => err(format!(
+            "std.nn: expected an optimizer, found {}",
+            other.type_name()
+        )),
     }
 }
 
 fn want_grad(v: &Value) -> Result<Arc<NnGrad>, RuntimeError> {
     match v {
         Value::Native(Native::NnGrad(g)) => Ok(g.clone()),
-        other => err(format!("std.nn: expected Grads, found {}", other.type_name())),
+        other => err(format!(
+            "std.nn: expected Grads, found {}",
+            other.type_name()
+        )),
     }
 }
 
 fn want_str(v: &Value) -> Result<String, RuntimeError> {
     match v {
         Value::Str(s) => Ok(s.to_string()),
-        other => err(format!("std.nn: expected Text, found {}", other.type_name())),
+        other => err(format!(
+            "std.nn: expected Text, found {}",
+            other.type_name()
+        )),
     }
 }
 
@@ -180,7 +197,10 @@ fn want_float(v: &Value) -> Result<f64, RuntimeError> {
     match v {
         Value::Float(x) => Ok(*x),
         Value::Int(i) => Ok(*i as f64),
-        other => err(format!("std.nn: expected a number, found {}", other.type_name())),
+        other => err(format!(
+            "std.nn: expected a number, found {}",
+            other.type_name()
+        )),
     }
 }
 
@@ -204,7 +224,9 @@ fn tensor(shape: Vec<usize>, data: Vec<f64>) -> Value {
 /// Shape from the checker's result type, like `std.tensor.zeros`.
 fn expected_shape(result: &Ty, what: &str) -> Result<Vec<usize>, RuntimeError> {
     let Ty::Tensor { elem, shape } = result else {
-        return err(format!("std.nn.{what}: cannot infer the tensor type; annotate it"));
+        return err(format!(
+            "std.nn.{what}: cannot infer the tensor type; annotate it"
+        ));
     };
     if **elem != Ty::Prim(Prim::F32) {
         return err(format!("std.nn.{what}: needs Tensor[f32, ..]"));
@@ -230,7 +252,11 @@ fn same_shape(a: &TensorVal, b: &TensorVal, what: &str) -> Result<(), RuntimeErr
     Ok(())
 }
 
-fn mat_shape(a: &TensorVal, b: &TensorVal, what: &str) -> Result<(usize, usize, usize, bool), RuntimeError> {
+fn mat_shape(
+    a: &TensorVal,
+    b: &TensorVal,
+    what: &str,
+) -> Result<(usize, usize, usize, bool), RuntimeError> {
     match (a.shape.as_slice(), b.shape.as_slice()) {
         ([m, k1], [k2, n]) if k1 == k2 => Ok((*m, *k1, *n, false)),
         ([m, k1], [k2]) if k1 == k2 => Ok((*m, *k1, 1, true)),
@@ -307,7 +333,13 @@ fn scale(tape: &Arc<NnTape>, v: &Value, factor: f64) -> Res {
         t.shape.clone(),
         data.into_iter().map(|x| x as f32).collect(),
     ));
-    tape.push(out.clone(), Node::Scale { a: tape.input(&t), factor });
+    tape.push(
+        out.clone(),
+        Node::Scale {
+            a: tape.input(&t),
+            factor,
+        },
+    );
     Ok(Value::Tensor(out))
 }
 
@@ -334,7 +366,10 @@ fn binary(tape: &Arc<NnTape>, a: &Value, b: &Value, op: Binary) -> Res {
             same_shape(&ta, &tb, "loss")?;
             let n = x.len().max(1) as f64;
             let data = if op == Binary::Mse {
-                x.iter().zip(&y).map(|(a, b)| (a - b).powi(2) / n).sum::<f64>()
+                x.iter()
+                    .zip(&y)
+                    .map(|(a, b)| (a - b).powi(2) / n)
+                    .sum::<f64>()
             } else {
                 x.iter()
                     .zip(&y)
@@ -371,7 +406,10 @@ fn binary(tape: &Arc<NnTape>, a: &Value, b: &Value, op: Binary) -> Res {
             (vec![1], vec![loss / n.max(1) as f64])
         }
     };
-    let out = Arc::new(TensorVal::from_f32(shape, data.into_iter().map(|x| x as f32).collect()));
+    let out = Arc::new(TensorVal::from_f32(
+        shape,
+        data.into_iter().map(|x| x as f32).collect(),
+    ));
     tape.push(
         out.clone(),
         Node::Binary {
@@ -442,7 +480,11 @@ pub(crate) fn backward(tape: &Arc<NnTape>, loss: &Value) -> Res {
         match graph.nodes[i] {
             Node::Leaf => {}
             Node::Scale { a, factor } => {
-                add_grad(&mut g, a, &gi.iter().map(|x| x * factor).collect::<Vec<_>>());
+                add_grad(
+                    &mut g,
+                    a,
+                    &gi.iter().map(|x| x * factor).collect::<Vec<_>>(),
+                );
             }
             Node::Unary { a, op } => {
                 let x = val(a);
@@ -455,7 +497,8 @@ pub(crate) fn backward(tape: &Arc<NnTape>, loss: &Value) -> Res {
                         let cols = graph.values[a].shape.last().copied().unwrap_or(0).max(1);
                         let mut out = vec![0.0; y.len()];
                         for r in 0..y.len() / cols {
-                            let dot: f64 = (0..cols).map(|c| gi[r * cols + c] * y[r * cols + c]).sum();
+                            let dot: f64 =
+                                (0..cols).map(|c| gi[r * cols + c] * y[r * cols + c]).sum();
                             for c in 0..cols {
                                 out[r * cols + c] = (gi[r * cols + c] - dot) * y[r * cols + c];
                             }
@@ -484,11 +527,20 @@ pub(crate) fn backward(tape: &Arc<NnTape>, loss: &Value) -> Res {
                         add_grad(&mut g, b, &gi.iter().map(|v| -v).collect::<Vec<_>>());
                     }
                     Binary::Mul => {
-                        add_grad(&mut g, a, &gi.iter().zip(&y).map(|(g, v)| g * v).collect::<Vec<_>>());
-                        add_grad(&mut g, b, &gi.iter().zip(&x).map(|(g, v)| g * v).collect::<Vec<_>>());
+                        add_grad(
+                            &mut g,
+                            a,
+                            &gi.iter().zip(&y).map(|(g, v)| g * v).collect::<Vec<_>>(),
+                        );
+                        add_grad(
+                            &mut g,
+                            b,
+                            &gi.iter().zip(&x).map(|(g, v)| g * v).collect::<Vec<_>>(),
+                        );
                     }
                     Binary::MatMul => {
-                        let (m, k, n, vector) = mat_shape(&graph.values[a], &graph.values[b], "matmul")?;
+                        let (m, k, n, vector) =
+                            mat_shape(&graph.values[a], &graph.values[b], "matmul")?;
                         // dA = g @ Bᵀ; dX = Aᵀ @ g.
                         let da = if vector {
                             let mut out = vec![0.0; m * k];
@@ -569,7 +621,9 @@ pub(crate) fn backward(tape: &Arc<NnTape>, loss: &Value) -> Res {
             }
         }
     }
-    let mut result = NnGrad { grads: HashMap::new() };
+    let mut result = NnGrad {
+        grads: HashMap::new(),
+    };
     {
         let p = tape.params.lock().unwrap_or_else(|e| e.into_inner());
         for name in &p.names {
@@ -597,8 +651,12 @@ pub(crate) fn step(opt: &Arc<NnOptimizer>, tape: &Arc<NnTape>) -> Res {
     let mut slots = opt.slots.lock().unwrap_or_else(|e| e.into_inner());
     let names = p.names.clone();
     for name in names {
-        let Some(pv) = p.current.get(&name).cloned() else { continue };
-        let Some(gr) = p.grads.get(&name).cloned() else { continue };
+        let Some(pv) = p.current.get(&name).cloned() else {
+            continue;
+        };
+        let Some(gr) = p.grads.get(&name).cloned() else {
+            continue;
+        };
         let mut value = f64s(&pv);
         let g = f64s(&gr);
         if value.len() != g.len() {
@@ -615,9 +673,11 @@ pub(crate) fn step(opt: &Arc<NnOptimizer>, tape: &Arc<NnTape>) -> Res {
                 }
             }
             OptKind::Adam => {
-                let entry = slots
-                    .entry(name.clone())
-                    .or_insert((vec![0.0; value.len()], vec![0.0; value.len()], 0));
+                let entry = slots.entry(name.clone()).or_insert((
+                    vec![0.0; value.len()],
+                    vec![0.0; value.len()],
+                    0,
+                ));
                 entry.2 += 1;
                 let t = entry.2 as f64;
                 let correction1 = 1.0 - opt.beta1.powf(t);
@@ -726,14 +786,21 @@ pub(crate) fn call(path: &str, args: &[Value], result: &Ty) -> Res {
         "mean" => unary(&want_tape(&args[0])?, &args[1], Unary::Mean),
         "mse" => binary(&want_tape(&args[0])?, &args[1], &args[2], Binary::Mse),
         "bce" => binary(&want_tape(&args[0])?, &args[1], &args[2], Binary::Bce),
-        "cross_entropy" => binary(&want_tape(&args[0])?, &args[1], &args[2], Binary::CrossEntropy),
+        "cross_entropy" => binary(
+            &want_tape(&args[0])?,
+            &args[1],
+            &args[2],
+            Binary::CrossEntropy,
+        ),
         "backward" => backward(&want_tape(&args[0])?, &args[1]),
         "param" => {
             let tape = want_tape(&args[0])?;
             let label = want_str(&args[1])?;
             let shape = expected_shape(result, "param")?;
             let t = tape.param(&label).ok_or_else(|| {
-                RuntimeError::new(format!("std.nn.param: `{label}` was not registered on the tape"))
+                RuntimeError::new(format!(
+                    "std.nn.param: `{label}` was not registered on the tape"
+                ))
             })?;
             if t.shape != shape {
                 return err(format!(
@@ -788,7 +855,9 @@ pub(crate) fn new_opt(path: &str, args: &[Value]) -> Res {
                 want_float(&args[3])?,
             );
             if !(0.0..1.0).contains(&b1) || !(0.0..1.0).contains(&b2) || eps <= 0.0 {
-                return err("std.nn.Adam.new: beta1 and beta2 must be in [0, 1) and epsilon positive");
+                return err(
+                    "std.nn.Adam.new: beta1 and beta2 must be in [0, 1) and epsilon positive",
+                );
             }
             Ok(Value::Native(Native::NnOptimizer(Arc::new(NnOptimizer {
                 kind: OptKind::Adam,
@@ -815,9 +884,9 @@ pub(crate) fn method(receiver: &Value, name: &str, args: &[Value]) -> Res {
             "backward" => backward(t, &args[0]),
             "param" => {
                 let label = want_str(&args[0])?;
-                let t = t
-                    .param(&label)
-                    .ok_or_else(|| RuntimeError::new(format!("std.nn.param: `{label}` is unknown")))?;
+                let t = t.param(&label).ok_or_else(|| {
+                    RuntimeError::new(format!("std.nn.param: `{label}` is unknown"))
+                })?;
                 Ok(Value::Tensor(t))
             }
             _ => err(format!("Tape has no method `{name}`")),
