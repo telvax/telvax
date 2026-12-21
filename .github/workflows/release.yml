@@ -177,30 +177,43 @@ jobs:
     defaults:
       run:
         shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-pc-windows-msvc, x86_64-pc-windows-gnu]
     env:
-      TARGET: x86_64-pc-windows-msvc
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.tag }}
       - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: MinGW linker for the GNU target
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        run: |
+          choco install mingw -y --no-progress
+          echo "/c/ProgramData/mingw64/mingw64/bin" >> "$GITHUB_PATH"
       - name: Build with the release version
         run: scripts/set-version.sh "${TAG#v}"
         env:
           TAG: ${{ needs.plan.outputs.tag }}
       # Full build: SQL (DataFusion), Parquet and real services. Thin LTO, measured faster here for a binary about 8%
       # larger (#227).
-      - run: cargo build --profile dist --locked -p telvax_cli -p telvax_pkg '--config=profile.dist.lto="thin"'
+      - run: cargo build --profile dist --locked -p telvax_cli -p telvax_pkg '--config=profile.dist.lto="thin"' --target ${{ matrix.target }}
       # Lite build: no DataFusion or Parquet, so no SQL; tables, CSV and real services stay (about 10 MB).
       - run: >
           cargo build --release --locked -p telvax_cli --no-default-features --features live
-          --target-dir target/lite
+          --target-dir target/lite/${{ matrix.target }} --target ${{ matrix.target }}
       - name: Package
         run: |
           mkdir dist-full dist-lite
-          cp target/dist/telvax.exe target/dist/tvpm.exe dist-full/
-          cp target/lite/release/telvax.exe target/dist/tvpm.exe dist-lite/
+          cp target/${{ matrix.target }}/dist/telvax.exe target/${{ matrix.target }}/dist/tvpm.exe dist-full/
+          cp target/lite/${{ matrix.target }}/release/telvax.exe target/${{ matrix.target }}/dist/tvpm.exe dist-lite/
           for variant in full lite; do
             name=telvax-$TARGET
             [ $variant = lite ] && name=telvax-lite-$TARGET
