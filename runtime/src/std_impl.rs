@@ -870,6 +870,9 @@ pub(crate) fn call_function(
     if path.starts_with("std::image::") {
         return crate::image::call(path, &args);
     }
+    if path.starts_with("std::ml::GBDT::") {
+        return crate::gbdt::call(path, &args, result);
+    }
     if path.starts_with("std::ml::") {
         return crate::ml::call(interp, path, &args);
     }
@@ -1542,11 +1545,7 @@ pub(crate) fn call_function(
                 0
             };
             Ok(
-                match crate::table::frame_from_image_dir(
-                    &path,
-                    classes.as_deref(),
-                    limit,
-                ) {
+                match crate::table::frame_from_image_dir(&path, classes.as_deref(), limit) {
                     Ok(batch) => {
                         Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
                             schema: String::new(),
@@ -3848,6 +3847,7 @@ pub(crate) fn call_method(
         Value::Native(Native::NnTape(_))
         | Value::Native(Native::NnOptimizer(_))
         | Value::Native(Native::NnGrad(_)) => crate::nn::method(receiver, name, &args),
+        Value::Native(Native::Gbdt(_)) => return crate::gbdt::method(receiver, name, &args),
         Value::Native(Native::Generator(g)) => match name {
             "int" => {
                 let (low, high) = (want_i64(&args[0])?, want_i64(&args[1])?);

@@ -1062,7 +1062,9 @@ pub fn frame_from_image_dir(
             let mut names = Vec::new();
             for entry in read(root)? {
                 let entry = entry.map_err(|e| {
-                    RuntimeError::new(format!("std.frame.from_image_dir: cannot read `{path}`: {e}"))
+                    RuntimeError::new(format!(
+                        "std.frame.from_image_dir: cannot read `{path}`: {e}"
+                    ))
                 })?;
                 if entry.path().is_dir() {
                     names.push(entry.file_name().to_string_lossy().into_owned());

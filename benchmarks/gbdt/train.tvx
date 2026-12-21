@@ -1,0 +1,44 @@
+# GBDT train/predict benchmark (RFC 0043, #499).
+#
+#   time telvax run benchmarks/gbdt/train.tvx benchmarks/gbdt/data.csv --allow fs.read
+#
+# The same data.csv is used by bench_lightgbm.py; both sides fit 100 trees of depth 4 on 2000 rows.
+
+type Row:
+    id: Int
+    x0: Float
+    x1: Float
+    x2: Float
+    x3: Float
+    x4: Float
+    x5: Float
+    x6: Float
+    x7: Float
+    y: Int
+
+fn main(path: Text) -> Text:
+    let t: Table[Row] = std.table.read_csv(path)
+    var rows: List[List[Float]] = []
+    var labels: List[Float] = []
+    var flags: List[Bool] = []
+    for r in t:
+        rows.push([r.x0, r.x1, r.x2, r.x3, r.x4, r.x5, r.x6, r.x7])
+        labels.push(std.math.to_float(r.y))
+        flags.push(r.y == 1)
+    let x: Tensor[f32, 2000, 8] = std.tensor.from_rows(rows)
+    let y: Tensor[f32, 2000] = std.tensor.from_vec(labels)
+    let p: Map[Text, Float] = {
+        "n_estimators": 100.0,
+        "learning_rate": 0.1,
+        "max_depth": 4.0,
+        "min_child_weight": 1.0,
+        "min_data_in_leaf": 5.0,
+        "reg_lambda": 1.0,
+        "max_bins": 64.0,
+    }
+    let t0 = std.time.now()
+    let m = std.ml.GBDT.fit(x, y, "binary", p, 42)
+    let t1 = std.time.now()
+    let prob = std.tensor.to_vec(m.predict_proba(x))
+    let t2 = std.time.now()
+    f"train {t1 - t0:.6f}s predict {t2 - t1:.6f}s log_loss {std.ml.log_loss(labels, prob):.6f} auc {std.ml.roc_auc(flags, prob):.6f} trees {m.n_trees()}"

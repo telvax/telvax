@@ -858,7 +858,9 @@ fn fit_logistic(args: &[Value]) -> Result<Value, RuntimeError> {
     let k = want_count(&args[2], "the number of classes")?;
     let c = want_f64(&args[3])?;
     if !c.is_finite() || c <= 0.0 {
-        return err(format!("fit_logistic: c is {c}; it must be finite and above 0"));
+        return err(format!(
+            "fit_logistic: c is {c}; it must be finite and above 0"
+        ));
     }
     let iterations = match &args[4] {
         Value::Int(it) if *it >= 0 => *it as usize,
@@ -1262,6 +1264,22 @@ pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value,
         }
         "classification_report" => Ok(Value::str(counts(args, f)?.report())),
         "roc_auc" => roc_auc(args),
+        "log_loss" => {
+            let y = want_floats(&args[0])?;
+            let p = want_floats(&args[1])?;
+            same_length(y.len(), p.len(), "log_loss")?;
+            let n = y.len().max(1) as f64;
+            let loss: f64 = y
+                .iter()
+                .zip(&p)
+                .map(|(y, p)| {
+                    let q = p.clamp(1e-12, 1.0 - 1e-12);
+                    -(y * q.ln() + (1.0 - y) * (1.0 - q).ln())
+                })
+                .sum::<f64>()
+                / n;
+            Ok(Value::Float(loss))
+        }
         "Scaler::fit" => Ok(Value::Native(Native::Scaler(Arc::new(fit_scaler(
             &want_floats(&args[0])?,
         )?)))),

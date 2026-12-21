@@ -12,6 +12,7 @@ pub mod debug;
 pub mod device_tensor;
 #[cfg(feature = "flight")]
 mod flight;
+mod gbdt;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 mod image;

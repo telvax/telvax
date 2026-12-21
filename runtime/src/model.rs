@@ -12,6 +12,7 @@ use serde_json::{Value as Json, json};
 use telvax_hir::{Dim, Prim, Ty};
 
 use crate::Interp;
+use crate::gbdt::{GbdtVal, Node as GbdtNode, Tree as GbdtTree};
 use crate::ml::{EncoderVal, FeaturesVal, ScalerVal};
 use crate::sparse::SparseVal;
 use crate::value::{Native, StructVal, TensorVal, Value};
@@ -152,6 +153,20 @@ impl Writer {
                 "target": f.target,
                 "numeric": f.numeric.iter().map(|(n, s)| json!([n, float(s.mean), float(s.std)])).collect::<Vec<_>>(),
                 "categorical": f.categorical.iter().map(|(n, c)| json!([n, c])).collect::<Vec<_>>(),
+            } }),
+            Value::Native(Native::Gbdt(m)) => json!({ "gbdt": {
+                "objective": m.objective,
+                "features": m.features,
+                "classes": m.classes,
+                "best_iteration": m.best_iteration,
+                "learning_rate": float(m.learning_rate),
+                "base": m.base.iter().map(|x| float(*x)).collect::<Vec<_>>(),
+                "order": m.order.iter().map(|x| *x as i64).collect::<Vec<_>>(),
+                "bins": m.bins.iter().map(|e| e.iter().map(|x| float(*x)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                "importances": m.importances.iter().map(|x| float(*x)).collect::<Vec<_>>(),
+                "trees": m.trees.iter().map(|round| round.iter().map(|t| t.nodes.iter().map(|n| json!([
+                    n.feature, n.threshold, n.left, n.right, float(n.value), float(n.gain)
+                ])).collect::<Vec<_>>()).collect::<Vec<_>>()).collect::<Vec<_>>(),
             } }),
             Value::Native(Native::Sparse(m)) => {
                 let indptr: Vec<i64> = m.indptr.iter().map(|x| *x as i64).collect();
@@ -564,6 +579,7 @@ impl Reader<'_, '_> {
             "LabelEncoder" => "label_encoder",
             "Features" => "features",
             "Sparse" => "sparse",
+            "GBDT" => "gbdt",
             _ => return None,
         })?;
         let damaged = || format!("{at}: the `{kind}` in the file is damaged");
@@ -613,6 +629,66 @@ impl Reader<'_, '_> {
                 }))))
             })()
             .ok_or_else(damaged),
+            "GBDT" => (|| -> Result<Value, String> {
+                let num = |j: &Json| unfloat(j).ok_or_else(damaged);
+                let usize_at = |j: &Json| j.as_u64().map(|x| x as usize).ok_or_else(damaged);
+                let trees = body["trees"]
+                    .as_array()
+                    .ok_or_else(damaged)?
+                    .iter()
+                    .map(|round| {
+                        round
+                            .as_array()
+                            .ok_or_else(damaged)?
+                            .iter()
+                            .map(|t| {
+                                let nodes = t
+                                    .as_array()
+                                    .ok_or_else(damaged)?
+                                    .iter()
+                                    .map(|n| {
+                                        let n = n.as_array().ok_or_else(damaged)?;
+                                        Ok(GbdtNode {
+                                            feature: usize_at(&n[0])?,
+                                            threshold: usize_at(&n[1])?,
+                                            left: usize_at(&n[2])?,
+                                            right: usize_at(&n[3])?,
+                                            value: num(&n[4])?,
+                                            gain: num(&n[5])?,
+                                        })
+                                    })
+                                    .collect::<Result<Vec<_>, String>>()?;
+                                Ok(GbdtTree { nodes })
+                            })
+                            .collect::<Result<Vec<_>, String>>()
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let floats = |j: &Json| -> Result<Vec<f64>, String> {
+                    j.as_array().ok_or_else(damaged)?.iter().map(num).collect()
+                };
+                Ok(Value::Native(Native::Gbdt(Arc::new(GbdtVal {
+                    objective: body["objective"].as_str().ok_or_else(damaged)?.to_string(),
+                    features: texts(&body["features"]).ok_or_else(damaged)?,
+                    classes: texts(&body["classes"]).ok_or_else(damaged)?,
+                    best_iteration: usize_at(&body["best_iteration"])?,
+                    learning_rate: num(&body["learning_rate"])?,
+                    base: floats(&body["base"])?,
+                    order: body["order"]
+                        .as_array()
+                        .ok_or_else(damaged)?
+                        .iter()
+                        .map(usize_at)
+                        .collect::<Result<Vec<_>, String>>()?,
+                    bins: body["bins"]
+                        .as_array()
+                        .ok_or_else(damaged)?
+                        .iter()
+                        .map(floats)
+                        .collect::<Result<Vec<_>, _>>()?,
+                    importances: floats(&body["importances"])?,
+                    trees,
+                }))))
+            })(),
             _ => (|| -> Result<Value, String> {
                 let rows = body["rows"].as_u64().ok_or_else(damaged)? as usize;
                 let cols = body["cols"].as_u64().ok_or_else(damaged)? as usize;
