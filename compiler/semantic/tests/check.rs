@@ -5028,6 +5028,13 @@ fn bad(t: Table[Row]):
 }
 
 #[test]
+fn batch_chunk_benchmark_is_clean() {
+    let src = include_str!("../../../benchmarks/fruit-classification/bench_batch.tvx");
+    let (_, errs) = check(src);
+    assert!(errs.is_empty(), "{errs:#?}");
+}
+
+#[test]
 fn onnx_tensor_handoff_is_checked() {
     assert_clean(
         r#"
@@ -5112,6 +5119,39 @@ fn wrap(t: Tensor[f32, 2, 3]) -> OnnxValue:
     return std.onnx.from_tensor(t, [2.0, 3.0])
 "#,
         "Int",
+    );
+}
+
+#[test]
+fn onnx_run_batch_chunk_argument_is_checked() {
+    assert_clean(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn auto(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts)).unwrap()
+
+fn hinted(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts), 64).unwrap()
+"#,
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn bad(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts), "64").unwrap()
+"#,
+        "integer",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn bad(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts), 64, 128).unwrap()
+"#,
+        "expected 1 or 2 argument(s), found 3",
     );
 }
 

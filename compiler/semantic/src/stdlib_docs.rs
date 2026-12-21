@@ -2886,8 +2886,8 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
     (
         "OnnxModel",
         "run_batch",
-        "(t: Tensor[f32, ..]) -> Result[OnnxValue, Text]",
-        "Runs the model once on an f32 tensor whose first dimension is a batch: `std.tensor.stack` makes one from a list of images. The first model output is returned, with one row per input in the same order as the images, so N images cost one ONNX Runtime call. A shape or element type the model does not take is a Text error.",
+        "(t: Tensor[f32, ..], chunk?: Int) -> Result[OnnxValue, Text]",
+        "Runs the model on an f32 tensor whose first dimension is a batch: `std.tensor.stack` makes one from a list of images. `chunk` is the number of rows per ONNX Runtime call. Omit it to let the runtime pick one from the tensor shape (about 16 MB of input per call, clamped to 32-128 rows), pass a positive `Int` to set it, or pass 0 for one call over the whole batch. Fewer calls save dispatch but cost more to stack and split: 32-128 is the range to start tuning in, and a batch of a few thousand in one call is often slower than per-image `run`. The first model output is returned, with one row per input in the same order, so changing `chunk` does not change the result. A shape or element type the model does not take is a Text error.",
     ),
     (
         "OnnxValue",
