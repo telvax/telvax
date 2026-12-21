@@ -1177,6 +1177,8 @@
 {"key": "method.OnnxValue.kind", "en": "The element type: `float32`, `int64` or `bool`.", "hash": "1576c221540500d7"},
 {"md": " |\n| `floats() -> List[Float]` | "},
 {"key": "method.OnnxValue.floats", "en": "The values of a `float32` tensor, in row-major order.", "hash": "6f3aa6aaa90c1acd"},
+{"md": " |\n| `rows(width: Int) -> List[List[Float]]` | "},
+{"key": "method.OnnxValue.rows", "en": "The values of a `float32` tensor as rows of `width` values, taken straight from the contiguous buffer in row-major order. `width` is normally the last dimension of a batch output, so `model.run_batch(batch).unwrap().rows(width)` gives one feature row per input without slicing a flat list in the interpreter (#580). It is an error when `width` is not positive or does not divide the number of values.", "hash": "ccfa7a98c656b989"},
 {"md": " |\n| `ints() -> List[Int]` | "},
 {"key": "method.OnnxValue.ints", "en": "The values of an `int64` or `bool` tensor, in row-major order.", "hash": "c613b4b12c69e2e0"},
 {"md": " |\n| `top_k(k: Int, normalize: Text) -> List[List[(Int, Float)]]` | "},

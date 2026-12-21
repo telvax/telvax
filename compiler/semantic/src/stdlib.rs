@@ -1733,6 +1733,14 @@ fn onnx_floats(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(Ty::Prim(Prim::F64)))
 }
 
+/// `OnnxValue.rows(width)`: split the contiguous f32 buffer into rows of `width` values, without
+/// an interpreter loop over `floats()` and `slice` (#580).
+fn onnx_rows(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_int(args, 0)?;
+    Ok(vec_of(vec_of(Ty::Prim(Prim::F64))))
+}
+
 fn onnx_top_k(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_int(args, 0)?;
@@ -5177,6 +5185,7 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("OnnxValue", "shape", sig(onnx_shape)),
     ("OnnxValue", "kind", sig(onnx_kind)),
     ("OnnxValue", "floats", sig(onnx_floats)),
+    ("OnnxValue", "rows", sig(onnx_rows)),
     ("OnnxValue", "ints", sig(encoding_ids)),
     ("OnnxValue", "top_k", sig(onnx_top_k)),
     ("OnnxValue", "take_rows", sig(onnx_take_rows)),
