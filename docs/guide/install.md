@@ -101,6 +101,16 @@ telvax self uninstall    # removes the programs and the PATH line
   [releases](https://github.com/telvax/telvax/releases), check it against its `.sha256` file and put the two
   programs in a folder of your `PATH`.
 * **From source:** `cargo install --locked --git https://github.com/telvax/telvax telvax_cli telvax_pkg`.
+* **pip / uv**, on macOS, Linux and Windows. The `telvax-cli` package on PyPI holds the native programs: no
+  Python code runs, and the wheel for your system is built from that system's release archive.
+
+  ```sh
+  uv tool install telvax-cli      # or: pipx install telvax-cli
+  telvax --version
+  ```
+
+  Upgrade with `uv tool upgrade telvax-cli`, remove with `uv tool uninstall telvax-cli`. To call Telvax from
+  Python or use it in Jupyter, install the `telvax` package instead; see [running models](models.md).
 
 ## Next
 

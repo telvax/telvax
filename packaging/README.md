@@ -12,4 +12,14 @@ Every stable release makes these from its own files. What is not set up is skipp
 
 Add a channel to `docs/guide/install.md` only after it works.
 
+`PYPI_PUBLISH` and `PYPI_PUBLISH_BINDINGS` are repository **variables**, not secrets: the value is a boolean flag,
+and GitHub does not expose the `secrets` context to a job-level `if:`. The credential is the OIDC token PyPI issues
+to the trusted publisher; no PyPI password is kept in the repository. `PACKAGES_TOKEN`, on the other hand, is a
+secret because it is a credential used inside a step.
+
+`python3 scripts/test-packaging.py` checks the wheels and the generated manifests without publishing anything.
+Once the flag is set, the next stable release publishes the wheels; `uv tool install telvax-cli` and
+`uv tool upgrade telvax-cli` are the end-to-end check. The user-facing instructions then belong in
+`docs/guide/install.md`.
+
 The bindings wheel takes its version from the release tag (`scripts/set-python-version.py`); `python/pyproject.toml` keeps `0.0.4` for local development.
