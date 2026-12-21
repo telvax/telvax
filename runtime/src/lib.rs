@@ -16,6 +16,7 @@ mod image;
 mod interp;
 mod ml;
 mod model;
+mod nn;
 pub mod native_table;
 mod onnx;
 mod plot;

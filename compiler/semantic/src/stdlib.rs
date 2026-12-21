@@ -2910,6 +2910,258 @@ fn to_vec(args: &[Ty]) -> Result<Ty, String> {
     })
 }
 
+// ---- std.nn: differentiable tensors ----------------------------------------------------------
+
+/// The tape receiver of an operation, or of `var` / `backward`.
+fn want_tape(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Tape" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `std.nn.Tape`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn nn_tape_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(named("Tape"))
+}
+
+fn nn_f32_tensor(args: &[Ty], i: usize) -> Result<(Ty, Vec<Dim>), String> {
+    let (elem, shape) = want_tensor(args, i)?.ok_or_else(|| {
+        format!(
+            "argument {} must be a statically shaped `Tensor[f32, ..]`, found `{}`",
+            i + 1,
+            args[i]
+        )
+    })?;
+    if !Ty::Prim(Prim::F32).accepts(&elem) {
+        return Err(format!(
+            "argument {} must have `f32` elements, found `{elem}`",
+            i + 1
+        ));
+    }
+    Ok((elem, shape))
+}
+
+fn nn_init(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_bind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    want(args, 1, &s())?;
+    nn_f32_tensor(args, 2)?;
+    Ok(args[2].clone())
+}
+
+/// Elementwise operation on two same-shaped tensors, with the tape as the first argument.
+fn nn_elementwise(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    nn_f32_tensor(args, 2)?;
+    elementwise(&args[1..])
+}
+
+fn nn_matmul(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    nn_f32_tensor(args, 2)?;
+    tensor_matmul(&args[1..])
+}
+
+fn nn_unary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    Ok(args[1].clone())
+}
+
+fn nn_scale(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    match &args[2] {
+        Ty::Prim(p) if p.is_float() => {}
+        Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 3 must be a float, found `{other}`")),
+    }
+    Ok(args[1].clone())
+}
+
+fn nn_reduce(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn nn_linear(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    let (_, w) = nn_f32_tensor(args, 2)?;
+    let (_, b) = nn_f32_tensor(args, 3)?;
+    if w.len() != 2 {
+        return Err(format!(
+            "`std.nn.linear`: weight must be rank 2, found {}",
+            shape_str(&w)
+        ));
+    }
+    if b.is_empty() || b.len() > 2 || b.last().is_none_or(|d| !matches!(d, Dim::Lit(1) | Dim::Named(_))) {
+        return Err(format!(
+            "`std.nn.linear`: bias must have one output value per row, found {}",
+            shape_str(&b)
+        ));
+    }
+    let z = tensor_matmul(&args[1..3])?;
+    if let Ty::Tensor { shape, .. } = &z {
+        let trail = &shape[shape.len().saturating_sub(b.len())..];
+        if trail.len() != b.len() || !trail.iter().zip(&b).all(|(a, d)| dims_match(a, d)) {
+            return Err(format!(
+                "`std.nn.linear`: bias shape {} does not match the product {}",
+                shape_str(&b),
+                shape_str(shape)
+            ));
+        }
+    }
+    Ok(z)
+}
+
+fn nn_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    nn_f32_tensor(args, 2)?;
+    elementwise(&args[1..])?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn nn_cross_entropy(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    let (_, logits) = nn_f32_tensor(args, 1)?;
+    let (_, labels) = nn_f32_tensor(args, 2)?;
+    if logits.len() != 2 || labels.len() != 1 || !dims_match(&logits[0], &labels[0]) {
+        return Err(format!(
+            "`std.nn.cross_entropy`: logits must be [N, C] and labels [N], found {} and {}",
+            shape_str(&logits),
+            shape_str(&labels)
+        ));
+    }
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn nn_backward(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    Ok(named("Grads"))
+}
+
+fn nn_grad(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    match &args[0] {
+        Ty::Named(n) if n == "Grads" => {}
+        Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 1 must be `Grads`, found `{other}`")),
+    }
+    want(args, 1, &s())?;
+    // The shape comes from the annotated result, like `std.tensor.from_vec`.
+    Ok(Ty::Unknown)
+}
+
+fn nn_grad_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_tensor(expected, "std.nn::grad")?;
+    Ok(expected.clone())
+}
+
+fn nn_param_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_tensor(expected, "std.nn::param")?;
+    Ok(expected.clone())
+}
+
+fn nn_param(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tape(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_opt(args: &[Ty], n: usize) -> Result<Ty, String> {
+    arity(args, n)?;
+    for (i, a) in args.iter().enumerate() {
+        match a {
+            Ty::Prim(p) if p.is_float() || p.is_int() => {}
+            Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "argument {} must be a number, found `{other}`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(named("Optimizer"))
+}
+
+fn nn_sgd_new(args: &[Ty]) -> Result<Ty, String> {
+    nn_opt(args, 1)
+}
+
+fn nn_adam_new(args: &[Ty]) -> Result<Ty, String> {
+    nn_opt(args, 4)
+}
+
+fn nn_method_bind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    nn_f32_tensor(args, 1)?;
+    Ok(args[1].clone())
+}
+
+fn nn_method_backward(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    nn_f32_tensor(args, 0)?;
+    Ok(named("Grads"))
+}
+
+fn nn_method_param(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_grad_get(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_method_step(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(Ty::Unit)
+}
+
+fn nn_step(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    match &args[0] {
+        Ty::Named(n) if n == "Optimizer" => {}
+        Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 1 must be an optimizer, found `{other}`")),
+    }
+    want_tape(args, 1)?;
+    Ok(Ty::Unit)
+}
+
 // ---- tables ------------------------------------------------------------------------------
 
 fn want_table(args: &[Ty], i: usize) -> Result<Option<String>, String> {
@@ -4435,6 +4687,37 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::Scaler::fit", sig(ml_scaler_fit)),
     ("std::ml::LabelEncoder::fit", sig(ml_encoder_fit)),
     ("std::ml::Features::fit", sig(ml_features_fit)),
+    // ---- std.nn
+    ("std::nn::Tape::new", sig(nn_tape_new)),
+    ("std::nn::bind", sig(nn_bind)),
+    ("std::nn::init", sig_expected(nn_init, nn_param_result)),
+    ("std::nn::linear", sig(nn_linear)),
+    ("std::nn::add", sig(nn_elementwise)),
+    ("std::nn::sub", sig(nn_elementwise)),
+    ("std::nn::mul", sig(nn_elementwise)),
+    ("std::nn::matmul", sig(nn_matmul)),
+    ("std::nn::scale", sig(nn_scale)),
+    ("std::nn::relu", sig(nn_unary)),
+    ("std::nn::sigmoid", sig(nn_unary)),
+    ("std::nn::tanh", sig(nn_unary)),
+    ("std::nn::softmax", sig(nn_unary)),
+    ("std::nn::sum", sig(nn_reduce)),
+    ("std::nn::mean", sig(nn_reduce)),
+    ("std::nn::mse", sig(nn_loss)),
+    ("std::nn::bce", sig(nn_loss)),
+    ("std::nn::cross_entropy", sig(nn_cross_entropy)),
+    ("std::nn::backward", sig(nn_backward)),
+    (
+        "std::nn::grad",
+        sig_expected(nn_grad, nn_grad_result),
+    ),
+    (
+        "std::nn::param",
+        sig_expected(nn_param, nn_param_result),
+    ),
+    ("std::nn::SGD::new", sig(nn_sgd_new)),
+    ("std::nn::Adam::new", sig(nn_adam_new)),
+    ("std::nn::step", sig(nn_step)),
     ("std::table::take", sig(table_take)),
     ("std::time::weekday", sig(time_part)),
     ("std::time::hour", sig(time_part)),
@@ -4853,6 +5136,19 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Features", "names", sig(no_args_texts)),
     ("Features", "width", sig(sparse_int)),
     ("Features", "target", sig(no_args_text)),
+    ("Tape", "bind", sig(nn_method_bind)),
+    ("Tape", "backward", sig(nn_method_backward)),
+    (
+        "Tape",
+        "param",
+        sig_expected(nn_method_param, nn_param_result),
+    ),
+    (
+        "Grads",
+        "get",
+        sig_expected(nn_grad_get, nn_grad_result),
+    ),
+    ("Optimizer", "step", sig(nn_method_step)),
     ("OnnxModel", "inputs", sig(onnx_io)),
     ("OnnxModel", "outputs", sig(onnx_io)),
     ("OnnxModel", "run", sig(onnx_run)),
@@ -4988,6 +5284,11 @@ const TYPES: &[&str] = &[
     "std::ml::Scaler",
     "std::ml::LabelEncoder",
     "std::ml::Features",
+    "std::nn::Tape",
+    "std::nn::Grads",
+    "std::nn::SGD",
+    "std::nn::Adam",
+    "std::nn::Optimizer",
     "std::bytes::Bytes",
     "std::json::Value",
     "std::http::client::HttpResponse",
