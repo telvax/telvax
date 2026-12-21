@@ -36,9 +36,13 @@ class NeedsTest(unittest.TestCase):
         self.assertEqual(needs["verify-windows"], ["plan", "publish-windows"])
         self.assertEqual(needs["image-manifest"], ["plan", "publish", "image"])
         # A job that needs all the others is how `timing` is wired. `site-refresh` only runs when
-        # nothing is published (`timing` only runs when something is) and `notify-failure` only
-        # reports a failed run, so neither is part of it.
-        self.assertEqual(set(needs["timing"]), set(needs) - {"timing", "site-refresh", "notify-failure"})
+        # nothing is published (`timing` only runs when something is), `notify-failure` only reports a
+        # failed run, and `changelog-draft` is post-release housekeeping, so none is part of it.
+        self.assertEqual(
+            set(needs["timing"]),
+            set(needs) - {"timing", "site-refresh", "notify-failure", "changelog-draft"},
+        )
+        self.assertEqual(needs["changelog-draft"], ["plan", "publish"])
 
     def test_job_names_of_matrices_and_reusable_workflows(self):
         known = {"build", "site", "image"}

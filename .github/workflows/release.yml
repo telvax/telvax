@@ -402,6 +402,58 @@ jobs:
             git -C "$repo" push -q
           done
 
+  # Opens (or refreshes) a draft pull request with the changelog entry for the release: the merged PR titles
+  # since the previous tag, grouped by conventional commit. It is a starting point for the maintainer's prose,
+  # not the release notes, and it never publishes anything. Deliberately not a dependency of `timing` or
+  # `notify-failure`: it runs after the release and does not decide whether the release succeeded.
+  changelog-draft:
+    needs: [plan, publish]
+    if: always() && needs.publish.result == 'success' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: develop
+          fetch-depth: 0
+      - name: Draft the entry
+        id: draft
+        run: |
+          version="${TAG#v}"
+          previous="$(git tag -l 'v[0-9]*' | grep -Fxv "$TAG" | scripts/semver-max.sh || true)"
+          echo "previous=$previous" >> "$GITHUB_ENV"
+          args=("$version" CHANGELOG.md --out CHANGELOG.new)
+          if [ -n "$previous" ]; then
+            args+=(--since "$(git log -1 --format=%cI "$previous")" --since-tag "$previous")
+          fi
+          changed="$(python3 scripts/changelog-draft.py "${args[@]}")"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          [ "$changed" = changed ] && mv CHANGELOG.new CHANGELOG.md || true
+      - name: Open or update the draft pull request
+        if: steps.draft.outputs.changed == 'changed'
+        run: |
+          branch="changelog-draft/$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add CHANGELOG.md
+          git diff --cached --quiet && { echo "no change to the changelog"; exit 0; }
+          git commit -qm "docs: draft changelog for ${TAG#v}"
+          git push -q -f origin "$branch"
+          body="Draft of the \`${TAG#v}\` changelog entry from the merged pull requests since \`${previous:-the start of the repository}\`. Review it and fold the useful items into the release prose; the list is only a starting point. Regenerated on every release."
+          number="$(gh pr list --base develop --head "$branch" --state open --json number -q '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh pr comment "$number" --body "Regenerated for \`$TAG\`."
+          else
+            gh pr create --base develop --head "$branch" --draft \
+              --title "docs: changelog draft for ${TAG#v}" --body "$body"
+          fi
+
   # Packages the VS Code extension at the release version, attaches the .vsix to the release and,
   # when the tokens exist, publishes it to the Visual Studio Marketplace and Open VSX.
   # Without VSCE_PAT / OVSX_PAT those two steps are skipped, so the job also works before the
