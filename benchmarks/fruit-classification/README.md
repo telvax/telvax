@@ -24,6 +24,18 @@ python baseline.py                           # the Python equivalent, writes bas
 python benchmark.py --telvax /path/to/telvax # medians and BENCHMARK.md
 ```
 
+On macOS with Homebrew, check `python3 --version` before creating that venv. Python 3.15 has no
+`onnxruntime` wheel yet, so `pip install onnxruntime` reports "from versions: none". Create the
+venv with 3.12 instead (adjust the install line above to use it):
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+# then install numpy, pillow, torch, onnx, onnxruntime and scikit-learn
+```
+
+`benchmark.py` warns when the Python it was told to use is 3.15 or newer.
+
 `telvax` must be the **ONNX build** (`std.onnx` is an error in the default/lite builds):
 
 ```sh
