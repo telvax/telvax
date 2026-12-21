@@ -5080,6 +5080,39 @@ fn wrap(t: Tensor[f32, 2, 3]) -> OnnxValue:
     );
 }
 
+#[test]
+fn onnx_provider_argument_is_checked() {
+    assert_clean(
+        r#"
+from std.onnx import OnnxModel
+
+fn load(p: Text) -> Result[OnnxModel, Text]:
+    return std.onnx.load(p, "cuda")
+
+fn available() -> List[Text]:
+    return std.onnx.providers()
+"#,
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel
+
+fn load(p: Text) -> Result[OnnxModel, Text]:
+    return std.onnx.load(p, 1)
+"#,
+        "Text",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel
+
+fn load(p: Text) -> Result[OnnxModel, Text]:
+    return std.onnx.load(p, "cpu", "cuda")
+"#,
+        "expected 1 or 2 argument(s) for std.onnx.load",
+    );
+}
+
 // ---- RFC 0032: light std imports and inferred types -----------------------------------------
 
 fn extern_paths(e: &hir::Expr, out: &mut Vec<String>) {

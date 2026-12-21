@@ -26,12 +26,20 @@ live = ["dep:ureq", "dep:postgres"]
 # Arrow Flight client (`std.table.read_flight`, `write_flight`). Off by default: it adds gRPC (tonic).
 flight = ["dep:arrow-flight", "dep:tonic", "dep:futures", "dep:tokio"]
 tables = ["dep:datafusion", "dep:tokio", "dep:parquet", "arrow/ipc_compression"]
+# Execution providers for `std.onnx.load(path, provider)` and `std.onnx.providers()` (RFC 0038, #487).
+# `lax-feature-matching` lets ort pick the closest prebuilt artifact for the static build: no single artifact
+# bundles every provider. The normal build loads providers from the capability at run time instead.
+onnx-cuda = ["ort/cuda"]
+onnx-tensorrt = ["ort/tensorrt"]
+onnx-directml = ["ort/directml"]
+onnx-coreml = ["ort/coreml"]
+onnx-providers = ["onnx-cuda", "onnx-tensorrt", "onnx-directml", "onnx-coreml", "ort/preload-dylibs"]
 # Pretrained models with ONNX Runtime (`std.onnx`) and their tokenizers (`std.tokenize`): the telvax-onnx build (#398).
 # Static link: ONNX Runtime is downloaded and linked at build time. Kept for the transitional telvax-onnx build.
-onnx = ["dep:ort", "dep:tokenizers", "ort/download-binaries"]
+onnx = ["dep:ort", "dep:tokenizers", "ort/download-binaries", "ort/lax-feature-matching", "onnx-providers"]
 # Normal builds: keep the std.onnx / std.tokenize signatures and load ONNX Runtime at the first call from
 # TELVAX_CAP_PATH or ~/.telvax/caps/<target>/onnx-runtime-<version>/. No library is linked into the binary.
-onnx-dynamic = ["dep:ort", "dep:tokenizers", "ort/load-dynamic"]
+onnx-dynamic = ["dep:ort", "dep:tokenizers", "ort/load-dynamic", "onnx-providers"]
 
 [dependencies]
 arrow = { version = "59", default-features = false, features = ["csv", "ipc"] }

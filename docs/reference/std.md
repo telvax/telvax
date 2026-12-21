@@ -3379,10 +3379,18 @@ A vector store. With `--live` and a `postgres://` address it uses PostgreSQL wit
 #### `std.onnx.load`
 
 ```text
-std.onnx.load(path: Text) -> Result[OnnxModel, Text]
+std.onnx.load(path: Text, provider: Text = "cpu") -> Result[OnnxModel, Text]
 ```
 
-A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In every build except `telvax-lite`: ONNX Runtime is loaded from the capability installed by `tvpm install onnx-runtime`, from `TELVAX_CAP_PATH` or `~/.telvax/caps/<target>/onnx-runtime-<version>/`. Without it the call is an `Err` naming that command. The static `onnx` feature keeps linking ONNX Runtime for the transitional `telvax-onnx` build. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
+A model in the ONNX format, loaded by ONNX Runtime, its graph optimized and its operations spread over every core. `provider` is `cpu` (the default), `cuda`, `tensorrt`, `directml` or `coreml`; an unavailable provider is an `Err` naming the capability or the missing hardware, never a silent CPU fallback. In every build except `telvax-lite`: ONNX Runtime is loaded from the capability installed by `tvpm install onnx-runtime` (or `onnx-runtime-cuda` for the CUDA providers), from `TELVAX_CAP_PATH` or `~/.telvax/caps/<target>/onnx-runtime-<version>/`. Without it the call is an `Err` naming that command. The static `onnx` feature keeps linking ONNX Runtime for the transitional `telvax-onnx` build. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
+
+#### `std.onnx.providers`
+
+```text
+std.onnx.providers() -> List[Text]
+```
+
+The execution providers available in this build and loaded runtime, starting with `cpu` (RFC 0038). Needs the same installed capability as `std.onnx.load`; without it the call is an `Err` naming the install command. Use it in a health check or a test to tell what a machine can run.
 
 #### `std.onnx.ints`
 

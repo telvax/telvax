@@ -1655,11 +1655,25 @@ fn image_normalize(args: &[Ty]) -> Result<Ty, String> {
     })
 }
 
-/// `std.onnx.load(path)`.
+/// `std.onnx.load(path, provider?)` (RFC 0038).
 fn onnx_load(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!(
+            "expected 1 or 2 argument(s) for std.onnx.load, found {}",
+            args.len()
+        ));
+    }
     want(args, 0, &s())?;
+    if args.len() == 2 {
+        want(args, 1, &s())?;
+    }
     Ok(result_of(named("OnnxModel"), s()))
+}
+
+/// `std.onnx.providers()` (RFC 0038).
+fn onnx_providers(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
 }
 
 /// `std.tokenize.load(path)`.
@@ -4384,6 +4398,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::image::resize", sig(image_resize)),
     ("std::image::normalize", sig(image_normalize)),
     ("std::onnx::load", sig(onnx_load)),
+    ("std::onnx::providers", sig(onnx_providers)),
     ("std::onnx::ints", sig(onnx_make_ints)),
     ("std::onnx::floats", sig(onnx_make_floats)),
     ("std::onnx::from_tensor", sig(onnx_from_tensor)),
