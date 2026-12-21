@@ -241,6 +241,55 @@ fn resize_matches_numpy_bilinear() {
     near(&data, &want, 1e-5, "bilinear resize vs NumPy");
 }
 
+/// A deterministic fixture that pins `resize` to the `tf.image.resize(bilinear,
+/// antialias=false)` convention on a *downscale*: source pixel centres at
+/// `(i + 0.5) * W / width - 0.5`, clamped to the edge, then plain bilinear.
+/// Pillow's `BILINEAR` widens the filter by the reduction factor when shrinking,
+/// so it antialiases and produces different pixels; see docs/guide/models.md.
+#[test]
+fn resize_downscale_matches_tf_image_bilinear_convention() {
+    let values = (0..48)
+        .map(|j| format!("{:?}", j as f64 / 48.0))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let src = format!(
+        r#"
+fn fixture() -> Tensor[f32, 4, 4, 3]:
+    std.tensor.from_vec([{values}])
+
+fn small() -> Tensor[f32, 2, 2, 3]:
+    return std.image.resize(fixture(), 2, 2)
+"#
+    );
+    let (ast, perrs) = telvax_parser::parse(&src);
+    assert!(perrs.is_empty(), "parse: {perrs:?}");
+    let (hir, diags) = telvax_hir::lower(&ast.unwrap());
+    assert!(diags.is_empty(), "check: {diags:?}");
+    let i = Interp::new(hir).expect("globals should initialise");
+    let (shape, data) = tensor(run(&i, "small", vec![]));
+    assert_eq!(shape, vec![2, 2, 3]);
+
+    // Source pixel (y, x, c) is (y * 12 + x * 3 + c) / 48. For a 4 -> 2 resize
+    // the centre of output (oy, ox) is (2 * oy + 0.5, 2 * ox + 0.5) in source
+    // pixel coordinates, i.e. a 2x2 block averaged with weight 1/4 each.
+    let mut want = Vec::new();
+    for oy in 0..2 {
+        for ox in 0..2 {
+            for c in 0..3 {
+                let s: f64 = (0..2)
+                    .flat_map(|dy| {
+                        (0..2).map(move |dx| {
+                            ((2 * oy + dy) * 12 + (2 * ox + dx) * 3 + c) as f64 / 48.0
+                        })
+                    })
+                    .sum();
+                want.push((s / 4.0) as f32 as f64);
+            }
+        }
+    }
+    near(&data, &want, 1e-7, "4x4 -> 2x2 bilinear downscale");
+}
+
 #[test]
 fn resize_rejects_non_positive_dimensions() {
     let i = interp(Caps::ALL);
