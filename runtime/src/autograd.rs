@@ -123,6 +123,10 @@ fn f64s(t: &TensorVal) -> Vec<f64> {
     t.to_f64_vec()
 }
 
+pub(crate) fn f64s_of(t: &TensorVal) -> Vec<f64> {
+    t.to_f64_vec()
+}
+
 fn grad_tensor(data: Vec<f64>, shape: Vec<usize>, dtype: DType) -> Arc<TensorVal> {
     let n: usize = shape.iter().product();
     let mut v = data;

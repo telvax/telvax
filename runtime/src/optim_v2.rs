@@ -35,7 +35,7 @@ fn want_tape(v: &Value) -> Result<Arc<autograd::Tape>, RuntimeError> {
 
 fn want_opt(v: &Value) -> Result<Arc<Optimizer>, RuntimeError> {
     match v {
-        Value::Native(Native::Opt(o)) => Ok(o.clone()),
+        Value::Native(Native::OptV2(o)) => Ok(o.clone()),
         other => err(format!(
             "std.optim: expected an optimizer, found {}",
             other.type_name()
@@ -45,7 +45,7 @@ fn want_opt(v: &Value) -> Result<Arc<Optimizer>, RuntimeError> {
 
 fn want_schedule(v: &Value) -> Result<Arc<Schedule>, RuntimeError> {
     match v {
-        Value::Native(Native::Schedule(s)) => Ok(s.clone()),
+        Value::Native(Native::ScheduleV2(s)) => Ok(s.clone()),
         other => err(format!(
             "std.optim: expected a Schedule, found {}",
             other.type_name()
@@ -55,7 +55,7 @@ fn want_schedule(v: &Value) -> Result<Arc<Schedule>, RuntimeError> {
 
 fn want_acc(v: &Value) -> Result<Arc<Accumulator>, RuntimeError> {
     match v {
-        Value::Native(Native::Accumulator(a)) => Ok(a.clone()),
+        Value::Native(Native::AccumulatorV2(a)) => Ok(a.clone()),
         other => err(format!(
             "std.optim: expected an Accumulator, found {}",
             other.type_name()
@@ -439,7 +439,7 @@ pub(crate) fn step(
         let mut slots = opt.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots.insert("step".to_string(), f32_tensor(vec![1], vec![update as f64]));
     }
-    Ok(Value::Native(Native::StepReport(Arc::new(StepReport {
+    Ok(Value::Native(Native::StepReportV2(Arc::new(StepReport {
         step: update,
         lr,
         grad_norm,
@@ -505,7 +505,7 @@ fn new_opt(path: &str, args: &[Value]) -> Res {
     if path.contains("LinearWarmup") {
         let warmup_steps = want_int(&args[0])?;
         let start_factor = args.get(1).map(want_float).transpose()?.unwrap_or(0.0);
-        return Ok(Value::Native(Native::Schedule(Arc::new(Schedule {
+        return Ok(Value::Native(Native::ScheduleV2(Arc::new(Schedule {
             kind: ScheduleKind::LinearWarmup {
                 warmup_steps,
                 start_factor,
@@ -516,7 +516,7 @@ fn new_opt(path: &str, args: &[Value]) -> Res {
         let total_steps = want_int(&args[0])?;
         let min_lr = args.get(1).map(want_float).transpose()?.unwrap_or(0.0);
         let warmup_steps = args.get(2).map(want_int).transpose()?.unwrap_or(0);
-        return Ok(Value::Native(Native::Schedule(Arc::new(Schedule {
+        return Ok(Value::Native(Native::ScheduleV2(Arc::new(Schedule {
             kind: ScheduleKind::Cosine {
                 total_steps,
                 min_lr,
@@ -555,7 +555,7 @@ fn new_opt(path: &str, args: &[Value]) -> Res {
             let _momentum = args.get(1).map(want_float).transpose()?.unwrap_or(0.0);
             (OptKind::Sgd, lr, 0.0, 0.0, 0.0, 0.0, 1.0, false)
         };
-    Ok(Value::Native(Native::Opt(Arc::new(Optimizer {
+    Ok(Value::Native(Native::OptV2(Arc::new(Optimizer {
         kind,
         lr,
         momentum: if kind == OptKind::Sgd { beta1 } else { 0.0 },
@@ -598,10 +598,12 @@ pub(crate) fn call(_interp: &Interp, path: &str, args: &[Value], _result: &Ty) -
             if microsteps < 1 {
                 return err("std.optim.accumulate: microsteps must be positive");
             }
-            Ok(Value::Native(Native::Accumulator(Arc::new(Accumulator {
-                microsteps: microsteps as usize,
-                calls: Mutex::new(0),
-            }))))
+            Ok(Value::Native(Native::AccumulatorV2(Arc::new(
+                Accumulator {
+                    microsteps: microsteps as usize,
+                    calls: Mutex::new(0),
+                },
+            ))))
         }
         _ => err(format!("std.optim has no function `{name}`")),
     }
@@ -609,7 +611,7 @@ pub(crate) fn call(_interp: &Interp, path: &str, args: &[Value], _result: &Ty) -
 
 pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Value]) -> Res {
     match receiver {
-        Value::Native(Native::Opt(o)) => match name {
+        Value::Native(Native::OptV2(o)) => match name {
             "set_schedule" => {
                 let s = want_schedule(&args[0])?;
                 *o.schedule.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
@@ -632,11 +634,11 @@ pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Valu
             }
             _ => err(format!("Optimizer has no method `{name}`")),
         },
-        Value::Native(Native::Schedule(s)) => match name {
+        Value::Native(Native::ScheduleV2(s)) => match name {
             "step" => Ok(Value::Float(s.multiplier(want_int(&args[0])?))),
             _ => err(format!("Schedule has no method `{name}`")),
         },
-        Value::Native(Native::Accumulator(a)) => match name {
+        Value::Native(Native::AccumulatorV2(a)) => match name {
             "backward" => {
                 let tape = want_tape(&args[0])?;
                 let scale = 1.0 / a.microsteps as f64;
@@ -649,7 +651,7 @@ pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Valu
             )),
             _ => err(format!("Accumulator has no method `{name}`")),
         },
-        Value::Native(Native::StepReport(r)) => match name {
+        Value::Native(Native::StepReportV2(r)) => match name {
             "step" => Ok(Value::Int(r.step as i64)),
             "lr" => Ok(Value::Float(r.lr)),
             "grad_norm" => Ok(Value::Float(r.grad_norm)),
@@ -657,5 +659,86 @@ pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Valu
             _ => err(format!("StepReport has no method `{name}`")),
         },
         _ => err("std.optim: unsupported receiver"),
+    }
+}
+
+/// Converts the autograd optimizer into the native LoRA trainer's AdamW view (RFC 0053).
+pub(crate) fn to_native_adamw(opt: &Optimizer) -> crate::optim::AdamW {
+    let mut o = crate::optim::AdamW::new(
+        opt.lr,
+        opt.beta1.max(0.9),
+        opt.beta2.max(0.95),
+        opt.eps.max(1e-8),
+        opt.weight_decay,
+        opt.loss_scale,
+        opt.master_weights,
+    )
+    .unwrap_or_else(|_| {
+        crate::optim::AdamW::new(opt.lr, 0.9, 0.95, 1e-8, 0.0, 1.0, true)
+            .expect("valid fallback AdamW")
+    });
+    o.step = opt.updates.load(std::sync::atomic::Ordering::Relaxed);
+    let slots = opt.slots.lock().unwrap_or_else(|e| e.into_inner());
+    let mut names = std::collections::BTreeSet::new();
+    for key in slots.keys() {
+        if let Some((prefix, name)) = key.split_once(':')
+            && matches!(prefix, "m" | "v" | "master")
+        {
+            names.insert(name.to_string());
+        }
+    }
+    for name in names {
+        let m = slots
+            .get(&format!("m:{name}"))
+            .map(|t| crate::autograd::f64s_of(t))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|x| x as f32)
+            .collect::<Vec<_>>();
+        let v = slots
+            .get(&format!("v:{name}"))
+            .map(|t| crate::autograd::f64s_of(t))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|x| x as f32)
+            .collect::<Vec<_>>();
+        let master = slots
+            .get(&format!("master:{name}"))
+            .map(|t| crate::autograd::f64s_of(t))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|x| x as f32)
+            .collect::<Vec<_>>();
+        if !m.is_empty() && m.len() == v.len() && m.len() == master.len() {
+            o.slots
+                .insert(name, crate::optim::AdamSlot { m, v, master });
+        }
+    }
+    o
+}
+
+/// Converts a v2 schedule into the native LoRA trainer's CosineSchedule view.
+pub(crate) fn to_native_schedule(s: &Schedule, base_lr: f64) -> crate::optim::CosineSchedule {
+    match &s.kind {
+        ScheduleKind::Cosine {
+            total_steps,
+            min_lr,
+            warmup_steps,
+        } => crate::optim::CosineSchedule::new(
+            (*total_steps).max(1) as usize,
+            *min_lr,
+            (*warmup_steps).max(0) as usize,
+            base_lr,
+        )
+        .unwrap_or_else(|_| {
+            crate::optim::CosineSchedule::new(1, 0.0, 0, base_lr).expect("valid fallback schedule")
+        }),
+        ScheduleKind::LinearWarmup { warmup_steps, .. } => crate::optim::CosineSchedule::new(
+            (*warmup_steps).max(1) as usize,
+            0.0,
+            (*warmup_steps).max(0) as usize,
+            base_lr,
+        )
+        .expect("valid warmup schedule"),
     }
 }

@@ -4140,7 +4140,7 @@ fn au_grads(args: &[Ty], i: usize) -> Result<(), String> {
 
 fn au_opt(args: &[Ty], i: usize) -> Result<(), String> {
     match &args[i] {
-        Ty::Named(n) if n == "Optimizer" || n == "SGD" || n == "Adam" => Ok(()),
+        Ty::Named(n) if n == "Optimizer" || n == "AdamW" || n == "SGD" || n == "Adam" => Ok(()),
         Ty::Unknown | Ty::Never => Ok(()),
         other => Err(format!(
             "argument {} must be an optimizer, found `{other}`",
@@ -4344,7 +4344,7 @@ fn au_adamw(args: &[Ty]) -> Result<Ty, String> {
             au_opt_number(&[a.clone()], 0)?;
         }
     }
-    Ok(named("Optimizer"))
+    Ok(named("AdamW"))
 }
 
 fn au_schedule_args(args: &[Ty], low: usize, high: usize) -> Result<Ty, String> {
@@ -4414,12 +4414,20 @@ fn au_accumulate(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn au_schedule_step(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
+    au_args_range(args, 0, 1)?;
+    if args.is_empty() {
+        return Ok(Ty::Prim(Prim::F64));
+    }
     match &args[0] {
         Ty::Prim(p) if p.is_int() => {}
         Ty::IntVar(_) | Ty::Unknown | Ty::Never => {}
         other => return Err(format!("argument 1 must be Int, found `{other}`")),
     }
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn au_schedule_lr(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
     Ok(Ty::Prim(Prim::F64))
 }
 
@@ -4441,7 +4449,10 @@ fn au_named_type(args: &[Ty], i: usize, name: &str) -> Result<(), String> {
 }
 
 fn au_opt_method_step(args: &[Ty]) -> Result<Ty, String> {
-    au_args_range(args, 1, 3)?;
+    au_args_range(args, 0, 3)?;
+    if args.is_empty() {
+        return Ok(Ty::Prim(Prim::I64));
+    }
     au_tape(args, 0)?;
     for (i, a) in args.iter().enumerate().skip(1) {
         match a {
@@ -4661,23 +4672,6 @@ fn r53_train_step(args: &[Ty]) -> Result<Ty, String> {
     is_named_arg(args, 1, "LoRAModel", "LoRAModel")?;
     is_named_arg(args, 2, "Batch", "Batch")?;
     Ok(result_of(option_of(Ty::Prim(Prim::F64)), s()))
-}
-
-fn r53_adamw_new(args: &[Ty]) -> Result<Ty, String> {
-    generic_check(args, 1, 7)?;
-    Ok(named("AdamW"))
-}
-
-fn r53_cosine_new(args: &[Ty]) -> Result<Ty, String> {
-    generic_check(args, 1, 4)?;
-    want_int(args, 0)?;
-    Ok(named("Schedule"))
-}
-
-fn r53_accumulate(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    want_int(args, 0)?;
-    Ok(named("Accumulator"))
 }
 
 fn r53_load_jsonl(args: &[Ty]) -> Result<Ty, String> {
@@ -6545,7 +6539,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     (
         "std::optim::CosineSchedule::new",
-        sig(|a| au_schedule_args(a, 1, 3)),
+        sig(|a| au_schedule_args(a, 1, 4)),
     ),
     ("std::optim::step", sig(au_step)),
     ("std::optim::clip_grad_norm", sig(au_clip_norm)),
@@ -6936,9 +6930,6 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::lora::sft_loss", sig(r53_sft_loss)),
     ("std::lora::Trainer::new", sig(r53_trainer_new)),
     ("std::lora::train_step", sig(r53_train_step)),
-    ("std::optim::AdamW::new", sig(r53_adamw_new)),
-    ("std::optim::CosineSchedule::new", sig(r53_cosine_new)),
-    ("std::optim::accumulate", sig(r53_accumulate)),
     ("std::data::load_jsonl", sig(r53_load_jsonl)),
     ("std::data::load_parquet", sig(r53_load_parquet)),
     ("std::data::encode_sft", sig(r53_encode_sft)),
@@ -7097,9 +7088,10 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("LoraTrainer", "optimizer", sig(fixed::<0, 10>)),
     ("LoraTrainer", "rng", sig(fixed::<0, 19>)),
     ("LoraTrainer", "rng_state", sig(fixed::<0, 5>)),
-    ("AdamW", "step", sig(fixed::<0, 1>)),
-    ("Schedule", "lr", sig(fixed::<0, 2>)),
-    ("Schedule", "step", sig(fixed::<0, 1>)),
+    ("AdamW", "step", sig(au_opt_method_step)),
+    ("AdamW", "set_schedule", sig(au_set_schedule)),
+    ("AdamW", "state", sig(au_opt_state)),
+    ("AdamW", "load_state", sig(au_load_state)),
     ("QuantizedTensor", "dequantize", sig(fixed::<0, 4>)),
     ("QuantizedTensor", "shape", sig(fixed::<0, 5>)),
     ("QuantizedTensor", "compute_dtype", sig(fixed::<0, 6>)),
@@ -7201,6 +7193,7 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Optimizer", "state", sig(au_opt_state)),
     ("Optimizer", "load_state", sig(au_load_state)),
     ("Schedule", "step", sig(au_schedule_step)),
+    ("Schedule", "lr", sig(au_schedule_lr)),
     ("Accumulator", "backward", sig(au_acc_backward)),
     ("Accumulator", "ready", sig(au_no_args_bool)),
     ("StepReport", "step", sig(au_no_args_int)),
@@ -7352,9 +7345,6 @@ const TYPES: &[&str] = &[
     "std::lora::LoRAModel",
     "std::lora::LoraTrainer",
     "std::quantization::QuantizedTensor",
-    "std::optim::AdamW",
-    "std::optim::Schedule",
-    "std::optim::Accumulator",
     "std::data::Dataset",
     "std::data::EncodedDataset",
     "std::data::Batch",
@@ -7371,6 +7361,7 @@ const TYPES: &[&str] = &[
     "std::ml::LabelEncoder",
     "std::ml::Features",
     "std::optim::Optimizer",
+    "std::optim::AdamW",
     "std::optim::Schedule",
     "std::optim::Accumulator",
     "std::optim::StepReport",

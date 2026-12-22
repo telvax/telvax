@@ -1341,6 +1341,14 @@ pub enum Native {
     AutoVar(Arc<crate::autograd::VarCell>),
     /// Grads returned by `std.autograd.backward`.
     AutoGrad(Arc<crate::autograd::Grads>),
+    /// `std.optim` autograd-integrated optimizer handle (RFC 0051).
+    OptV2(Arc<crate::optim_v2::Optimizer>),
+    /// `std.optim` autograd-integrated LR schedule (RFC 0051).
+    ScheduleV2(Arc<crate::optim_v2::Schedule>),
+    /// `std.optim` autograd-integrated gradient accumulator (RFC 0051).
+    AccumulatorV2(Arc<crate::optim_v2::Accumulator>),
+    /// `std.optim` autograd-integrated step report (RFC 0051).
+    StepReportV2(Arc<crate::optim_v2::StepReport>),
     /// `std.optim.AdamW`: optimizer with FP32 slots.
     Opt(Arc<std::sync::RwLock<crate::optim::AdamW>>),
     /// `std.optim.CosineSchedule`: learning-rate schedule.

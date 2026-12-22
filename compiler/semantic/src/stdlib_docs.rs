@@ -2142,19 +2142,9 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Bias-corrected Adam with persistent moment slots.",
     ),
     f(
-        "std::optim::AdamW::new",
-        "std.optim.AdamW.new(learning_rate: Float, beta1: Float = 0.9, beta2: Float = 0.95, epsilon: Float = 1e-8, weight_decay: Float = 0.0, loss_scale: Float = 1.0, master_weights: Bool = true) -> Optimizer",
-        "Adam with decoupled FP32 weight decay, skipped for `no_decay` variables. Half-precision parameters get FP32 master copies when `master_weights` is true; `loss_scale` divides gradients and an inf/NaN gradient raises a named overflow error.",
-    ),
-    f(
         "std::optim::LinearWarmup::new",
         "std.optim.LinearWarmup.new(warmup_steps: Int, start_factor: Float = 0.0) -> Schedule",
         "Linear warmup multiplier from `start_factor` to 1.0 over `warmup_steps` steps.",
-    ),
-    f(
-        "std::optim::CosineSchedule::new",
-        "std.optim.CosineSchedule.new(total_steps: Int, min_lr: Float = 0.0, warmup_steps: Int = 0) -> Schedule",
-        "Linear warmup followed by a cosine decay from the optimizer's base learning rate to `min_lr` at `total_steps`.",
     ),
     f(
         "std::optim::step",
@@ -2170,11 +2160,6 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::optim::clip_grad_value",
         "std.optim.clip_grad_value(tape: Tape, max_value: Float) -> None",
         "Clamps every gradient element to `[-max_value, max_value]`.",
-    ),
-    f(
-        "std::optim::accumulate",
-        "std.optim.accumulate(microsteps: Int) -> Accumulator",
-        "An accumulator that scales each `backward` by `1 / microsteps` and sums gradients until `microsteps` calls have run.",
     ),
     // ---- std.autograd (RFC 0051, #623)
     f(
@@ -2898,16 +2883,12 @@ pub const TYPES: &[(&str, &str)] = &[
         "Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything learned from the training rows that turns a row into the input of a model. Because it is one value, the same scaling and encoding go wherever the model goes: an endpoint calls `transform` on its request, so a prediction cannot skip the preprocessing. `transform` gives the columns in the order of `names()`: the numeric ones, then one per class of each categorical one (`region=north`). A class not seen in training gives zeros, as scikit-learn's `OneHotEncoder(handle_unknown=\"ignore\")`.",
     ),
     (
+        "std::optim::AdamW",
+        "An `AdamW` optimizer with FP32 slots, also accepted by `std.lora.Trainer.new` (RFC 0053).",
+    ),
+    (
         "std::optim::Optimizer",
         "Made by `std.optim.SGD.new`, `Adam.new` or `AdamW.new`: holds persistent moment and FP32 master slots keyed by parameter name.",
-    ),
-    (
-        "std::optim::Schedule",
-        "Made by `std.optim.LinearWarmup.new` or `CosineSchedule.new`: a learning-rate multiplier over 0-based steps.",
-    ),
-    (
-        "std::optim::Accumulator",
-        "Made by `std.optim.accumulate(microsteps)`: counts scaled backward calls before one optimizer step.",
     ),
     (
         "std::optim::StepReport",
@@ -3046,10 +3027,6 @@ pub const TYPES: &[(&str, &str)] = &[
         "Blockwise NF4 codes, absmax and optional double quantization made by `std.quantization.quantize_nf4`.",
     ),
     (
-        "std::optim::AdamW",
-        "AdamW optimizer with FP32 momentum, variance and master-weight slots.",
-    ),
-    (
         "std::optim::Schedule",
         "A cosine learning-rate schedule with warmup made by `std.optim.CosineSchedule::new`.",
     ),
@@ -3186,22 +3163,10 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The 4×u64 xoshiro256** state for checkpoints.",
     ),
     (
-        "AdamW",
-        "step",
-        "() -> Int",
-        "The number of AdamW updates applied.",
-    ),
-    (
         "Schedule",
         "lr",
         "() -> Float",
         "The learning rate at the current schedule step.",
-    ),
-    (
-        "Schedule",
-        "step",
-        "() -> Int",
-        "The current schedule step.",
     ),
     (
         "QuantizedTensor",
@@ -3808,6 +3773,30 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "get",
         "(name: Text) -> Tensor[f32, ..]",
         "The gradient of a parameter by name. The function forms `std.nn.grad` and `std.autograd.grad` also check the annotated shape.",
+    ),
+    (
+        "AdamW",
+        "step",
+        "(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport | () -> Int",
+        "Applies one autograd update; with no arguments gives the update count of the native `AdamW` helper.",
+    ),
+    (
+        "AdamW",
+        "set_schedule",
+        "(schedule: Schedule) -> None",
+        "Attaches an LR schedule to the optimizer.",
+    ),
+    (
+        "AdamW",
+        "state",
+        "() -> Map[Text, Tensor[f32, ...]]",
+        "A flat map of FP32 moment, master-weight and step slots, suitable for saving.",
+    ),
+    (
+        "AdamW",
+        "load_state",
+        "(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]",
+        "Restores saved slots, checking their shapes against the watched parameters.",
     ),
     (
         "Optimizer",

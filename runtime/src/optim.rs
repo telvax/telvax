@@ -1,661 +1,490 @@
-//! `std.optim`: optimizers, LR schedules and training controls (RFC 0051, #624).
+//! Native AdamW, cosine LR schedule, gradient accumulation and clipping (RFC 0051 subset for
+//! RFC 0053 / RFC 0054 CPU acceptance tests).
 //!
-//! Optimizer slots are flat FP32 tensors keyed by parameter name (`m:<name>`, `v:<name>`,
-//! `master:<name>`, `step`), so `Optimizer::state` / `load_state` round-trip through
-//! `std.model.save` / `load` (RFC 0054). `AdamW` uses decoupled weight decay and keeps
-//! FP32 master copies for `f16`/`bf16` parameters.
+//! Optimizer slots are always FP32 (`m`, `v`, `master`); parameters keep their own dtype and are
+//! rounded back after each update, so BF16/FP16 training has FP32 master weights.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use telvax_hir::Ty;
+use crate::RuntimeError;
+use crate::value::{HalfKind, TensorVal, Value};
 
-use crate::accum::pairwise_sum;
-use crate::autograd::{self, VarRegistry};
-use crate::interp::{Interp, RuntimeError};
-use crate::tensor::{DType, cast_f64_to, shape_str};
-use crate::value::{MapKey, Native, TensorVal, Value};
-
-type Res = Result<Value, RuntimeError>;
-
-fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
-    Err(RuntimeError::new(msg))
-}
-
-fn want_tape(v: &Value) -> Result<Arc<autograd::Tape>, RuntimeError> {
-    match v {
-        Value::Native(Native::AutoTape(t)) => Ok(t.clone()),
-        other => err(format!(
-            "std.optim: expected a Tape, found {}",
-            other.type_name()
-        )),
-    }
-}
-
-fn want_opt(v: &Value) -> Result<Arc<Optimizer>, RuntimeError> {
-    match v {
-        Value::Native(Native::Opt(o)) => Ok(o.clone()),
-        other => err(format!(
-            "std.optim: expected an optimizer, found {}",
-            other.type_name()
-        )),
-    }
-}
-
-fn want_schedule(v: &Value) -> Result<Arc<Schedule>, RuntimeError> {
-    match v {
-        Value::Native(Native::Schedule(s)) => Ok(s.clone()),
-        other => err(format!(
-            "std.optim: expected a Schedule, found {}",
-            other.type_name()
-        )),
-    }
-}
-
-fn want_acc(v: &Value) -> Result<Arc<Accumulator>, RuntimeError> {
-    match v {
-        Value::Native(Native::Accumulator(a)) => Ok(a.clone()),
-        other => err(format!(
-            "std.optim: expected an Accumulator, found {}",
-            other.type_name()
-        )),
-    }
-}
-
-fn want_float(v: &Value) -> Result<f64, RuntimeError> {
-    match v {
-        Value::Float(x) => Ok(*x),
-        Value::Int(i) => Ok(*i as f64),
-        other => err(format!(
-            "std.optim: expected a number, found {}",
-            other.type_name()
-        )),
-    }
-}
-
-fn want_int(v: &Value) -> Result<i64, RuntimeError> {
-    match v {
-        Value::Int(i) => Ok(*i),
-        other => err(format!(
-            "std.optim: expected Int, found {}",
-            other.type_name()
-        )),
-    }
-}
-
-fn want_bool(v: &Value) -> Result<bool, RuntimeError> {
-    match v {
-        Value::Bool(b) => Ok(*b),
-        other => err(format!(
-            "std.optim: expected Bool, found {}",
-            other.type_name()
-        )),
-    }
-}
-
-fn optional(v: Option<&Value>) -> Result<Option<&Value>, RuntimeError> {
-    match v {
-        None => Ok(None),
-        Some(Value::Enum(e)) if e.variant == "None" => Ok(None),
-        Some(Value::Enum(e)) if e.variant == "Some" => Ok(e.fields.first()),
-        Some(other) => Ok(Some(other)),
-    }
-}
-
-fn f64s(t: &TensorVal) -> Vec<f64> {
-    t.to_f64_vec()
-}
-
-fn f32_tensor(shape: Vec<usize>, data: Vec<f64>) -> Arc<TensorVal> {
-    let n: usize = shape.iter().product();
-    let mut v = data;
-    v.resize(n, 0.0);
-    match cast_f64_to(shape, v, DType::F32).unwrap_or_else(|_| unreachable!()) {
-        Value::Tensor(t) => t,
-        _ => unreachable!("f32 tensors always cast successfully"),
-    }
-}
-
-fn rounded_tensor(shape: Vec<usize>, data: Vec<f64>, dtype: DType) -> Arc<TensorVal> {
-    let n: usize = shape.iter().product();
-    let mut v = data;
-    v.resize(n, 0.0);
-    match cast_f64_to(shape, v, dtype).unwrap_or_else(|_| unreachable!()) {
-        Value::Tensor(t) => t,
-        _ => unreachable!("tensor cast failed"),
-    }
-}
-
-/// Learning-rate multiplier schedule (0-based `t`).
+/// FP32 optimizer slots of one parameter.
 #[derive(Debug, Clone)]
-pub enum ScheduleKind {
-    LinearWarmup {
-        warmup_steps: i64,
-        start_factor: f64,
-    },
-    Cosine {
-        total_steps: i64,
-        min_lr: f64,
-        warmup_steps: i64,
-    },
+pub struct AdamSlot {
+    pub m: Vec<f32>,
+    pub v: Vec<f32>,
+    pub master: Vec<f32>,
 }
 
-#[derive(Debug)]
-pub struct Schedule {
-    pub(crate) kind: ScheduleKind,
+#[derive(Debug, Clone)]
+pub struct AdamW {
+    pub lr: f64,
+    pub beta1: f64,
+    pub beta2: f64,
+    pub eps: f64,
+    pub weight_decay: f64,
+    pub loss_scale: f64,
+    pub master_weights: bool,
+    pub step: u64,
+    pub slots: BTreeMap<String, AdamSlot>,
 }
 
-fn linear_warmup_multiplier(t: i64, warmup_steps: i64, start_factor: f64) -> f64 {
-    if warmup_steps <= 0 {
-        return 1.0;
-    }
-    start_factor + (1.0 - start_factor) * ((t.max(0) as f64) / warmup_steps as f64).min(1.0)
-}
-
-fn cosine_lr(base_lr: f64, min_lr: f64, total_steps: i64, warmup_steps: i64, t: i64) -> f64 {
-    if t < 0 {
-        return base_lr;
-    }
-    if warmup_steps > 0 && t < warmup_steps {
-        return base_lr * linear_warmup_multiplier(t, warmup_steps, 0.0);
-    }
-    let denom = (total_steps - warmup_steps).max(1) as f64;
-    let progress = ((t - warmup_steps) as f64 / denom).clamp(0.0, 1.0);
-    let floor = min_lr.clamp(0.0, base_lr);
-    floor + 0.5 * (base_lr - floor) * (1.0 + (std::f64::consts::PI * progress).cos())
-}
-
-impl Schedule {
-    /// Multiplier on the base learning rate at 0-based step `t`.
-    pub(crate) fn multiplier(&self, t: i64) -> f64 {
-        match &self.kind {
-            ScheduleKind::LinearWarmup {
-                warmup_steps,
-                start_factor,
-            } => linear_warmup_multiplier(t, *warmup_steps, *start_factor),
-            ScheduleKind::Cosine {
-                total_steps,
-                min_lr,
-                warmup_steps,
-            } => cosine_lr(1.0, *min_lr, *total_steps, *warmup_steps, t),
+impl AdamW {
+    pub fn new(
+        lr: f64,
+        beta1: f64,
+        beta2: f64,
+        eps: f64,
+        weight_decay: f64,
+        loss_scale: f64,
+        master_weights: bool,
+    ) -> Result<Self, String> {
+        if !lr.is_finite() || lr <= 0.0 {
+            return Err(format!("std.optim.AdamW: lr must be positive, found {lr}"));
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptKind {
-    Sgd,
-    Adam,
-    AdamW,
-}
-
-impl OptKind {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Sgd => "SGD",
-            Self::Adam => "Adam",
-            Self::AdamW => "AdamW",
+        if !(0.0..1.0).contains(&beta1) || !(0.0..1.0).contains(&beta2) {
+            return Err("std.optim.AdamW: beta1 and beta2 must be in [0, 1)".into());
         }
+        if !eps.is_finite() || eps <= 0.0 {
+            return Err(format!(
+                "std.optim.AdamW: eps must be positive, found {eps}"
+            ));
+        }
+        if !loss_scale.is_finite() || loss_scale <= 0.0 {
+            return Err(format!(
+                "std.optim.AdamW: loss_scale must be positive, found {loss_scale}"
+            ));
+        }
+        Ok(Self {
+            lr,
+            beta1,
+            beta2,
+            eps,
+            weight_decay,
+            loss_scale,
+            master_weights,
+            step: 0,
+            slots: BTreeMap::new(),
+        })
     }
-}
 
-/// An optimizer with persistent FP32 moment and master-weight slots.
-#[derive(Debug)]
-pub struct Optimizer {
-    pub(crate) kind: OptKind,
-    lr: f64,
-    momentum: f64,
-    beta1: f64,
-    beta2: f64,
-    eps: f64,
-    weight_decay: f64,
-    loss_scale: f64,
-    master_weights: bool,
-    schedule: Mutex<Option<Arc<Schedule>>>,
-    slots: Mutex<HashMap<String, Arc<TensorVal>>>,
-    updates: AtomicU64,
-}
-
-/// Gradient accumulation across `microsteps` backward calls.
-#[derive(Debug)]
-pub struct Accumulator {
-    microsteps: usize,
-    calls: Mutex<usize>,
-}
-
-/// What one optimizer step did.
-#[derive(Debug)]
-pub struct StepReport {
-    pub(crate) step: u64,
-    pub(crate) lr: f64,
-    pub(crate) grad_norm: f64,
-    pub(crate) overflow: bool,
-}
-
-fn get_slot(slots: &mut HashMap<String, Arc<TensorVal>>, key: &str, shape: &[usize]) -> Vec<f64> {
-    match slots.get(key) {
-        Some(t) => f64s(t),
-        None => vec![0.0; shape.iter().product()],
+    /// One AdamW step over `params`, using `lr` (typically from the schedule).
+    pub fn step(
+        &mut self,
+        params: &mut BTreeMap<String, Arc<TensorVal>>,
+        grads: &BTreeMap<String, Vec<f32>>,
+        lr: f64,
+    ) -> Result<(), String> {
+        self.step += 1;
+        let bc1 = 1.0 - self.beta1.powi(self.step as i32);
+        let bc2 = 1.0 - self.beta2.powi(self.step as i32);
+        let b1 = self.beta1 as f32;
+        let b2 = self.beta2 as f32;
+        let eps = self.eps as f32;
+        let lr32 = lr as f32;
+        for (name, g) in grads {
+            let pvec = params
+                .get(name)
+                .ok_or_else(|| format!("std.optim.AdamW: unknown parameter `{name}`"))?
+                .to_f32_vec();
+            let n = pvec.len();
+            if g.len() != n {
+                return Err(format!(
+                    "std.optim.AdamW: gradient for `{name}` has {} entries, parameter has {n}",
+                    g.len()
+                ));
+            }
+            let slot = self.slots.entry(name.clone()).or_insert_with(|| AdamSlot {
+                m: vec![0.0; n],
+                v: vec![0.0; n],
+                master: pvec.clone(),
+            });
+            if slot.m.len() != n || slot.v.len() != n || slot.master.len() != n {
+                return Err(format!(
+                    "std.optim.AdamW: slot shape for `{name}` does not match parameter"
+                ));
+            }
+            let like = Arc::clone(&params[name]);
+            let shape = like.shape.clone();
+            let mut updated = pvec.clone();
+            for i in 0..n {
+                let gi = g[i] * self.loss_scale as f32;
+                slot.m[i] = b1 * slot.m[i] + (1.0 - b1) * gi;
+                slot.v[i] = b2 * slot.v[i] + (1.0 - b2) * gi * gi;
+                let mhat = slot.m[i] / bc1 as f32;
+                let vhat = slot.v[i] / bc2 as f32;
+                let mut x = slot.master[i];
+                if self.weight_decay != 0.0 {
+                    x -= lr32 * self.weight_decay as f32 * x;
+                }
+                x -= lr32 * mhat / (vhat.sqrt() + eps);
+                slot.master[i] = x;
+                updated[i] = if self.master_weights {
+                    round_like(x, &like)
+                } else {
+                    x
+                };
+            }
+            let new_t = match like.half {
+                Some(HalfKind::BF16) => TensorVal::from_bf16(shape, updated),
+                Some(HalfKind::F16) => TensorVal::from_f16(shape, updated),
+                None => match like.dtype() {
+                    &arrow::datatypes::DataType::Float64 => {
+                        TensorVal::from_f64(shape, updated.into_iter().map(f64::from).collect())
+                    }
+                    _ => TensorVal::from_f32(shape, updated),
+                },
+            };
+            params.insert(name.clone(), Arc::new(new_t));
+        }
+        Ok(())
     }
-}
 
-fn put_slot(
-    slots: &mut HashMap<String, Arc<TensorVal>>,
-    key: &str,
-    shape: &[usize],
-    data: Vec<f64>,
-) {
-    slots.insert(key.to_string(), f32_tensor(shape.to_vec(), data));
-}
-
-fn grad_norm_of(grads: &HashMap<usize, Arc<TensorVal>>) -> f64 {
-    let sq: Vec<f64> = grads
-        .values()
-        .flat_map(|t| f64s(t).into_iter().map(|v| v * v))
-        .collect();
-    pairwise_sum(&sq).sqrt()
-}
-
-fn transform_grads(tape: &Arc<autograd::Tape>, f: impl Fn(f64) -> f64) -> Result<(), RuntimeError> {
-    let mut grads = tape.grads.lock().unwrap_or_else(|e| e.into_inner());
-    for t in grads.values_mut() {
-        let data: Vec<f64> = f64s(t).into_iter().map(&f).collect();
-        *t = rounded_tensor(
-            t.shape.clone(),
-            data,
-            DType::from_tensor(t).unwrap_or(DType::F32),
+    /// Flat FP32 state map for checkpoint shards (`m:<name>`, `v:<name>`, `master:<name>`, `step`).
+    pub fn flat_state(&self) -> BTreeMap<String, TensorVal> {
+        let mut out = BTreeMap::new();
+        for (name, s) in &self.slots {
+            out.insert(
+                format!("m:{name}"),
+                TensorVal::from_f32(vec![s.m.len()], s.m.clone()),
+            );
+            out.insert(
+                format!("v:{name}"),
+                TensorVal::from_f32(vec![s.v.len()], s.v.clone()),
+            );
+            out.insert(
+                format!("master:{name}"),
+                TensorVal::from_f32(vec![s.master.len()], s.master.clone()),
+            );
+        }
+        out.insert(
+            "step".into(),
+            TensorVal::from_f32(vec![1], vec![self.step as f32]),
         );
+        out
     }
-    let vars = tape.state.vars.lock().unwrap_or_else(|e| e.into_inner());
-    for (id, t) in grads.iter() {
-        if let Some(var) = vars.vars.iter().find(|v| v.id == *id) {
-            var.set_grad(Some(t.clone()));
+
+    pub fn from_flat_state(
+        lr: f64,
+        beta1: f64,
+        beta2: f64,
+        eps: f64,
+        weight_decay: f64,
+        loss_scale: f64,
+        master_weights: bool,
+        step: u64,
+        flat: &BTreeMap<String, TensorVal>,
+    ) -> Result<Self, String> {
+        let mut opt = Self::new(
+            lr,
+            beta1,
+            beta2,
+            eps,
+            weight_decay,
+            loss_scale,
+            master_weights,
+        )?;
+        opt.step = step;
+        let mut names: Vec<String> = Vec::new();
+        for k in flat.keys() {
+            if let Some(rest) = k.strip_prefix("m:") {
+                names.push(rest.to_string());
+            }
         }
+        for name in names {
+            let m = flat[&format!("m:{name}")].to_f32_vec();
+            let v = flat[&format!("v:{name}")].to_f32_vec();
+            let master = flat[&format!("master:{name}")].to_f32_vec();
+            if !(m.len() == v.len() && v.len() == master.len()) {
+                return Err(format!(
+                    "std.checkpoint.load: optimizer slots for `{name}` have different lengths"
+                ));
+            }
+            opt.slots.insert(name, AdamSlot { m, v, master });
+        }
+        Ok(opt)
     }
-    Ok(())
 }
 
-pub(crate) fn clip_grad_norm(tape: &Arc<autograd::Tape>, max_norm: f64, eps: f64) -> Res {
+fn round_like(x: f32, like: &TensorVal) -> f32 {
+    use crate::value::HalfKind;
+    match like.half {
+        Some(HalfKind::BF16) => half::bf16::from_f32(x).to_f32(),
+        Some(HalfKind::F16) => half::f16::from_f32(x).to_f32(),
+        None => x,
+    }
+}
+
+/// Cosine LR schedule with linear warmup (RFC 0051 / RFC 0053).
+#[derive(Debug, Clone)]
+pub struct CosineSchedule {
+    pub total_steps: usize,
+    pub min_lr: f64,
+    pub warmup_steps: usize,
+    pub base_lr: f64,
+    pub step: usize,
+}
+
+impl CosineSchedule {
+    pub fn new(
+        total_steps: usize,
+        min_lr: f64,
+        warmup_steps: usize,
+        base_lr: f64,
+    ) -> Result<Self, String> {
+        if total_steps == 0 {
+            return Err("std.optim.CosineSchedule: total_steps must be positive".into());
+        }
+        if !base_lr.is_finite() || base_lr <= 0.0 {
+            return Err("std.optim.CosineSchedule: base_lr must be positive".into());
+        }
+        Ok(Self {
+            total_steps,
+            min_lr,
+            warmup_steps,
+            base_lr,
+            step: 0,
+        })
+    }
+
+    pub fn lr_at(&self, step: usize) -> f64 {
+        if self.warmup_steps > 0 && step < self.warmup_steps {
+            return self.base_lr * (step + 1) as f64 / (self.warmup_steps + 1) as f64;
+        }
+        let progress = if self.total_steps <= self.warmup_steps {
+            1.0
+        } else {
+            ((step.saturating_sub(self.warmup_steps)) as f64
+                / (self.total_steps - self.warmup_steps) as f64)
+                .clamp(0.0, 1.0)
+        };
+        self.min_lr
+            + 0.5 * (self.base_lr - self.min_lr) * (1.0 + std::f64::consts::PI * progress.cos())
+    }
+
+    pub fn lr(&self) -> f64 {
+        self.lr_at(self.step)
+    }
+}
+
+/// Sums gradients over `accum` micro-batches before an optimizer step.
+#[derive(Debug, Default)]
+pub struct GradientAccumulator {
+    pub accum: usize,
+    pub pending: BTreeMap<String, Vec<f32>>,
+    pub count: usize,
+}
+
+impl GradientAccumulator {
+    pub fn new(accum: usize) -> Result<Self, String> {
+        if accum == 0 {
+            return Err("std.optim.accumulate: accum must be positive, found 0".into());
+        }
+        Ok(Self {
+            accum,
+            pending: BTreeMap::new(),
+            count: 0,
+        })
+    }
+
+    pub fn add(&mut self, grads: &BTreeMap<String, Vec<f32>>) {
+        for (k, g) in grads {
+            match self.pending.get_mut(k) {
+                Some(p) => {
+                    for (a, b) in p.iter_mut().zip(g) {
+                        *a += *b;
+                    }
+                }
+                None => {
+                    self.pending.insert(k.clone(), g.clone());
+                }
+            }
+        }
+        self.count += 1;
+    }
+
+    pub fn ready(&self) -> bool {
+        self.count >= self.accum
+    }
+
+    /// Returns the averaged gradients and resets the accumulator.
+    pub fn take(&mut self) -> BTreeMap<String, Vec<f32>> {
+        let inv = 1.0 / self.count.max(1) as f32;
+        let out: BTreeMap<String, Vec<f32>> = self
+            .pending
+            .iter()
+            .map(|(k, v)| (k.clone(), v.iter().map(|x| *x * inv).collect()))
+            .collect();
+        self.pending.clear();
+        self.count = 0;
+        out
+    }
+}
+
+/// Clips the global L2 norm of `grads` to `max_norm`; returns the pre-clip norm.
+pub fn clip_grad_norm(
+    grads: &mut BTreeMap<String, Vec<f32>>,
+    max_norm: f64,
+) -> Result<f64, String> {
     if !max_norm.is_finite() || max_norm <= 0.0 {
-        return err(format!(
+        return Err(format!(
             "std.optim.clip_grad_norm: max_norm must be positive, found {max_norm}"
         ));
     }
-    let norm = grad_norm_of(&tape.grads.lock().unwrap_or_else(|e| e.into_inner()));
-    let factor = 1.0_f64.min(max_norm / (norm + eps));
-    transform_grads(tape, |v| v * factor)?;
-    Ok(Value::Float(norm))
-}
-
-pub(crate) fn clip_grad_value(tape: &Arc<autograd::Tape>, max_value: f64) -> Res {
-    transform_grads(tape, |v| v.clamp(-max_value, max_value))?;
-    Ok(Value::Unit)
-}
-
-pub(crate) fn step(
-    opt: &Arc<Optimizer>,
-    tape: &Arc<autograd::Tape>,
-    t: Option<i64>,
-    accumulator: Option<Arc<Accumulator>>,
-) -> Res {
-    if let Some(acc) = &accumulator {
-        let calls = *acc.calls.lock().unwrap_or_else(|e| e.into_inner());
-        if calls < acc.microsteps {
-            return err(format!(
-                "std.optim.accumulate: expected {} backward calls before step, got {calls}",
-                acc.microsteps
-            ));
+    let sq: f64 = grads
+        .values()
+        .flat_map(|v| v.iter())
+        .map(|x| f64::from(*x) * f64::from(*x))
+        .sum();
+    let norm = sq.sqrt();
+    if norm > max_norm {
+        let scale = (max_norm / norm) as f32;
+        for v in grads.values_mut() {
+            for x in v.iter_mut() {
+                *x *= scale;
+            }
         }
     }
-    let schedule = opt
-        .schedule
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if schedule.is_some() && t.is_none() {
-        return err(format!(
-            "std.optim.step: `{}` has a schedule attached; pass the step index `t`",
-            opt.kind.name()
-        ));
-    }
-    let ti = t.unwrap_or(0);
-    let lr = match &schedule {
-        Some(s) => match &s.kind {
-            ScheduleKind::LinearWarmup { .. } => opt.lr * s.multiplier(ti),
-            ScheduleKind::Cosine {
-                total_steps,
-                min_lr,
-                warmup_steps,
-            } => cosine_lr(opt.lr, *min_lr, *total_steps, *warmup_steps, ti),
+    Ok(norm)
+}
+
+/// Runtime `std.optim.AdamW::new(lr, beta1?, beta2?, eps?, weight_decay?, loss_scale?, master_weights?)`.
+pub(crate) fn adamw_new(args: &[Value]) -> Result<Value, RuntimeError> {
+    let f = |i: usize, default: f64| -> Result<f64, RuntimeError> {
+        match args.get(i) {
+            None => Ok(default),
+            Some(Value::Float(x)) => Ok(*x),
+            Some(Value::Int(x)) => Ok(*x as f64),
+            Some(v) => Err(RuntimeError::new(format!(
+                "std.optim.AdamW::new: argument {} must be a Float, found {}",
+                i + 1,
+                v.type_name()
+            ))),
+        }
+    };
+    let opt = AdamW::new(
+        f(0, 2e-4)?,
+        f(1, 0.9)?,
+        f(2, 0.95)?,
+        f(3, 1e-8)?,
+        f(4, 0.0)?,
+        f(5, 1.0)?,
+        match args.get(6) {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(v) => {
+                return Err(RuntimeError::new(format!(
+                    "std.optim.AdamW::new: master_weights must be a Bool, found {}",
+                    v.type_name()
+                )));
+            }
         },
-        None => opt.lr,
+    )
+    .map_err(RuntimeError::new)?;
+    Ok(Value::Native(Native::Opt(Arc::new(
+        std::sync::RwLock::new(opt),
+    ))))
+}
+
+/// Runtime `std.optim.CosineSchedule::new(total_steps, min_lr?, warmup_steps?, base_lr?)`.
+pub(crate) fn cosine_schedule_new(args: &[Value]) -> Result<Value, RuntimeError> {
+    let int = |i: usize| -> Result<usize, RuntimeError> {
+        match args.get(i) {
+            Some(Value::Int(x)) if *x >= 0 => Ok(*x as usize),
+            _ => Err(RuntimeError::new(format!(
+                "std.optim.CosineSchedule::new: argument {} must be a non-negative Int",
+                i + 1
+            ))),
+        }
     };
-    let update = opt.updates.fetch_add(1, Ordering::Relaxed) + 1;
-    let update_f = update as f64;
-
-    let mut vars = tape.state.vars.lock().unwrap_or_else(|e| e.into_inner());
-    let grads = tape.grads.lock().unwrap_or_else(|e| e.into_inner());
-    let grad_norm = grad_norm_of(&grads);
-    let mut slots = opt.slots.lock().unwrap_or_else(|e| e.into_inner());
-
-    for idx in 0..vars.vars.len() {
-        let var = vars.vars[idx].clone();
-        let Some(grad) = grads.get(&var.id) else {
-            continue;
-        };
-        let current = var.value();
-        let shape = current.shape.clone();
-        let dtype = var.dtype;
-        let raw_g = f64s(grad);
-        if raw_g.len() != shape.iter().product::<usize>() {
-            return err(format!(
-                "std.optim.step: gradient shape {:?} does not match parameter `{}` shape {}",
-                grad.shape,
-                var.name,
-                shape_str(&shape)
-            ));
+    let flt = |i: usize, default: f64| -> Result<f64, RuntimeError> {
+        match args.get(i) {
+            None => Ok(default),
+            Some(Value::Float(x)) => Ok(*x),
+            Some(Value::Int(x)) => Ok(*x as f64),
+            Some(v) => Err(RuntimeError::new(format!(
+                "std.optim.CosineSchedule::new: argument {} must be a Float, found {}",
+                i + 1,
+                v.type_name()
+            ))),
         }
-        let g: Vec<f64> = if opt.loss_scale == 1.0 {
-            raw_g
-        } else {
-            raw_g.into_iter().map(|v| v / opt.loss_scale).collect()
-        };
-        if g.iter().any(|v| !v.is_finite()) {
-            return err(format!(
-                "std.optim.step: loss scale overflow in parameter `{}` (inf/nan); reduce loss_scale",
-                var.name
-            ));
-        }
-
-        let use_master = opt.master_weights && matches!(dtype, DType::F16 | DType::BF16);
-        let master_key = format!("master:{}", var.name);
-        let mut p = if use_master {
-            get_slot(&mut slots, &master_key, &shape)
-        } else {
-            f64s(&current)
-        };
-        if p.is_empty() && use_master && !slots.contains_key(&master_key) {
-            p = f64s(&current);
-        }
-
-        let m_key = format!("m:{}", var.name);
-        let v_key = format!("v:{}", var.name);
-        match opt.kind {
-            OptKind::Sgd => {
-                let mut velocity = if opt.momentum != 0.0 {
-                    get_slot(&mut slots, &v_key, &shape)
-                } else {
-                    vec![0.0; g.len()]
-                };
-                for (i, p) in p.iter_mut().enumerate() {
-                    if opt.momentum != 0.0 {
-                        velocity[i] = opt.momentum * velocity[i] + g[i];
-                        *p -= lr * velocity[i];
-                    } else {
-                        *p -= lr * g[i];
-                    }
-                }
-                if opt.momentum != 0.0 {
-                    put_slot(&mut slots, &v_key, &shape, velocity);
-                }
-            }
-            OptKind::Adam | OptKind::AdamW => {
-                let mut m = get_slot(&mut slots, &m_key, &shape);
-                let mut v = get_slot(&mut slots, &v_key, &shape);
-                let c1 = 1.0 - opt.beta1.powf(update_f);
-                let c2 = 1.0 - opt.beta2.powf(update_f);
-                let wd = if opt.kind == OptKind::AdamW && !var.no_decay {
-                    opt.weight_decay
-                } else {
-                    0.0
-                };
-                for i in 0..p.len() {
-                    m[i] = opt.beta1 * m[i] + (1.0 - opt.beta1) * g[i];
-                    v[i] = opt.beta2 * v[i] + (1.0 - opt.beta2) * g[i] * g[i];
-                    let mhat = m[i] / c1;
-                    let vhat = v[i] / c2;
-                    p[i] -= lr * (mhat / (vhat.sqrt() + opt.eps) + wd * p[i]);
-                }
-                put_slot(&mut slots, &m_key, &shape, m);
-                put_slot(&mut slots, &v_key, &shape, v);
-                if use_master {
-                    put_slot(&mut slots, &master_key, &shape, p.clone());
-                }
-            }
-        }
-        let updated = rounded_tensor(shape, p, dtype);
-        var.set_value(updated, &mut vars);
-        var.set_grad(None);
-    }
-    drop(slots);
-    drop(grads);
-    drop(vars);
-    tape.grads.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    if let Some(acc) = accumulator {
-        *acc.calls.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-    }
-    {
-        let mut slots = opt.slots.lock().unwrap_or_else(|e| e.into_inner());
-        slots.insert("step".to_string(), f32_tensor(vec![1], vec![update as f64]));
-    }
-    Ok(Value::Native(Native::StepReport(Arc::new(StepReport {
-        step: update,
-        lr,
-        grad_norm,
-        overflow: false,
-    }))))
-}
-
-pub(crate) fn state(opt: &Arc<Optimizer>) -> Res {
-    let slots = opt.slots.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = Vec::with_capacity(slots.len());
-    for (k, v) in slots.iter() {
-        entries.push((MapKey::Str(Arc::from(k.as_str())), Value::Tensor(v.clone())));
-    }
-    Ok(Value::map(entries))
-}
-
-pub(crate) fn load_state(opt: &Arc<Optimizer>, map: &Value, vars: &VarRegistry) -> Res {
-    let Value::Map(m) = map else {
-        return err("std.optim.AdamW::load_state: expected a Map of tensors");
     };
-    let mut new_slots: HashMap<String, Arc<TensorVal>> = HashMap::new();
-    for (k, v) in m.entries() {
-        let MapKey::Str(name) = k else {
-            return err("std.optim.AdamW::load_state: keys must be Text");
-        };
-        let Value::Tensor(t) = v else {
-            return err(format!(
-                "std.optim.AdamW::load_state: slot `{name}` must be a Tensor"
+    let s = CosineSchedule::new(int(0)?, flt(1, 0.0)?, int(2)?, flt(3, 2e-4)?)
+        .map_err(RuntimeError::new)?;
+    Ok(Value::Native(Native::Schedule(Arc::new(
+        std::sync::RwLock::new(s),
+    ))))
+}
+
+/// Runtime `std.optim.accumulate(n)`.
+pub(crate) fn accumulate_new(args: &[Value]) -> Result<Value, RuntimeError> {
+    let n = match args.first() {
+        Some(Value::Int(x)) if *x > 0 => *x as usize,
+        _ => {
+            return Err(RuntimeError::new(
+                "std.optim.accumulate: argument 1 must be a positive Int",
             ));
-        };
-        if DType::from_tensor(&t)? != DType::F32 {
-            return err(format!(
-                "std.optim.AdamW::load_state: slot `{name}` must be f32"
-            ));
         }
-        if name.as_ref() != "step"
-            && let Some((_, param_name)) = name.rsplit_once(':')
-            && let Some(var) = vars.vars.iter().find(|v| v.name == param_name)
-        {
-            let want = var.value().shape.clone();
-            if t.shape != want {
-                return err(format!(
-                    "std.optim.AdamW::load_state: slot `{name}` shape {} does not match parameter `{}` shape {}",
-                    shape_str(&t.shape),
-                    var.name,
-                    shape_str(&want)
-                ));
-            }
-        }
-        new_slots.insert(name.to_string(), t);
-    }
-    let step_val = new_slots
-        .get("step")
-        .and_then(|t| f64s(t).first().copied())
-        .unwrap_or(0.0);
-    *opt.slots.lock().unwrap_or_else(|e| e.into_inner()) = new_slots;
-    opt.updates
-        .store(step_val.max(0.0) as u64, Ordering::Relaxed);
-    Ok(Value::Ok(Box::new(Value::Unit)))
+    };
+    Ok(Value::Native(Native::Accumulator(Arc::new(
+        std::sync::RwLock::new(GradientAccumulator::new(n).map_err(RuntimeError::new)?),
+    ))))
 }
 
-fn new_opt(path: &str, args: &[Value]) -> Res {
-    if path.contains("LinearWarmup") {
-        let warmup_steps = want_int(&args[0])?;
-        let start_factor = args.get(1).map(want_float).transpose()?.unwrap_or(0.0);
-        return Ok(Value::Native(Native::Schedule(Arc::new(Schedule {
-            kind: ScheduleKind::LinearWarmup {
-                warmup_steps,
-                start_factor,
-            },
-        }))));
-    }
-    if path.contains("CosineSchedule") {
-        let total_steps = want_int(&args[0])?;
-        let min_lr = args.get(1).map(want_float).transpose()?.unwrap_or(0.0);
-        let warmup_steps = args.get(2).map(want_int).transpose()?.unwrap_or(0);
-        return Ok(Value::Native(Native::Schedule(Arc::new(Schedule {
-            kind: ScheduleKind::Cosine {
-                total_steps,
-                min_lr,
-                warmup_steps,
-            },
-        }))));
-    }
-    let (kind, lr, beta1, beta2, eps, weight_decay, loss_scale, master_weights) =
-        if path.contains("AdamW") {
-            let lr = want_float(&args[0])?;
-            let b1 = args.get(1).map(want_float).transpose()?.unwrap_or(0.9);
-            let b2 = args.get(2).map(want_float).transpose()?.unwrap_or(0.95);
-            let eps = args.get(3).map(want_float).transpose()?.unwrap_or(1e-8);
-            let wd = args.get(4).map(want_float).transpose()?.unwrap_or(0.0);
-            let ls = args.get(5).map(want_float).transpose()?.unwrap_or(1.0);
-            let mw = args.get(6).map(want_bool).transpose()?.unwrap_or(true);
-            if !(0.0..1.0).contains(&b1) || !(0.0..1.0).contains(&b2) || eps <= 0.0 {
-                return err(
-                    "std.optim.AdamW.new: beta1 and beta2 must be in [0, 1) and epsilon positive",
-                );
-            }
-            (OptKind::AdamW, lr, b1, b2, eps, wd, ls, mw)
-        } else if path.contains("Adam") {
-            let lr = want_float(&args[0])?;
-            let b1 = args.get(1).map(want_float).transpose()?.unwrap_or(0.9);
-            let b2 = args.get(2).map(want_float).transpose()?.unwrap_or(0.999);
-            let eps = args.get(3).map(want_float).transpose()?.unwrap_or(1e-8);
-            if !(0.0..1.0).contains(&b1) || !(0.0..1.0).contains(&b2) || eps <= 0.0 {
-                return err(
-                    "std.optim.Adam.new: beta1 and beta2 must be in [0, 1) and epsilon positive",
-                );
-            }
-            (OptKind::Adam, lr, b1, b2, eps, 0.0, 1.0, false)
-        } else {
-            let lr = want_float(&args[0])?;
-            let _momentum = args.get(1).map(want_float).transpose()?.unwrap_or(0.0);
-            (OptKind::Sgd, lr, 0.0, 0.0, 0.0, 0.0, 1.0, false)
-        };
-    Ok(Value::Native(Native::Opt(Arc::new(Optimizer {
-        kind,
-        lr,
-        momentum: if kind == OptKind::Sgd { beta1 } else { 0.0 },
-        beta1,
-        beta2,
-        eps,
-        weight_decay,
-        loss_scale,
-        master_weights,
-        schedule: Mutex::new(None),
-        slots: Mutex::new(HashMap::new()),
-        updates: AtomicU64::new(0),
-    }))))
-}
+use crate::value::Native;
 
-pub(crate) fn call(_interp: &Interp, path: &str, args: &[Value], _result: &Ty) -> Res {
-    let name = path.rsplit("::").next().unwrap_or(path);
-    match name {
-        "new" => new_opt(path, args),
-        "step" => {
-            let opt = want_opt(&args[0])?;
-            let tape = want_tape(&args[1])?;
-            let t = optional(args.get(2))?.map(want_int).transpose()?;
-            let acc = optional(args.get(3))?.map(want_acc).transpose()?;
-            step(&opt, &tape, t, acc)
-        }
-        "clip_grad_norm" => {
-            let tape = want_tape(&args[0])?;
-            let max_norm = want_float(&args[1])?;
-            let eps = args.get(2).map(want_float).transpose()?.unwrap_or(1e-6);
-            clip_grad_norm(&tape, max_norm, eps)
-        }
-        "clip_grad_value" => {
-            let tape = want_tape(&args[0])?;
-            let max_value = want_float(&args[1])?;
-            clip_grad_value(&tape, max_value)
-        }
-        "accumulate" => {
-            let microsteps = want_int(&args[0])?;
-            if microsteps < 1 {
-                return err("std.optim.accumulate: microsteps must be positive");
-            }
-            Ok(Value::Native(Native::Accumulator(Arc::new(Accumulator {
-                microsteps: microsteps as usize,
-                calls: Mutex::new(0),
-            }))))
-        }
-        _ => err(format!("std.optim has no function `{name}`")),
+/// Compatibility dispatch for `std::optim::*` used by `std_impl::call_function`.
+#[allow(dead_code)]
+pub(crate) fn call(
+    _interp: &crate::interp::Interp,
+    path: &str,
+    args: &crate::value::Args,
+    _result: &telvax_hir::Ty,
+) -> Result<Value, crate::RuntimeError> {
+    match path {
+        "std::optim::AdamW::new" => adamw_new(&args),
+        "std::optim::CosineSchedule::new" => cosine_schedule_new(&args),
+        "std::optim::accumulate" => accumulate_new(&args),
+        other => Err(crate::RuntimeError::new(format!(
+            "std.optim has no function `{other}`"
+        ))),
     }
 }
 
-pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Value]) -> Res {
+pub(crate) fn method(
+    receiver: &Value,
+    name: &str,
+    _args: &[Value],
+) -> Result<Value, crate::RuntimeError> {
     match receiver {
         Value::Native(Native::Opt(o)) => match name {
-            "set_schedule" => {
-                let s = want_schedule(&args[0])?;
-                *o.schedule.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
-                Ok(Value::Unit)
-            }
-            "state" => state(o),
-            "load_state" => {
-                let vars = interp
-                    .autograd
-                    .vars
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                load_state(o, &args[0], &vars)
-            }
-            "step" => {
-                let tape = want_tape(&args[0])?;
-                let t = optional(args.get(1))?.map(want_int).transpose()?;
-                let acc = optional(args.get(2))?.map(want_acc).transpose()?;
-                step(o, &tape, t, acc)
-            }
-            _ => err(format!("Optimizer has no method `{name}`")),
-        },
-        Value::Native(Native::Schedule(s)) => match name {
-            "step" => Ok(Value::Float(s.multiplier(want_int(&args[0])?))),
-            _ => err(format!("Schedule has no method `{name}`")),
-        },
-        Value::Native(Native::Accumulator(a)) => match name {
-            "backward" => {
-                let tape = want_tape(&args[0])?;
-                let scale = 1.0 / a.microsteps as f64;
-                autograd::backward(interp, &tape, &args[1], true, true, scale)?;
-                *a.calls.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-                Ok(Value::Unit)
-            }
-            "ready" => Ok(Value::Bool(
-                *a.calls.lock().unwrap_or_else(|e| e.into_inner()) >= a.microsteps,
+            "step" => Ok(Value::Int(
+                o.read().unwrap_or_else(|e| e.into_inner()).step as i64,
             )),
-            _ => err(format!("Accumulator has no method `{name}`")),
+            other => Err(crate::RuntimeError::new(format!(
+                "AdamW has no method `{other}`"
+            ))),
         },
-        Value::Native(Native::StepReport(r)) => match name {
-            "step" => Ok(Value::Int(r.step as i64)),
-            "lr" => Ok(Value::Float(r.lr)),
-            "grad_norm" => Ok(Value::Float(r.grad_norm)),
-            "overflow" => Ok(Value::Bool(r.overflow)),
-            _ => err(format!("StepReport has no method `{name}`")),
+        Value::Native(Native::Schedule(sc)) => match name {
+            "lr" => Ok(Value::Float(
+                sc.read().unwrap_or_else(|e| e.into_inner()).lr(),
+            )),
+            "step" => Ok(Value::Int(
+                sc.read().unwrap_or_else(|e| e.into_inner()).step as i64,
+            )),
+            other => Err(crate::RuntimeError::new(format!(
+                "Schedule has no method `{other}`"
+            ))),
         },
-        _ => err("std.optim: unsupported receiver"),
+        _ => Err(crate::RuntimeError::new(format!(
+            "{} has no method `{name}`",
+            receiver.type_name()
+        ))),
     }
 }
+
+/// Placeholder for the RFC 0051 step report (reserved native variant).
+#[derive(Debug)]
+pub struct StepReport;

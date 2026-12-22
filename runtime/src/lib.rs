@@ -32,6 +32,7 @@ pub mod native_table;
 mod nn;
 mod onnx;
 pub mod optim;
+mod optim_v2;
 mod plot;
 pub mod profile;
 pub mod quantization;

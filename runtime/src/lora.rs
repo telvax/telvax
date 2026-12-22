@@ -1551,7 +1551,12 @@ pub(crate) fn trainer_new(args: &[Value]) -> Result<Value, RuntimeError> {
         return err(format!("{LORA}.Trainer::new: expected 2 to 5 arguments"));
     }
     let _m = want_lora(&args[0])?;
-    let Value::Native(Native::Opt(o)) = &args[1] else {
+    let native_opt = match &args[1] {
+        Value::Native(Native::Opt(o)) => Some(o.read().unwrap_or_else(|e| e.into_inner()).clone()),
+        Value::Native(Native::OptV2(o)) => Some(crate::optim_v2::to_native_adamw(o)),
+        _ => None,
+    };
+    let Some(o) = native_opt else {
         return err(format!("{LORA}.Trainer::new: optimizer must be AdamW"));
     };
     let sched = match args.get(2) {
@@ -1559,6 +1564,9 @@ pub(crate) fn trainer_new(args: &[Value]) -> Result<Value, RuntimeError> {
         Some(Value::Enum(e)) if e.variant == "None" => None,
         Some(Value::Native(Native::Schedule(s))) => {
             Some(s.read().unwrap_or_else(|e| e.into_inner()).clone())
+        }
+        Some(Value::Native(Native::ScheduleV2(s))) => {
+            Some(crate::optim_v2::to_native_schedule(s, o.lr))
         }
         _ => {
             return err(format!(
@@ -1576,13 +1584,7 @@ pub(crate) fn trainer_new(args: &[Value]) -> Result<Value, RuntimeError> {
         Some(Value::Int(n)) => *n,
         _ => return err(format!("{LORA}.Trainer::new: seed must be an Int")),
     };
-    let t = LoraTrainer::new(
-        o.read().unwrap_or_else(|e| e.into_inner()).clone(),
-        sched,
-        accum,
-        seed,
-    )
-    .map_err(RuntimeError::new)?;
+    let t = LoraTrainer::new(o, sched, accum, seed).map_err(RuntimeError::new)?;
     Ok(Value::Native(Native::LoraTrainer(Arc::new(RwLock::new(t)))))
 }
 
