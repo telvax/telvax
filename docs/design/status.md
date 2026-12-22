@@ -108,6 +108,38 @@ M-series laptop. Things that could not be exercised on this hardware are called 
 | Distributed backends | `std.dist.map` runs on local threads, on `telvax worker` processes (coordinator with retries and token auth; node loss tested with workers on one machine) or on **Ray** (tested against a real local Ray cluster). Multi-machine runs were not tried |
 | Quantization passes | `--quantize int8` lowers `f32` `matmul` to a symmetric per-tensor int8 kernel with i32 accumulation, in both the interpreter and the MLIR lowering; the two agree bit for bit (tested). `--quantize int8-channel` and `--quantize int4-channel` (interpreter only; the native backend refuses them) use one scale per row of the activations and per column of the weights, the latter with 4-bit weights. With columns 1000x apart in magnitude the worst relative error is 100% per-tensor, 0.75% per-channel int8 and 18% per-channel int4 (tested). Only `matmul`; scales are computed per call, so there is **no calibration** against sample data |
 
+## 8. Fraud detection benchmark: RFC 0047 columnar pipeline (issues #631-#637)
+
+Measured on `telvax/telvax-benchmarks` small (100k rows, 2 vCPU / 11 GB server, debug build,
+`TELVAX_BIN` pointing at the built binary):
+
+| Stage / metric | Baseline (v1.1.0-rc.2) | After the RFC 0047/0050 slice |
+|---|---:|---:|
+| Features (`std.table.sql`) | 9.022 s | **0.20 s** (0.665 s including `std.table.to_rows`) |
+| Append 100k `Float` via `xs = xs + [float(i)]` | 579 s (O(n^2)) | **0.093 s** (200k = 0.185 s, linear) |
+| Sort 19,827 `Float` keys (`std.iter.sort_by_key`) | 432 s (interpreted `sort_by`) | **0.029 s** |
+| Training | 14.071 s | 0.787 s |
+| Inference | 0.355 s | 0.005 s |
+| Evaluation | 1.073 s | 0.799 s |
+| Total | 40.908 s | **18.957 s** |
+| Peak RSS | 336 MB | **277 MB** |
+| AUC / F1 / log loss | 0.8130 / 0.0000 / 0.1551 | 0.830499 / 0.008734 / 0.261214 (Python parity) |
+| 9-feature SHA-256 | not comparable | exact: `6538b82ddfa949a00bd93ecb167841aaf1382be0926e5eadf045b391003239f1` |
+
+What landed:
+
+* `std.bytes.from_floats` and `std.math.round_to` (#637, #640): little-endian IEEE-754 f64 bytes from `List[Float]`, nested lists and f64/f32 Arrow-backed tensors with no per-element `Value` boxing, giving exact feature SHA-256 parity with Python/Polars on small.
+* Arrow-native lowering of the RFC 0047 typed feature pipeline in `std.table.sql` (#631, #645): AST-validated CTE/expression subset executed directly over Arrow buffers with order-preserving first-in-physical-order dedup, deterministic 128-block pairwise `AVG`/`STDDEV_POP`, dense-index/hash group aggregation and broadcast join, and 9 f64 feature columns. Queries outside the subset still run through DataFusion.
+* Native sort comparator/key compiler (#633, #641): `Float`, `Option` and structured keys in `std.iter.sort_by_key`, native comparator fast path for simple `std.iter.sort_by` predicates, stable ties, `-0.0 == 0.0`, NaN last.
+* Amortized O(1) list append (#632, #643): unique-owner in-place `VecVal` append for `local = local + rhs` and `std::iter::concat`, preserving list value semantics; compiled `float(x)` avoids std-call dispatch.
+* Companion deterministic pairwise f64 accumulation (#635, #639) and native streaming logistic SGD (#634, #642) on develop; RFC 0047 (`telvax/rfcs#47`) is marked accepted.
+
+Remaining work, honestly not claimed:
+
+* Peak RSS is 277 MB on small, an 18% reduction from 336 MB but still above the ≤178 MB (-30% vs Python's 254 MB) goal. On medium (500k rows) peak RSS is 2354 MB and split+standardize is 165.2 s (features 6.531 s, total 201.9 s, AUC 0.838053): RSS still scales with full `List[Row]` / `List[List[Float]]` copies rather than batch size. The split+standardize stage (15.46 s on small) builds row vectors via `std.iter.map`, and `std.table.to_rows` allocates one `Value::Struct` per row. RFC 0047 section 4's zero-copy `Column[Float]` / `Tensor[f64, N]` views and batch streaming through split, standardization and inference are not implemented.
+* The features stage in the benchmark (0.665 s) still exceeds the 0.030 s target: the lowered plan is 0.20 s in an unoptimized debug build, and `std.table.to_rows` adds ~0.45 s. A general SQL planner for arbitrary queries and optimized-build codegen are follow-ups.
+* `xs = xs + [x]` is linear (0.093 s for 100k) but above the 0.050 s microbenchmark target because of tree-walking loop overhead; the RFC 0047 columnar path removes this pattern from benchmark user code instead of optimizing every interpreted loop.
+
 ## Known gaps
 
 * `Int` stays 64 bits and an overflow is an error. The decision for #445 was to add `checked_*`, `wrapping_*` and `saturating_*` methods instead of a `BigInt` or an arbitrary precision `Int`, so `Int`'s semantics and the edition do not change: the methods are in `std.math` and work as methods on every integer type. No RFC was needed because the language's `Int` itself is unchanged. Remainder follows the dividend (`-5 % 3` is `-2`), division truncates toward zero, and `//` is floor division.
