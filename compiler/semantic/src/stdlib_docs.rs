@@ -1750,6 +1750,26 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Reads a Hugging Face model directory with `model.safetensors.index.json`: loads every distinct shard once, resolves `weight_map` entries and shared-tensor aliases, rejects absolute paths and `..` in shard names, and checks `metadata.total_size` when present. Needs `fs.read`.",
     ),
     f(
+        "std::transformer::load",
+        "std.transformer.load(dir: Text, strict?: Bool) -> Result[CausalLM, Text]",
+        "Reads `config.json`, `model.safetensors` or `model.safetensors.index.json`, and checks for `tokenizer.json` (or `tokenizer.model`) in `dir`, mapping Hugging Face parameter names into a native `CausalLM`. Missing keys and shape mismatches are named `Err`s; unexpected keys are ignored unless `strict = true`. Needs `fs.read`.",
+    ),
+    f(
+        "std::transformer::KVCache::new",
+        "std.transformer.KVCache.new(config: Config, batch: Int, max_len: Int, dtype: Text) -> KVCache",
+        "Preallocates per-layer key/value buffers of shape `[B, Hkv, max_len, D]` for incremental decoding (`f32`, `f16`, `bf16` or `f64`; half types accumulate in `f32` and are stored rounded).",
+    ),
+    f(
+        "std::transformer::forward",
+        "std.transformer.forward(model: CausalLM, input_ids: Tensor[i64, B, T], cache?: KVCache, attention_mask?: Tensor[Bool, B, T]) -> (Tensor[f32, B, T, V], KVCache?)",
+        "Runs the decoder-only Transformer: RMSNorm, rotate-half RoPE, grouped-query attention with causal mask (`true` blocks), SwiGLU FFN and final logits. `cache` is mutated in place when given and returned in the second tuple element; `attention_mask` marks blocked query positions with `true`.",
+    ),
+    f(
+        "std::transformer::generate",
+        "std.transformer.generate(model: CausalLM, tokenizer: Tokenizer, prompt: Text, max_new_tokens: Int, temperature?: Float, top_p?: Float, top_k?: Int, seed?: Int, cache?: KVCache) -> Text",
+        "Encodes `prompt`, prefills with `forward`, then samples autoregressively with the KV cache until `eos_token_id` or `max_new_tokens`, and decodes with `skip_special_tokens = true`. Default parameters are greedy (`argmax`); non-default parameters use seeded `std.tensor.sample` with `std.random.Generator.new(seed)`.",
+    ),
+    f(
         "std::transformer::Config::from_file",
         "std.transformer.Config.from_file(path: Text) -> Result[Config, Text]",
         "Reads a Hugging Face `config.json` for `Qwen2ForCausalLM` or `LlamaForCausalLM` and validates `vocab_size`, `hidden_size`, `num_hidden_layers`, `num_attention_heads`, `num_key_value_heads`, `head_dim`, `intermediate_size`, `rope_theta`, `rms_norm_eps` and `rope_scaling.rope_type` (`default`, `linear`, `llama3`). Needs `fs.read`.",
@@ -2584,6 +2604,14 @@ pub const TYPES: &[(&str, &str)] = &[
         "What `std.http.client` gives back: the status, the headers and the body. The body is kept as bytes, so a page, an image or a file are all fine: `text()` reads it as UTF-8 text and `bytes()` gives it as it came.",
     ),
     (
+        "std::transformer::CausalLM",
+        "A native Hugging Face Qwen2/Llama causal language model made by `std.transformer.load`. Its `params()` map exposes named parameter tensors and `config()` returns its validated `Config`.",
+    ),
+    (
+        "std::transformer::KVCache",
+        "Preallocated key/value buffers made by `std.transformer.KVCache.new` for incremental decoding: `append`, `slice`, `len` and `clear`.",
+    ),
+    (
         "std::transformer::Config",
         "A validated Hugging Face Qwen2/Llama model config made by `std.transformer.Config::from_file`. Its accessors read geometry such as `hidden_size()`, `num_key_value_heads()` and `rope_scaling()`.",
     ),
@@ -3118,6 +3146,42 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "bias",
         "() -> Float",
         "The fitted intercept; regularization is not applied to it.",
+    ),
+    (
+        "CausalLM",
+        "config",
+        "() -> Config",
+        "The validated `Config` of this model.",
+    ),
+    (
+        "CausalLM",
+        "params",
+        "() -> Map[Text, Tensor]",
+        "All named HF parameter tensors; tied `lm_head.weight` shares the embedding buffer.",
+    ),
+    (
+        "KVCache",
+        "append",
+        "(layer: Int, k: Tensor, v: Tensor) -> None",
+        "Writes `[B, Hkv, S, D]` keys and values for `layer` at `len()` and advances the length.",
+    ),
+    (
+        "KVCache",
+        "slice",
+        "(layer: Int, start: Int, end: Int) -> (Tensor, Tensor)",
+        "Returns the cached keys and values of `layer` in `[B, Hkv, end-start, D]` layout.",
+    ),
+    (
+        "KVCache",
+        "len",
+        "() -> Int",
+        "The number of cached sequence positions.",
+    ),
+    (
+        "KVCache",
+        "clear",
+        "() -> None",
+        "Resets the cached length to 0.",
     ),
     (
         "Config",

@@ -1968,7 +1968,7 @@ fn optional_float(v: Option<&Value>, path: &str, what: &str) -> Result<Option<f6
     }
 }
 
-fn sample_from(
+pub(crate) fn sample_from(
     path: &str,
     a: &TensorVal,
     g: &GeneratorVal,
@@ -2244,4 +2244,16 @@ fn on_gpu(_: &str, _: &[Value], _: telvax_hir::Quantization) -> Option<Res> {
     Some(err(
         "this build has no GPU support (rebuild with the `gpu` feature)",
     ))
+}
+
+/// Seeded sampling entry point for the native Transformer (`std.transformer.generate`).
+pub(crate) fn sample_from_value(
+    logits: &Value,
+    g: &Arc<crate::value::GeneratorVal>,
+    temperature: f64,
+    top_p: f64,
+    top_k: usize,
+) -> Result<Value, RuntimeError> {
+    let t = want_tensor(logits)?;
+    sample_from("std.tensor.sample", t, g, temperature, top_p, top_k)
 }

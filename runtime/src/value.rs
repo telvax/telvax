@@ -1311,6 +1311,10 @@ pub enum Native {
     OnnxValue(Arc<crate::onnx::OnnxValue>),
     /// A model loaded by ONNX Runtime (`std.onnx.load`, in the telvax-onnx build).
     OnnxModel(Arc<crate::onnx::ModelVal>),
+    /// A native decoder-only causal language model (`std.transformer.load`).
+    CausalLM(Arc<crate::transformer::CausalLM>),
+    /// A key/value cache for autoregressive generation (`std.transformer.KVCache`).
+    KVCache(Arc<crate::transformer::KVCache>),
     /// A Hugging Face model config (`std.transformer.Config`).
     TransformerConfig(Arc<crate::transformer::Config>),
     /// A tokenizer (`std.tokenize`).

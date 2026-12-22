@@ -1,6 +1,7 @@
 mod bundle;
 mod check;
 mod doctor;
+mod infer;
 mod migrate;
 mod native;
 mod profile;
@@ -30,6 +31,10 @@ usage:
   telvax run <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--quantize int8|int8-channel|int4-channel] [--device gpu]
   telvax profile <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--top N] [--json f] [--collapsed f] [--speedscope f]
                                                             time per function, line and std operation, and memory
+  telvax infer <dir> --prompt <text> [--max-new-tokens N] [--temperature F] [--top-p F] [--top-k K] [--seed N]
+                                                            local HF Qwen2/Llama decoding (CPU)
+  telvax chat <dir> [--max-new-tokens N] [--temperature F] [--top-p F] [--top-k K] [--seed N]
+                                                            interactive local decoding over `infer`
   telvax doctor                                             what this build can do and how it is set up
   telvax self update [version] | self uninstall             update or remove what the install script installed
   telvax repl [file.tvx...] [--allow list] [--max-depth N]  type definitions, variables and expressions and see the result
@@ -120,6 +125,14 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         ["--help" | "-h" | "help"] => {
             println!("{USAGE}");
             Ok(())
+        }
+        ["infer", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            infer::infer(&args).map_err(CliError::Failed)
+        }
+        ["chat", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            infer::chat(&args).map_err(CliError::Failed)
         }
         ["doctor"] => {
             print!("{}", doctor::report());

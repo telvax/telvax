@@ -4,7 +4,7 @@
 /// The commands `telvax` knows, for the "did you mean" of an unknown one.
 pub const COMMANDS: &[&str] = &[
     "check", "lint", "fmt", "test", "run", "profile", "repl", "dap", "lsp", "worker", "serve",
-    "build", "jit", "doctor", "self", "version", "help",
+    "build", "jit", "infer", "chat", "doctor", "self", "version", "help",
 ];
 
 /// The closest command to `word`, if one is near enough to be a typing slip.
@@ -81,6 +81,10 @@ pub fn report() -> String {
     if !cfg!(feature = "llvm") {
         line("    rebuild with `--features llvm` to use it (see scripts/llvm-env.sh)".into());
     }
+    line(format!(
+        "  HF safetensors / tokenizer  {}",
+        yes_no(cfg!(any(feature = "onnx", feature = "onnx-dynamic")))
+    ));
     line(String::new());
     line("environment:".into());
     line(format!(
