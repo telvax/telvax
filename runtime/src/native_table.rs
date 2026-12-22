@@ -506,7 +506,11 @@ fn native_group_by(
                             Some(v.iter().copied().fold(f64::NEG_INFINITY, f64::max))
                         } else {
                             let total = crate::accum::pairwise_sum(v);
-                            Some(if func == "mean" { total / *n as f64 } else { total })
+                            Some(if func == "mean" {
+                                total / *n as f64
+                            } else {
+                                total
+                            })
                         }
                     });
                     Arc::new(Float64Array::from_iter(values))

@@ -426,7 +426,10 @@ pub(crate) fn call(
         "relu" => Ok(map(want_float_tensor(&args[0])?, |x| {
             if x > 0.0 { x } else { 0.0 }
         })),
-        "sigmoid" => Ok(map(want_float_tensor(&args[0])?, crate::accum::stable_sigmoid)),
+        "sigmoid" => Ok(map(
+            want_float_tensor(&args[0])?,
+            crate::accum::stable_sigmoid,
+        )),
         "ln" => Ok(map(want_float_tensor(&args[0])?, f64::ln)),
         "exp" => Ok(map(want_float_tensor(&args[0])?, f64::exp)),
         "asin" => Ok(map(want_float_tensor(&args[0])?, f64::asin)),
