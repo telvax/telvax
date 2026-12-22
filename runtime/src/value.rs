@@ -1341,6 +1341,12 @@ pub enum Native {
     AutoVar(Arc<crate::autograd::VarCell>),
     /// Grads returned by `std.autograd.backward`.
     AutoGrad(Arc<crate::autograd::Grads>),
+    /// `std.autograd.Var` over a device-resident tensor (RFC 0049, #622).
+    #[cfg(feature = "cuda")]
+    CudaVar(Arc<crate::cuda::autograd::DeviceVar>),
+    /// Grads returned by `std.autograd.backward` over device tensors.
+    #[cfg(feature = "cuda")]
+    CudaGrads(Arc<crate::cuda::autograd::DeviceGrads>),
     /// `std.optim` autograd-integrated optimizer handle (RFC 0051).
     OptV2(Arc<crate::optim_v2::Optimizer>),
     /// `std.optim` autograd-integrated LR schedule (RFC 0051).
@@ -1387,7 +1393,7 @@ pub enum Native {
     Next(NextFn),
     /// A `Tensor[f32, ..]` whose elements live on a GPU buffer (RFC 0038, #592). It is a native
     /// object, not a host tensor: passing it to an API that expects a tensor needs `to_host`.
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "cuda"))]
     DeviceTensor(Arc<crate::device_tensor::DeviceTensor>),
 }
 

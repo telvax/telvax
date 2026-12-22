@@ -334,6 +334,31 @@ pub(crate) fn step(
     let update = opt.updates.fetch_add(1, Ordering::Relaxed) + 1;
     let update_f = update as f64;
 
+    #[cfg(feature = "cuda")]
+    if !tape
+        .cuda_tape
+        .grads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+    {
+        let kind = match opt.kind {
+            OptKind::Sgd => "SGD",
+            OptKind::Adam => "Adam",
+            OptKind::AdamW => "AdamW",
+        };
+        return crate::cuda::autograd::adamw_step(
+            &tape.cuda_tape,
+            kind,
+            lr,
+            opt.beta1,
+            opt.beta2,
+            opt.eps,
+            opt.weight_decay,
+            opt.loss_scale,
+            update,
+        );
+    }
     let mut vars = tape.state.vars.lock().unwrap_or_else(|e| e.into_inner());
     let grads = tape.grads.lock().unwrap_or_else(|e| e.into_inner());
     let grad_norm = grad_norm_of(&grads);

@@ -1003,8 +1003,8 @@ pub(crate) fn call(
     device: crate::interp::Device,
 ) -> Res {
     // Device tensors stay on the device: their kernels never copy operands through the host.
-    #[cfg(feature = "gpu")]
-    if let Some(r) = crate::device_tensor::call(path, args) {
+    #[cfg(any(feature = "gpu", feature = "cuda"))]
+    if let Some(r) = crate::device_tensor::call(path, args, device) {
         return r;
     }
     if device == crate::interp::Device::Gpu

@@ -38,6 +38,13 @@ fn setup() -> (MutexGuard<'static, ()>, Arc<CudaContext>, PathBuf) {
     let record = dir.join("telvax_fake_cuda_record.jsonl");
     set_var("TELVAX_FAKE_CUDA_RECORD", &record);
     let _ = std::fs::File::create(&record);
+    let run_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    if std::env::var("TELVAX_FAKE_CUDA_RUN_ID").is_err() {
+        set_var("TELVAX_FAKE_CUDA_RUN_ID", run_id.to_string());
+    }
     set_var("TELVAX_CUDA_PATH", dir.join("libtelvax_fake_cuda.so"));
     set_var(
         "TELVAX_CUBLASLT_PATH",

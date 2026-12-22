@@ -36,6 +36,13 @@ fn named_errors_for_absent_driver_capability_oom_jit_and_cublaslt() {
     let record = dir.join("telvax_fake_cuda_diagnostics.jsonl");
     set_var("TELVAX_FAKE_CUDA_RECORD", &record);
     let _ = std::fs::remove_file(&record);
+    let run_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    if std::env::var("TELVAX_FAKE_CUDA_RUN_ID").is_err() {
+        set_var("TELVAX_FAKE_CUDA_RUN_ID", run_id.to_string());
+    }
 
     // 1. Driver absent: named error and `telvax doctor` reports "no".
     set_var("TELVAX_CUDA_PATH", dir.join("libtelvax_does_not_exist.so"));

@@ -4109,6 +4109,13 @@ pub(crate) fn call_method(
             name,
             &args,
         ),
+        #[cfg(feature = "cuda")]
+        Value::Native(Native::CudaVar(_) | Native::CudaGrads(_)) => crate::autograd::method(
+            interp.expect("autograd methods need an interpreter"),
+            receiver,
+            name,
+            &args,
+        ),
         Value::Native(Native::OptV2(_))
         | Value::Native(Native::ScheduleV2(_))
         | Value::Native(Native::AccumulatorV2(_))
