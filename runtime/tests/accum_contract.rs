@@ -2,14 +2,23 @@
 
 use telvax_runtime::Interp;
 
-const PROGRAM: &str = r#"fn matmul_cancel(n: Int) -> Text:
-    let xs: List[Float] = std.iter.map(range(0, n), i => if i % 4 == 0: 1.0e16 else: if i % 4 == 1: 1.0 else: if i % 4 == 2: -1.0 else: -1.0e16)
+const PROGRAM: &str = r#"fn alt(i: Int) -> Float:
+    if i % 4 == 0:
+        return 1.0e16
+    if i % 4 == 1:
+        return 1.0
+    if i % 4 == 2:
+        return -1.0
+    -1.0e16
+
+fn matmul_cancel(n: Int) -> Text:
+    let xs: List[Float] = std.iter.map(range(0, n), alt)
     let x = std.tensor.from_rows([xs])
     let ones = std.tensor.transpose(std.tensor.from_rows([std.iter.map(range(0, n), i => 1.0)]))
     f"{std.tensor.sum(std.tensor.matmul(x, ones)):.17e}"
 
 fn sum_cancel(n: Int) -> Text:
-    let xs: List[Float] = std.iter.map(range(0, n), i => if i % 4 == 0: 1.0e16 else: if i % 4 == 1: 1.0 else: if i % 4 == 2: -1.0 else: -1.0e16)
+    let xs: List[Float] = std.iter.map(range(0, n), alt)
     let t = std.tensor.from_rows([xs])
     let o = std.tensor.from_rows([std.iter.map(range(0, n), i => 1.0)])
     f"{std.tensor.sum(t):.17e}|{std.iter.sum(xs):.17e}|{std.tensor.mean(t):.17e}|{std.tensor.sum(std.tensor.mul(t, o)):.17e}"
