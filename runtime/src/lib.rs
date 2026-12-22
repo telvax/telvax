@@ -4,6 +4,7 @@
 // limit (a warning today, a hard error in a future compiler).
 #![cfg_attr(feature = "gpu", recursion_limit = "256")]
 
+mod accum;
 pub mod alloc_count;
 mod bytes;
 mod caps;

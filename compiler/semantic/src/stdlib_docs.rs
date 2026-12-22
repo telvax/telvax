@@ -623,7 +623,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::iter::sum",
         "std.iter.sum(items: List[N]) -> N",
-        "The sum of a list of numbers: 0 for an empty list, a `Float` if any item is one. An `Int` overflow is an error.",
+        "The sum of a list of numbers: 0 for an empty list, a `Float` if any item is one. Float sums use the deterministic pairwise f64 accumulation contract of RFC 0050 (#635): contiguous blocks of 128 summed left-to-right, then pairwise-combined block totals. An `Int` overflow is an error.",
     ),
     f(
         "std::iter::min",
@@ -1013,7 +1013,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::tensor::sigmoid",
         "std.tensor.sigmoid(t: Tensor) -> Tensor",
-        "`1 / (1 + e^-x)` for every element.",
+        "Stable logistic sigmoid for every element: `1 / (1 + exp(-x))` when `x >= 0`, else `exp(x) / (1 + exp(x))` (RFC 0050).",
     ),
     f(
         "std::tensor::asin",
@@ -1063,12 +1063,12 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::tensor::sum",
         "std.tensor.sum(t: Tensor[T, dims]) -> T",
-        "The sum of all elements.",
+        "The sum of all elements under the deterministic pairwise f64 accumulation contract (RFC 0050, #635): blocks of 128 in index order, pairwise-combined block totals.",
     ),
     f(
         "std::tensor::mean",
         "std.tensor.mean(t: Tensor[T, dims]) -> T",
-        "The mean of all elements.",
+        "The mean of all elements, using the deterministic pairwise f64 sum of RFC 0050 (#635).",
     ),
     f(
         "std::tensor::argmax",
@@ -1078,12 +1078,12 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     f(
         "std::tensor::dot",
         "std.tensor.dot(a: Tensor[T, N], b: Tensor[T, N]) -> T",
-        "The dot product of two vectors of the same length.",
+        "The dot product of two vectors of the same length, summing products in ascending index order under the deterministic pairwise f64 contract (RFC 0050, #635).",
     ),
     f(
         "std::tensor::matmul",
         "std.tensor.matmul(a: Tensor[T, M, K], b: Tensor[T, K, N]) -> Tensor[T, M, N]\nstd.tensor.matmul(a: Tensor[T, M, K], v: Tensor[T, K]) -> Tensor[T, M]",
-        "The matrix product. The inner sizes `K` must agree; a mismatch is a compile error.",
+        "The matrix product. The inner sizes `K` must agree; a mismatch is a compile error. Every output element is the pairwise f64 sum of products over the reduction dimension in ascending index order (RFC 0050, #635), independent of CPU, BLAS and thread count.",
     ),
     f(
         "std::tensor::transpose",
@@ -2916,73 +2916,6 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "classes",
         "() -> List[Text]",
         "The classes in sorted order, for classification.",
-    ),
-    (
-        "Bytes",
-        "to_list",
-        "() -> List[Int]",
-        "Each byte as a whole number from 0 to 255.",
-    ),
-    (
-        "Scaler",
-        "apply",
-        "(values: List[Float]) -> List[Float]",
-        "Each value minus the training mean, divided by the training deviation.",
-    ),
-    (
-        "Scaler",
-        "inverse",
-        "(values: List[Float]) -> List[Float]",
-        "Undoes `apply`: a scaled prediction back in the units of the data.",
-    ),
-    ("Scaler", "mean", "() -> Float", "The training mean."),
-    (
-        "Scaler",
-        "std",
-        "() -> Float",
-        "The training standard deviation (1 when it was 0).",
-    ),
-    (
-        "LabelEncoder",
-        "encode",
-        "(values: List[Text]) -> List[Int]",
-        "Each value as the position of its class. A value that was not in training is an error that lists the classes.",
-    ),
-    (
-        "LabelEncoder",
-        "decode",
-        "(ids: List[Int]) -> List[Text]",
-        "Each position back as its class: the predictions of a model as labels.",
-    ),
-    (
-        "LabelEncoder",
-        "classes",
-        "() -> List[Text]",
-        "The classes, in order.",
-    ),
-    (
-        "Features",
-        "transform",
-        "(t: Table[Row]) -> Tensor[f32, N, D]",
-        "The rows of `t` as a matrix with one row per row of `t` and `width()` columns, using what was learned in training. The table needs the feature columns; the target is not read.",
-    ),
-    (
-        "Features",
-        "names",
-        "() -> List[Text]",
-        "The name of each column of `transform`: the numeric features, then `column=class` for each class of each categorical one.",
-    ),
-    (
-        "Features",
-        "width",
-        "() -> Int",
-        "How many columns `transform` gives.",
-    ),
-    (
-        "Features",
-        "target",
-        "() -> Text",
-        "The column the model predicts.",
     ),
     (
         "OnnxModel",

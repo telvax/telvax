@@ -2461,15 +2461,15 @@ pub(crate) fn call_function(
         "std::iter::sum" => {
             let items = want_vec(&args[0])?;
             if items.iter().any(|v| matches!(v, Value::Float(_))) {
-                let mut total = 0.0;
+                let mut xs = Vec::with_capacity(items.len());
                 for v in items.iter() {
                     match v {
-                        Value::Float(x) => total += x,
-                        Value::Int(i) => total += *i as f64,
+                        Value::Float(x) => xs.push(*x),
+                        Value::Int(i) => xs.push(*i as f64),
                         other => return err(format!("cannot sum {}", other.type_name())),
                     }
                 }
-                Ok(Value::Float(total))
+                Ok(Value::Float(crate::accum::pairwise_sum(&xs)))
             } else {
                 let mut total: i64 = 0;
                 for v in items.iter() {
