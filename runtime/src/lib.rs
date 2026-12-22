@@ -11,6 +11,8 @@ mod caps;
 pub mod debug;
 #[cfg(feature = "gpu")]
 pub mod device_tensor;
+#[cfg(feature = "tables")]
+mod feature_sql;
 #[cfg(feature = "flight")]
 mod flight;
 mod gbdt;

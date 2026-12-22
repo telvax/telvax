@@ -4484,6 +4484,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
+ "sqlparser",
  "stacker",
  "telvax_hir",
  "telvax_parser",
