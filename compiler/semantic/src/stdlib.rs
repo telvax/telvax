@@ -1454,6 +1454,41 @@ fn bytes_from_text(args: &[Ty]) -> Result<Ty, String> {
     Ok(bytes())
 }
 
+/// A `Float`, `List[Float]` (possibly nested) or `Tensor` of `f64`/`f32`.
+fn float_buffer(t: &Ty) -> bool {
+    match t {
+        Ty::Prim(p) => p.is_float(),
+        Ty::Vec(inner) => float_buffer(inner),
+        Ty::Tensor { elem, .. } => matches!(**elem, Ty::Prim(p) if p.is_float()),
+        Ty::Unknown | Ty::Never | Ty::IntVar(_) => true,
+        _ => false,
+    }
+}
+
+/// `bytes_from_floats(values)`: `Bytes` (little-endian f64, row-major).
+fn bytes_from_floats(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    if !float_buffer(&args[0]) {
+        return Err(format!(
+            "argument 1 must be a Float, a List of Floats or a Tensor of f64/f32, found `{}`",
+            args[0]
+        ));
+    }
+    Ok(bytes())
+}
+
+/// `round_to(x, decimals)`: `Float`/`F32`, tied to NumPy's `np.round`.
+fn math_round_to(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_number(args, 0)?;
+    want_int(args, 1)?;
+    Ok(if is_float_ty(&args[0]) || args[0] == Ty::Unknown {
+        args[0].clone()
+    } else {
+        Ty::Prim(Prim::F64)
+    })
+}
+
 /// `hex(bytes)` and `base64(bytes)`: `Text`.
 fn bytes_to_text(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
@@ -5039,6 +5074,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::math::floor", sig(math_float_fn)),
     ("std::math::ceil", sig(math_float_fn)),
     ("std::math::round", sig(math_float_fn)),
+    ("std::math::round_to", sig(math_round_to)),
     ("std::math::to_float", sig(math_to_float)),
     ("std::math::to_int", sig(math_to_int)),
     ("std::math::checked_add", sig(math_checked_binary)),
@@ -5208,6 +5244,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::fs::read_bytes", sig(fs_read_bytes)),
     ("std::fs::write_bytes", sig(fs_write_bytes)),
     ("std::bytes::from_text", sig(bytes_from_text)),
+    ("std::bytes::from_floats", sig(bytes_from_floats)),
     ("std::http::client::get", sig(client_no_body)),
     ("std::http::client::head", sig(client_no_body)),
     ("std::http::client::delete", sig(client_no_body)),

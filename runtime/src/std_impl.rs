@@ -1154,6 +1154,9 @@ pub(crate) fn call_function(
             })
         }
         "std::bytes::from_text" => Ok(bytes_value(want_str(&args[0])?.as_bytes().to_vec())),
+        "std::bytes::from_floats" => Ok(bytes_value(
+            crate::bytes::from_floats(&args[0]).map_err(RuntimeError::new)?,
+        )),
         "std::encoding::hex" => Ok(Value::str(crate::bytes::hex_encode(&want_bytes(&args[0])?))),
         "std::encoding::base64" => Ok(Value::str(crate::bytes::base64_encode(&want_bytes(
             &args[0],
@@ -2232,6 +2235,10 @@ pub(crate) fn call_function(
         "std::math::floor" => Ok(Value::Float(want_f64(&args[0])?.floor())),
         "std::math::ceil" => Ok(Value::Float(want_f64(&args[0])?.ceil())),
         "std::math::round" => Ok(Value::Float(want_f64(&args[0])?.round())),
+        "std::math::round_to" => Ok(Value::Float(crate::bytes::round_decimals(
+            want_f64(&args[0])?,
+            want_i64(&args[1])?,
+        ))),
         "std::math::to_float" => Ok(Value::Float(want_f64(&args[0])?)),
         "std::math::to_int" => match &args[0] {
             Value::Int(i) => Ok(Value::Int(*i)),
@@ -3615,10 +3622,12 @@ pub(crate) fn call_method(
                 interp.expect("a lazy table needs an interpreter to stream its rows"),
                 t,
             )? as i64)),
-            "is_empty" => Ok(Value::Bool(crate::table::lazy_len(
-                interp.expect("a lazy table needs an interpreter to stream its rows"),
-                t,
-            )? == 0)),
+            "is_empty" => Ok(Value::Bool(
+                crate::table::lazy_len(
+                    interp.expect("a lazy table needs an interpreter to stream its rows"),
+                    t,
+                )? == 0,
+            )),
             _ => err(format!("Table has no method `{name}`")),
         },
         Value::Vec(v) => match name {
@@ -3843,7 +3852,12 @@ pub(crate) fn call_method(
         Value::Native(Native::Json(j)) => json_method(j, name, &args),
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),
-        Value::Native(Native::Features(f)) => crate::ml::features_method(interp.expect("a Features method needs an interpreter"), f, name, &args),
+        Value::Native(Native::Features(f)) => crate::ml::features_method(
+            interp.expect("a Features method needs an interpreter"),
+            f,
+            name,
+            &args,
+        ),
         Value::Native(Native::NnTape(_))
         | Value::Native(Native::NnOptimizer(_))
         | Value::Native(Native::NnGrad(_)) => crate::nn::method(receiver, name, &args),
@@ -4646,12 +4660,22 @@ mod tests {
             Value::Int(30),
             Value::Int(40),
         ]);
-        let got =
-            super::call_method(&xs, "slice", vec![Value::Int(1), Value::Int(3)].into(), None).unwrap();
+        let got = super::call_method(
+            &xs,
+            "slice",
+            vec![Value::Int(1), Value::Int(3)].into(),
+            None,
+        )
+        .unwrap();
         assert_eq!(got.to_json(), serde_json::json!([20, 30]));
         // Negative indices count from the end, as in `std.iter.slice`.
-        let got =
-            super::call_method(&xs, "slice", vec![Value::Int(-2), Value::Int(-1)].into(), None).unwrap();
+        let got = super::call_method(
+            &xs,
+            "slice",
+            vec![Value::Int(-2), Value::Int(-1)].into(),
+            None,
+        )
+        .unwrap();
         assert_eq!(got.to_json(), serde_json::json!([30]));
     }
 

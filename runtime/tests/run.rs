@@ -4649,6 +4649,69 @@ fn bad_base64(text: Text) -> Text:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `std.bytes.from_floats` exposes little-endian f64 bytes to `std.crypto.sha256` with no
+/// intermediate `Value` boxing, matching NumPy's `<f8` buffer bytes and 1e-9 rounding.
+#[test]
+fn from_floats_hashes_match_numpy_bytes() {
+    let src = r#"
+fn hash_list(xs: List[Float]) -> Text:
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(xs)))
+
+fn hash_rounded(xs: List[Float]) -> Text:
+    let rounded = std.iter.map(xs, x => std.math.round_to(x, 9))
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(rounded)))
+
+fn hash_matrix(xs: List[List[Float]]) -> Text:
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(xs)))
+
+fn hash_tensor(xs: List[Float]) -> Text:
+    let t: Tensor[f64, 3] = std.tensor.from_vec(xs)
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(t)))
+
+fn empty() -> Text:
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats([])))
+"#;
+    let i = load(src);
+    let call = |f: &str, args: Vec<Value>| -> String { text(i.call(f, args).unwrap()) };
+    let xs = vec![Value::Float(1.0), Value::Float(-0.0), Value::Float(2.5)];
+    // struct.pack("<3d", 1.0, -0.0, 2.5) -> f272788da905eed6...
+    let expected = "f272788da905eed6a89bb470f4ec7b2056a1270db92d7a2c2c41152dbfe9555c";
+    assert_eq!(call("hash_list", vec![Value::vec(xs.clone())]), expected);
+    assert_eq!(call("hash_tensor", vec![Value::vec(xs.clone())]), expected);
+    let flat = vec![
+        Value::vec(vec![Value::Float(1.0), Value::Float(-0.0)]),
+        Value::vec(vec![Value::Float(2.5)]),
+    ];
+    assert_eq!(call("hash_matrix", vec![Value::vec(flat)]), expected);
+    // np.round(0.1234567895, 9) = 0.12345679 (ties to even); 0.12345678949999 stays 0.123456789.
+    assert_eq!(
+        call(
+            "hash_rounded",
+            vec![Value::vec(vec![
+                Value::Float(0.1234567895),
+                Value::Float(-0.0),
+                Value::Float(2.5)
+            ])]
+        ),
+        "dbb9e923486440569723b1898c4404ed32f373ddf9731221d60454d9c35a74f4"
+    );
+    assert_eq!(
+        call(
+            "hash_rounded",
+            vec![Value::vec(vec![
+                Value::Float(0.12345678949999),
+                Value::Float(-0.0),
+                Value::Float(2.5)
+            ])]
+        ),
+        "43bc95d6105f8f4760de61681eeb4a9ed7bd45233f29a81fcfaf547f4d70660a"
+    );
+    assert_eq!(
+        call("empty", vec![]),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
 /// A small HTTP server for one test: it answers by the path, and keeps what it was sent as
 /// `METHOD path | headers | body`, one entry for each request.
 fn http_test_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
