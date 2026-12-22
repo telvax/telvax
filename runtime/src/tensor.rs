@@ -1,27 +1,28 @@
-//! Arrow-backed tensors and the `std.tensor` operations.
+//! Arrow-backed tensors and the `std.tensor` operations (RFC 0048, #619/#620).
 //!
 //! A tensor is a flat Arrow array plus a shape, so tables, Parquet files and Python buffers can
 //! share the same memory. Half precision (`f16`, `bf16`) is stored as packed 16-bit little-endian
 //! bits in a `UInt16Array` tagged with [`HalfKind`].
 //!
-//! Accumulation follows RFC 0050 (#635) and RFC 0048 (#619/#620): contiguous blocks of 128 values
-//! summed in ascending index order, pairwise-combined block totals. The accumulator is `f32`
-//! unless an input is `f64`, in which case it is `f64`. Half-precision arithmetic converts to
-//! `f32` for computation and rounds once on storage. No FMA contraction or fast-math reassociation.
+//! Accumulation follows RFC 0050 (#635) and RFC 0048: contiguous blocks of 128 values summed in
+//! ascending index order, then pairwise-combined block totals. The accumulator is `f32` unless an
+//! input is `f64`. Half-precision arithmetic converts to `f32` for computation and rounds once
+//! on storage. No FMA contraction or fast-math reassociation is used.
 
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float32Array, Float64Array, UInt16Array};
+use arrow::array::{Array, ArrayRef, BooleanArray, Float32Array, Float64Array, UInt16Array};
 use arrow::compute::cast;
 use arrow::datatypes::DataType;
 use half::{bf16, f16};
 use telvax_hir::{Dim, Prim, Ty};
 
 use crate::accum::{
-    pairwise_dot, pairwise_dot_strided, pairwise_sum, stable_sigmoid, stable_sigmoid_f32,
+    pairwise_dot, pairwise_dot_strided, pairwise_sum, pairwise_sum_by, stable_sigmoid,
+    stable_sigmoid_f32,
 };
 use crate::interp::RuntimeError;
-use crate::value::{HalfKind, TensorVal, Value};
+use crate::value::{GeneratorVal, HalfKind, Native, TensorVal, Value};
 
 type Res = Result<Value, RuntimeError>;
 
@@ -94,30 +95,32 @@ impl DType {
     }
 }
 
+fn shape_str(shape: &[usize]) -> String {
+    format!(
+        "[{}]",
+        shape
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+fn tensor_desc(t: &TensorVal) -> String {
+    match DType::from_tensor(t) {
+        Ok(d) => format!("Tensor[{}, {}]", d.name(), shape_str(&t.shape)),
+        Err(_) => format!("Tensor[{}, {}]", t.dtype(), shape_str(&t.shape)),
+    }
+}
+
 /// Result element type of an elementwise binary op (RFC 0048 section 2).
 fn promote(path: &str, a: &TensorVal, b: &TensorVal) -> Result<DType, RuntimeError> {
     let (da, db) = (DType::from_tensor(a)?, DType::from_tensor(b)?);
-    let shape_a = format!(
-        "Tensor[{}, {}]",
-        da.name(),
-        a.shape
-            .iter()
-            .map(|d| d.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let shape_b = format!(
-        "Tensor[{}, {}]",
-        db.name(),
-        b.shape
-            .iter()
-            .map(|d| d.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
     let bad = || {
         RuntimeError::new(format!(
-            "{path}: cannot combine {shape_a} and {shape_b}; convert both to f32 first"
+            "{path}: cannot combine {} and {}; convert both to f32 first",
+            tensor_desc(a),
+            tensor_desc(b)
         ))
     };
     match (da, db) {
@@ -131,7 +134,116 @@ fn promote(path: &str, a: &TensorVal, b: &TensorVal) -> Result<DType, RuntimeErr
     }
 }
 
+/// NumPy-style right-aligned broadcasting; `axis` in the error is the aligned axis index.
+fn broadcast_shape(path: &str, a: &[usize], b: &[usize]) -> Result<Vec<usize>, RuntimeError> {
+    let rank = a.len().max(b.len());
+    let (pa, pb) = (rank - a.len(), rank - b.len());
+    let mut out = Vec::with_capacity(rank);
+    for axis in 0..rank {
+        let da = if axis < pa { 1 } else { a[axis - pa] };
+        let db = if axis < pb { 1 } else { b[axis - pb] };
+        let d = if da == db || db == 1 {
+            da
+        } else if da == 1 {
+            db
+        } else {
+            return err(format!(
+                "{path}: cannot broadcast shapes {} and {} at axis {axis}",
+                shape_str(a),
+                shape_str(b)
+            ));
+        };
+        out.push(d);
+    }
+    Ok(out)
+}
+
+fn batch_broadcast_shape(path: &str, a: &[usize], b: &[usize]) -> Result<Vec<usize>, RuntimeError> {
+    let rank = a.len().max(b.len());
+    let (pa, pb) = (rank - a.len(), rank - b.len());
+    let mut out = Vec::with_capacity(rank);
+    for axis in 0..rank {
+        let da = if axis < pa { 1 } else { a[axis - pa] };
+        let db = if axis < pb { 1 } else { b[axis - pb] };
+        let d = if da == db || db == 1 {
+            da
+        } else if da == 1 {
+            db
+        } else {
+            return err(format!(
+                "{path}: cannot broadcast batch dims {} and {}",
+                shape_str(a),
+                shape_str(b)
+            ));
+        };
+        out.push(d);
+    }
+    Ok(out)
+}
+
+fn strides(shape: &[usize]) -> Vec<usize> {
+    let mut s = vec![1; shape.len()];
+    let mut acc = 1;
+    for i in (0..shape.len()).rev() {
+        s[i] = acc;
+        acc *= shape[i].max(1);
+    }
+    s
+}
+
+/// Strides for reading `src` as if it had shape `target` (size-1 and missing leading axes -> 0).
+/// Element strides for a matrix operand's batch dims, broadcast to `batch`.
+fn batch_strides(shape: &[usize], batch: &[usize]) -> Vec<usize> {
+    let n = shape.len() - 2;
+    let pad = batch.len() - n;
+    let s = strides(shape);
+    let mut out = vec![0; batch.len()];
+    for i in 0..n {
+        out[pad + i] = if shape[i] == 1 { 0 } else { s[i] };
+    }
+    out
+}
+
+fn broadcast_strides(target: &[usize], src: &[usize]) -> Vec<usize> {
+    let pad = target.len() - src.len();
+    let s = strides(src);
+    let mut out = vec![0; target.len()];
+    for i in 0..src.len() {
+        out[pad + i] = if src[i] == 1 { 0 } else { s[i] };
+    }
+    out
+}
+
+fn coords(i: usize, shape: &[usize]) -> Vec<usize> {
+    let mut idx = i;
+    let mut c = vec![0; shape.len()];
+    for d in (0..shape.len()).rev() {
+        c[d] = idx % shape[d].max(1);
+        idx /= shape[d].max(1);
+    }
+    c
+}
+
+fn flat_index(c: &[usize], st: &[usize]) -> usize {
+    c.iter().zip(st).map(|(v, s)| v * s).sum()
+}
+
+fn flat_at(i: usize, shape: &[usize], bstrides: &[usize]) -> usize {
+    flat_index(&coords(i, shape), bstrides)
+}
+
+fn normalize_axis(path: &str, axis: i64, rank: usize) -> Result<usize, RuntimeError> {
+    let a = if axis < 0 { axis + rank as i64 } else { axis };
+    if a < 0 || a >= rank as i64 {
+        return err(format!(
+            "{path}: axis {axis} is out of range for rank {rank}"
+        ));
+    }
+    Ok(a as usize)
+}
+
 /// Accumulator buffer: `f32` for `f16`/`bf16`/`f32`, `f64` if any input was `f64`.
+#[derive(Clone)]
 enum AccBuf {
     F32(Vec<f32>),
     F64(Vec<f64>),
@@ -142,6 +254,23 @@ impl AccBuf {
         match acc {
             DType::F64 => Self::F64(t.to_f64_vec()),
             _ => Self::F32(t.to_f32_vec()),
+        }
+    }
+
+    fn zeros(shape: &[usize], acc: DType) -> Self {
+        let n: usize = shape.iter().product();
+        match acc {
+            DType::F64 => Self::F64(vec![0.0; n]),
+            _ => Self::F32(vec![0.0; n]),
+        }
+    }
+
+    fn gather(self, target: &[usize], src: &[usize]) -> Self {
+        let bs = broadcast_strides(target, src);
+        let n: usize = target.iter().product();
+        match self {
+            Self::F32(v) => Self::F32((0..n).map(|i| v[flat_at(i, target, &bs)]).collect()),
+            Self::F64(v) => Self::F64((0..n).map(|i| v[flat_at(i, target, &bs)]).collect()),
         }
     }
 
@@ -192,6 +321,80 @@ impl AccBuf {
             _ => unreachable!("accumulator dtypes must match"),
         }
     }
+
+    /// Reduce along `axis` (or all axes when `None`). The reducer receives the reduction
+    /// length and a getter returning `(flat_input_index, value)` in ascending index order.
+    fn axis_reduce<T: Copy + 'static, R>(
+        &self,
+        shape: &[usize],
+        axis: Option<usize>,
+        keepdims: bool,
+        mut reduce: impl FnMut(usize, &mut dyn FnMut(usize) -> (usize, T)) -> R,
+    ) -> (Vec<usize>, Vec<R>)
+    where
+        Self: AsSlice<T>,
+    {
+        let slice = self.as_slice();
+        let rank = shape.len();
+        let n = slice.len();
+        let in_strides = strides(shape);
+        let out_shape = match axis {
+            None => {
+                if keepdims {
+                    vec![1; rank]
+                } else {
+                    Vec::new()
+                }
+            }
+            Some(a) => {
+                let mut s = shape.to_vec();
+                if keepdims {
+                    s[a] = 1;
+                } else {
+                    s.remove(a);
+                }
+                s
+            }
+        };
+        let out_len: usize = out_shape.iter().product();
+        let len = axis.map(|a| shape[a]).unwrap_or(n);
+        let step = axis.map(|a| in_strides[a]).unwrap_or(1);
+        let mut out = Vec::with_capacity(out_len);
+        for o in 0..out_len {
+            let base = match axis {
+                None => 0,
+                Some(a) => {
+                    let mut c = coords(o, &out_shape);
+                    c.insert(a, 0);
+                    flat_index(&c, &in_strides)
+                }
+            };
+            out.push(reduce(len, &mut |p| {
+                (base + p * step, slice[base + p * step])
+            }));
+        }
+        (out_shape, out)
+    }
+}
+
+trait AsSlice<T> {
+    fn as_slice(&self) -> &[T];
+}
+impl AsSlice<f32> for AccBuf {
+    fn as_slice(&self) -> &[f32] {
+        match self {
+            Self::F32(v) => v,
+            _ => panic!("f32 slice requested from f64 accumulator"),
+        }
+    }
+}
+impl AsSlice<f64> for AccBuf {
+    fn as_slice(&self) -> &[f64] {
+        match self {
+            Self::F64(v) => v,
+            _ => panic!("f64 slice requested from f32 accumulator"),
+        }
+    }
 }
 
 impl TensorVal {
@@ -239,6 +442,14 @@ impl TensorVal {
         Self {
             shape,
             array: Arc::new(arrow::array::Int64Array::from(data)),
+            half: None,
+        }
+    }
+
+    pub fn from_bool(shape: Vec<usize>, data: Vec<bool>) -> Self {
+        Self {
+            shape,
+            array: Arc::new(BooleanArray::from(data)),
             half: None,
         }
     }
@@ -313,6 +524,14 @@ impl TensorVal {
             .map(|a| a.values().as_ref())
     }
 
+    pub fn bool_vec(&self) -> Vec<bool> {
+        self.array
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .map(|a| (0..a.len()).map(|i| a.value(i)).collect())
+            .unwrap_or_default()
+    }
+
     /// The elements as `f32`, converting half precision exactly.
     pub fn to_f32_vec(&self) -> Vec<f32> {
         if let Some(h) = self.half {
@@ -379,8 +598,8 @@ fn want_float_tensor(v: &Value) -> Result<&Arc<TensorVal>, RuntimeError> {
         Ok(t)
     } else {
         err(format!(
-            "this tensor operation needs a float tensor, found Tensor[{}]",
-            DType::from_tensor(t)?.name()
+            "this tensor operation needs a float tensor, found {}",
+            tensor_desc(t)
         ))
     }
 }
@@ -390,6 +609,63 @@ fn want_float_scalar(v: &Value) -> Result<f64, RuntimeError> {
         Value::Float(x) => Ok(*x),
         Value::Int(i) => Ok(*i as f64),
         other => err(format!("expected a number, found {}", other.type_name())),
+    }
+}
+
+fn want_bool_tensor<'a>(path: &str, v: &'a Value) -> Result<&'a Arc<TensorVal>, RuntimeError> {
+    let t = want_tensor(v)?;
+    if matches!(t.dtype(), DataType::Boolean) {
+        Ok(t)
+    } else {
+        err(format!(
+            "{path}: expected a Bool tensor, found {}",
+            tensor_desc(t)
+        ))
+    }
+}
+
+fn want_int(v: &Value, path: &str, what: &str) -> Result<i64, RuntimeError> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        other => err(format!(
+            "{path}: {what} must be an integer, found {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn optional_int(v: Option<&Value>, path: &str, what: &str) -> Result<Option<i64>, RuntimeError> {
+    match v {
+        None => Ok(None),
+        Some(Value::Enum(e)) if e.variant == "None" => Ok(None),
+        Some(x) => Ok(Some(want_int(x, path, what)?)),
+    }
+}
+
+fn optional_tensor<'a>(
+    v: Option<&'a Value>,
+    path: &str,
+    what: &str,
+) -> Result<Option<&'a Arc<TensorVal>>, RuntimeError> {
+    match v {
+        None => Ok(None),
+        Some(Value::Enum(e)) if e.variant == "None" => Ok(None),
+        Some(Value::Tensor(t)) => Ok(Some(t)),
+        Some(other) => err(format!(
+            "{path}: {what} must be a Tensor or None, found {}",
+            other.type_name()
+        )),
+    }
+}
+
+fn optional_bool(v: Option<&Value>, path: &str, what: &str) -> Result<bool, RuntimeError> {
+    match v {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => err(format!(
+            "{path}: {what} must be a Bool, found {}",
+            other.type_name()
+        )),
     }
 }
 
@@ -489,19 +765,224 @@ fn zip(
     f32_fn: impl Fn(f32, f32) -> f32,
     f64_fn: impl Fn(f64, f64) -> f64,
 ) -> Res {
-    if a.shape != b.shape {
-        return err(format!(
-            "{path}: shapes differ: {:?} and {:?}",
-            a.shape, b.shape
-        ));
-    }
+    let shape = broadcast_shape(path, &a.shape, &b.shape)?;
     let out_dtype = promote(path, a, b)?;
     let acc = out_dtype.acc();
-    let (x, y) = (AccBuf::from_tensor(a, acc), AccBuf::from_tensor(b, acc));
-    Ok(x.zip(y, f32_fn, f64_fn)
-        .into_value(a.shape.clone(), out_dtype))
+    let x = AccBuf::from_tensor(a, acc).gather(&shape, &a.shape);
+    let y = AccBuf::from_tensor(b, acc).gather(&shape, &b.shape);
+    Ok(x.zip(y, f32_fn, f64_fn).into_value(shape, out_dtype))
 }
 
+/// Gathers a boolean mask broadcast into `target`'s shape.
+fn gather_mask(path: &str, target: &[usize], mask: &TensorVal) -> Result<Vec<bool>, RuntimeError> {
+    if broadcast_shape(path, target, &mask.shape)? != target {
+        return err(format!(
+            "{path}: `mask` shape {} cannot broadcast to {}",
+            shape_str(&mask.shape),
+            shape_str(target)
+        ));
+    }
+    let bools = mask.bool_vec();
+    let bs = broadcast_strides(target, &mask.shape);
+    let n: usize = target.iter().product();
+    Ok((0..n).map(|i| bools[flat_at(i, target, &bs)]).collect())
+}
+
+/// Broadcasts a reduced result back to `target`'s shape.
+fn expand_reduced(values: AccBuf, reduced_shape: &[usize], target: &[usize]) -> AccBuf {
+    values.gather(target, reduced_shape)
+}
+
+/// Abramowitz & Stegun 7.1.26 error function, accurate to ~1.5e-7 (well within f32 tolerances).
+fn erf_f64(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * x);
+    let poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+        + 0.254829592)
+        * t;
+    sign * (1.0 - poly * (-x * x).exp())
+}
+
+fn erf_f32(x: f32) -> f32 {
+    erf_f64(f64::from(x)) as f32
+}
+
+fn reduce_sum_mean(path: &str, args: &[Value], result: &Ty, is_mean: bool) -> Res {
+    let a = want_tensor(&args[0])?;
+    let dtype = DType::from_tensor(a)?;
+    let axis = optional_int(args.get(1), path, "axis")?;
+    let keepdims = optional_bool(args.get(2), path, "keepdims")?;
+    let norm_axis = axis
+        .map(|x| normalize_axis(path, x, a.shape.len()))
+        .transpose()?;
+    let acc = AccBuf::from_tensor(a, dtype.acc());
+    let (out_shape, out) = match acc {
+        AccBuf::F32(_) => {
+            let acc = AccBuf::from_tensor(a, DType::F32);
+            let (s, out) = acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                let total = pairwise_sum_by(len, |p| get(p).1);
+                if is_mean {
+                    total / len.max(1) as f32
+                } else {
+                    total
+                }
+            });
+            (s, AccBuf::F32(out))
+        }
+        AccBuf::F64(_) => {
+            let acc = AccBuf::from_tensor(a, DType::F64);
+            let (s, out) = acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                let total = pairwise_sum_by(len, |p| get(p).1);
+                if is_mean {
+                    total / len.max(1) as f64
+                } else {
+                    total
+                }
+            });
+            (s, AccBuf::F64(out))
+        }
+    };
+    if out_shape.is_empty() {
+        let v = match out {
+            AccBuf::F32(v) => f64::from(v[0]),
+            AccBuf::F64(v) => v[0],
+        };
+        let rounded = match dtype {
+            DType::F16 => f64::from(f32::from(f16::from_f32(v as f32))),
+            DType::BF16 => f64::from(f32::from(bf16::from_f32(v as f32))),
+            DType::F32 => f64::from(v as f32),
+            _ => v,
+        };
+        if dtype.is_float() {
+            Ok(Value::Float(rounded))
+        } else {
+            Ok(Value::Int(rounded as i64))
+        }
+    } else {
+        check_result_shape(path, result, &out_shape)?;
+        Ok(out.into_value(out_shape, dtype))
+    }
+}
+
+fn check_result_shape(path: &str, result: &Ty, actual: &[usize]) -> Result<(), RuntimeError> {
+    if let Ok((want_shape, _)) = target(result, path)
+        && want_shape != actual
+    {
+        return err(format!(
+            "{path}: result shape {} does not match the expected shape {}",
+            shape_str(actual),
+            shape_str(&want_shape)
+        ));
+    }
+    Ok(())
+}
+
+fn reduce_max(path: &str, args: &[Value], result: &Ty) -> Res {
+    let a = want_tensor(&args[0])?;
+    let dtype = DType::from_tensor(a)?;
+    let axis = optional_int(args.get(1), path, "axis")?;
+    let keepdims = optional_bool(args.get(2), path, "keepdims")?;
+    let norm_axis = axis
+        .map(|x| normalize_axis(path, x, a.shape.len()))
+        .transpose()?;
+    let (out_shape, out) = match AccBuf::from_tensor(a, dtype.acc()) {
+        AccBuf::F32(_) => {
+            let acc = AccBuf::from_tensor(a, DType::F32);
+            let (s, out) = acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                let mut best = f32::NEG_INFINITY;
+                for p in 0..len {
+                    let v = get(p).1;
+                    if v > best || best.is_nan() {
+                        best = v;
+                    }
+                }
+                best
+            });
+            (s, AccBuf::F32(out))
+        }
+        AccBuf::F64(_) => {
+            let acc = AccBuf::from_tensor(a, DType::F64);
+            let (s, out) = acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                let mut best = f64::NEG_INFINITY;
+                for p in 0..len {
+                    let v = get(p).1;
+                    if v > best || best.is_nan() {
+                        best = v;
+                    }
+                }
+                best
+            });
+            (s, AccBuf::F64(out))
+        }
+    };
+    if out_shape.is_empty() {
+        let v = match out {
+            AccBuf::F32(v) => f64::from(v[0]),
+            AccBuf::F64(v) => v[0],
+        };
+        let rounded = match dtype {
+            DType::F16 => f64::from(f32::from(f16::from_f32(v as f32))),
+            DType::BF16 => f64::from(f32::from(bf16::from_f32(v as f32))),
+            DType::F32 => f64::from(v as f32),
+            _ => v,
+        };
+        Ok(Value::Float(rounded))
+    } else {
+        check_result_shape(path, result, &out_shape)?;
+        Ok(out.into_value(out_shape, dtype))
+    }
+}
+
+fn reduce_argmax(path: &str, args: &[Value], result: &Ty) -> Res {
+    let a = want_tensor(&args[0])?;
+    let axis = optional_int(args.get(1), path, "axis")?;
+    let keepdims = optional_bool(args.get(2), path, "keepdims")?;
+    let norm_axis = axis
+        .map(|x| normalize_axis(path, x, a.shape.len()))
+        .transpose()?;
+    let (out_shape, out): (Vec<usize>, Vec<i64>) =
+        match AccBuf::from_tensor(a, DType::from_tensor(a)?.acc()) {
+            AccBuf::F32(_) => {
+                let acc = AccBuf::from_tensor(a, DType::F32);
+                acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                    let mut best = 0;
+                    let mut val = f32::NEG_INFINITY;
+                    for p in 0..len {
+                        let v = get(p).1;
+                        if v > val || (p == 0 && val.is_nan()) {
+                            val = v;
+                            best = p;
+                        }
+                    }
+                    best as i64
+                })
+            }
+            AccBuf::F64(_) => {
+                let acc = AccBuf::from_tensor(a, DType::F64);
+                acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                    let mut best = 0;
+                    let mut val = f64::NEG_INFINITY;
+                    for p in 0..len {
+                        let v = get(p).1;
+                        if v > val || (p == 0 && val.is_nan()) {
+                            val = v;
+                            best = p;
+                        }
+                    }
+                    best as i64
+                })
+            }
+        };
+    if out_shape.is_empty() {
+        Ok(Value::Int(out[0]))
+    } else {
+        check_result_shape(path, result, &out_shape)?;
+        Ok(Value::Tensor(Arc::new(TensorVal::from_i64(out_shape, out))))
+    }
+}
+
+/// Abramowitz & Stegun 7.1.26 error function, accurate to ~1.5e-7 (well within f32 tolerances).
 pub(crate) fn call(
     path: &str,
     args: &[Value],
@@ -519,7 +1000,9 @@ pub(crate) fn call(
     {
         return r;
     }
-    let name = path.rsplit("::").next().unwrap_or(path);
+    let path_owned = path.replace("::", ".");
+    let path = path_owned.as_str();
+    let name = path.rsplit('.').next().unwrap_or(path);
     match name {
         "zeros" => {
             let (shape, dtype) = target(result, path)?;
@@ -544,8 +1027,6 @@ pub(crate) fn call(
                     }
                 });
             }
-            // When the result type has named dimensions (e.g. `Tensor[f64, N, D]`), infer them
-            // from the actual buffer length so streaming pipelines do not need literal shapes.
             let unknown = named_shape.iter().filter(|d| d.is_none()).count();
             let shape: Vec<usize> = if unknown == 0 {
                 named_shape.into_iter().flatten().collect()
@@ -610,7 +1091,6 @@ pub(crate) fn call(
                 }
             }
             let shape = vec![rows.len(), width.unwrap_or(0)];
-            // The element type of the checked result, or of the values when the checker could not tell.
             let dtype = match result {
                 Ty::Tensor { elem, .. } => match &**elem {
                     Ty::Prim(p) => DType::from_prim(*p).unwrap_or(DType::F64),
@@ -735,7 +1215,6 @@ pub(crate) fn call(
             let a = want_float_tensor(&args[0])?;
             let s = want_float_scalar(&args[1])?;
             let dtype = DType::from_tensor(a)?;
-            // Round the factor to the accumulator's precision first, as native code would.
             let (sf32, sf64) = if dtype == DType::F64 {
                 (0.0, s)
             } else {
@@ -758,6 +1237,36 @@ pub(crate) fn call(
             stable_sigmoid_f32,
             stable_sigmoid,
         ),
+        "silu" => {
+            let a = want_float_tensor(&args[0])?;
+            let dtype = DType::from_tensor(a)?;
+            let acc = AccBuf::from_tensor(a, dtype.acc());
+            let out = acc.map(|x| x * stable_sigmoid_f32(x), |x| x * stable_sigmoid(x));
+            Ok(out.into_value(a.shape.clone(), dtype))
+        }
+        "gelu" => {
+            let a = want_float_tensor(&args[0])?;
+            let approximate = optional_bool(args.get(1), path, "approximate")?;
+            let dtype = DType::from_tensor(a)?;
+            let acc = AccBuf::from_tensor(a, dtype.acc());
+            let out = if approximate {
+                acc.map(
+                    |x| 0.5 * x * (1.0 + (0.797_884_6_f32 * (x + 0.044_715 * x * x * x)).tanh()),
+                    |x| {
+                        0.5 * x
+                            * (1.0 + (0.797_884_693_183_854_8 * (x + 0.044_715 * x * x * x)).tanh())
+                    },
+                )
+            } else {
+                acc.map(
+                    |x| 0.5 * x * (1.0 + erf_f32(x / std::f32::consts::SQRT_2)),
+                    |x| 0.5 * x * (1.0 + erf_f64(x / std::f64::consts::SQRT_2)),
+                )
+            };
+            Ok(out.into_value(a.shape.clone(), dtype))
+        }
+        "sin" => map(want_float_tensor(&args[0])?, f32::sin, f64::sin),
+        "cos" => map(want_float_tensor(&args[0])?, f32::cos, f64::cos),
         "ln" => map(want_float_tensor(&args[0])?, f32::ln, f64::ln),
         "exp" => map(want_float_tensor(&args[0])?, f32::exp, f64::exp),
         "asin" => map(want_float_tensor(&args[0])?, f32::asin, f64::asin),
@@ -775,79 +1284,329 @@ pub(crate) fn call(
         "softmax" => {
             let a = want_float_tensor(&args[0])?;
             let dtype = DType::from_tensor(a)?;
-            let width = *a.shape.last().unwrap_or(&1);
+            let rank = a.shape.len();
+            let axis = normalize_axis(
+                path,
+                optional_int(args.get(1), path, "axis")?.unwrap_or(-1),
+                rank,
+            )?;
+            let mask = optional_tensor(args.get(2), path, "mask")?
+                .map(|m| gather_mask(path, &a.shape, m))
+                .transpose()?;
             let acc = AccBuf::from_tensor(a, dtype.acc());
             let out = match acc {
-                AccBuf::F32(mut data) => {
-                    for row in data.chunks_mut(width.max(1)) {
-                        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                        let e: Vec<f32> = row.iter().map(|x| (*x - max).exp()).collect();
-                        let sum = pairwise_sum(&e);
-                        for (x, v) in row.iter_mut().zip(e) {
-                            *x = v / sum;
+                AccBuf::F32(data) => {
+                    let (out_shape, out) = AccBuf::from_tensor(a, DType::F32).axis_reduce(
+                        &a.shape,
+                        Some(axis),
+                        false,
+                        |len, get| {
+                            let mut values = Vec::with_capacity(len);
+                            for p in 0..len {
+                                let (idx, v) = get(p);
+                                let v = if mask.as_ref().is_some_and(|mk| mk[idx]) {
+                                    f32::NEG_INFINITY
+                                } else {
+                                    v
+                                };
+                                values.push(v);
+                            }
+                            let m = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                            let e: Vec<f32> = values.into_iter().map(|v| (v - m).exp()).collect();
+                            let sum = pairwise_sum(&e);
+                            e.into_iter().map(|x| x / sum).collect::<Vec<_>>()
+                        },
+                    );
+                    let mut flat = vec![0.0f32; data.len()];
+                    let stride = strides(&a.shape)[axis];
+                    for o in 0..out.len() {
+                        let mut c = coords(o, &out_shape);
+                        c.insert(axis, 0);
+                        let base = flat_index(&c, &strides(&a.shape));
+                        for (p, v) in out[o].iter().enumerate() {
+                            flat[base + p * stride] = *v;
                         }
                     }
-                    AccBuf::F32(data)
+                    AccBuf::F32(flat)
                 }
-                AccBuf::F64(mut data) => {
-                    for row in data.chunks_mut(width.max(1)) {
-                        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                        let e: Vec<f64> = row.iter().map(|x| (*x - max).exp()).collect();
-                        let sum = pairwise_sum(&e);
-                        for (x, v) in row.iter_mut().zip(e) {
-                            *x = v / sum;
+                AccBuf::F64(data) => {
+                    let (out_shape, out) = AccBuf::from_tensor(a, DType::F64).axis_reduce(
+                        &a.shape,
+                        Some(axis),
+                        false,
+                        |len, get| {
+                            let mut values = Vec::with_capacity(len);
+                            for p in 0..len {
+                                let (idx, v) = get(p);
+                                let v = if mask.as_ref().is_some_and(|mk| mk[idx]) {
+                                    f64::NEG_INFINITY
+                                } else {
+                                    v
+                                };
+                                values.push(v);
+                            }
+                            let m = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                            let e: Vec<f64> = values.into_iter().map(|v| (v - m).exp()).collect();
+                            let sum = pairwise_sum(&e);
+                            e.into_iter().map(|x| x / sum).collect::<Vec<_>>()
+                        },
+                    );
+                    let mut flat = vec![0.0f64; data.len()];
+                    let stride = strides(&a.shape)[axis];
+                    for o in 0..out.len() {
+                        let mut c = coords(o, &out_shape);
+                        c.insert(axis, 0);
+                        let base = flat_index(&c, &strides(&a.shape));
+                        for (p, v) in out[o].iter().enumerate() {
+                            flat[base + p * stride] = *v;
                         }
                     }
-                    AccBuf::F64(data)
+                    AccBuf::F64(flat)
                 }
             };
             Ok(out.into_value(a.shape.clone(), dtype))
         }
-        "sum" | "mean" => {
-            let a = want_tensor(&args[0])?;
+        "masked_fill" => {
+            let a = want_float_tensor(&args[0])?;
+            let mask = want_bool_tensor(path, &args[1])?;
+            let value = want_float_scalar(&args[2])?;
+            let shape = broadcast_shape(path, &a.shape, &mask.shape)?;
             let dtype = DType::from_tensor(a)?;
-            let x = if dtype == DType::F64 {
-                let data = a.to_f64_vec();
-                let total = pairwise_sum(&data);
-                let v = if name == "mean" {
-                    total / data.len().max(1) as f64
-                } else {
-                    total
-                };
-                Value::Float(v)
-            } else {
-                let data = a.to_f32_vec();
-                let total = pairwise_sum(&data);
-                let v = if name == "mean" {
-                    total / data.len().max(1) as f32
-                } else {
-                    total
-                };
-                // The accumulated f32 value is rounded once at the output store.
-                let rounded = match dtype {
-                    DType::F16 => f32::from(f16::from_f32(v)),
-                    DType::BF16 => f32::from(bf16::from_f32(v)),
-                    _ => v,
-                };
-                Value::Float(f64::from(rounded))
+            let acc = dtype.acc();
+            let mk = gather_mask(path, &shape, mask)?;
+            let x = AccBuf::from_tensor(a, acc).gather(&shape, &a.shape);
+            let out = match (x, acc) {
+                (AccBuf::F32(x), DType::F32) => {
+                    let v = value as f32;
+                    AccBuf::F32(
+                        x.into_iter()
+                            .zip(mk)
+                            .map(|(t, b)| if b { v } else { t })
+                            .collect(),
+                    )
+                }
+                (AccBuf::F64(x), _) => AccBuf::F64(
+                    x.into_iter()
+                        .zip(mk)
+                        .map(|(t, b)| if b { value } else { t })
+                        .collect(),
+                ),
+                _ => unreachable!(),
             };
-            if dtype.is_float() {
-                Ok(x)
-            } else {
-                let Value::Float(v) = x else { unreachable!() };
-                Ok(Value::Int(v as i64))
-            }
+            Ok(out.into_value(shape, dtype))
         }
-        "argmax" => {
-            let data = want_tensor(&args[0])?.to_f64_vec();
-            let mut best = 0;
-            for (i, x) in data.iter().enumerate() {
-                if *x > data[best] {
-                    best = i;
+        "causal_mask" => {
+            let rows = want_int(&args[0], path, "rows")?;
+            let cols = want_int(&args[1], path, "cols")?;
+            let offset = optional_int(args.get(2), path, "offset")?.unwrap_or(0);
+            if rows <= 0 || cols <= 0 {
+                return err(format!(
+                    "{path}: rows and cols must be positive, found {rows} and {cols}"
+                ));
+            }
+            let (rows, cols) = (rows as usize, cols as usize);
+            let mut data = Vec::with_capacity(rows * cols);
+            for i in 0..rows {
+                for j in 0..cols {
+                    data.push(j as i64 > i as i64 + offset);
                 }
             }
-            Ok(Value::Int(best as i64))
+            Ok(Value::Tensor(Arc::new(TensorVal::from_bool(
+                vec![rows, cols],
+                data,
+            ))))
         }
+        "rms_norm" | "layer_norm" => {
+            let a = want_float_tensor(&args[0])?;
+            let eps = want_float_scalar(&args[1])?;
+            if !eps.is_finite() || eps <= 0.0 {
+                return err(format!("{path}: eps must be positive, found {eps}"));
+            }
+            let rank = a.shape.len();
+            let axis = normalize_axis(
+                path,
+                optional_int(args.get(2), path, "axis")?.unwrap_or(-1),
+                rank,
+            )?;
+            let weight = optional_tensor(args.get(3), path, "weight")?;
+            let bias = if name == "layer_norm" {
+                optional_tensor(args.get(4), path, "bias")?
+            } else {
+                None
+            };
+            for extra in [weight, bias].into_iter().flatten() {
+                if !DType::from_tensor(extra)?.is_float() {
+                    return err(format!(
+                        "{path}: parameter must be a float tensor, found {}",
+                        tensor_desc(extra)
+                    ));
+                }
+            }
+            let mut dtype = DType::from_tensor(a)?;
+            for extra in [weight, bias].into_iter().flatten() {
+                dtype = promote(path, a, extra)?;
+                if broadcast_shape(path, &a.shape, &extra.shape)? != a.shape {
+                    return err(format!(
+                        "{path}: parameter shape {} cannot broadcast to {}",
+                        shape_str(&extra.shape),
+                        shape_str(&a.shape)
+                    ));
+                }
+            }
+            let acc_dtype = dtype.acc();
+            let wbuf = weight.map(|w| AccBuf::from_tensor(w, acc_dtype).gather(&a.shape, &w.shape));
+            let bbuf = bias.map(|b| AccBuf::from_tensor(b, acc_dtype).gather(&a.shape, &b.shape));
+            let xbuf = AccBuf::from_tensor(a, acc_dtype).gather(&a.shape, &a.shape);
+            let acc = xbuf.clone();
+            let n = a.shape[axis].max(1);
+            let out = match xbuf {
+                AccBuf::F32(x) => {
+                    let (red_shape, red) = acc.axis_reduce(&a.shape, Some(axis), true, |_, get| {
+                        pairwise_sum_by(n, |p| {
+                            let v = get(p).1;
+                            if name == "rms_norm" { v * v } else { v }
+                        })
+                    });
+                    if name == "layer_norm" {
+                        let (red_shape, mean_sq) = acc.axis_reduce(
+                            &a.shape,
+                            Some(axis),
+                            true,
+                            |_, get: &mut dyn FnMut(usize) -> (usize, f32)| {
+                                let mean = pairwise_sum_by(n, |p| get(p).1) / n as f32;
+                                pairwise_sum_by(n, |p| {
+                                    let v = get(p).1 - mean;
+                                    v * v
+                                }) / n as f32
+                            },
+                        );
+                        let (_, mean) = acc.axis_reduce(
+                            &a.shape,
+                            Some(axis),
+                            true,
+                            |_, get: &mut dyn FnMut(usize) -> (usize, f32)| {
+                                pairwise_sum_by(n, |p| get(p).1) / n as f32
+                            },
+                        );
+                        let mean_full = expand_reduced(AccBuf::F32(mean), &red_shape, &a.shape);
+                        let var_full = expand_reduced(AccBuf::F32(mean_sq), &red_shape, &a.shape);
+                        let AccBuf::F32(mean_full) = mean_full else {
+                            unreachable!()
+                        };
+                        let AccBuf::F32(var_full) = var_full else {
+                            unreachable!()
+                        };
+                        let mut y = Vec::with_capacity(x.len());
+                        for (i, v) in x.into_iter().enumerate() {
+                            let inv = 1.0 / (var_full[i] + eps as f32).sqrt();
+                            let mut r = (v - mean_full[i]) * inv;
+                            if let Some(AccBuf::F32(w)) = &wbuf {
+                                r *= w[i];
+                            }
+                            if let Some(AccBuf::F32(b)) = &bbuf {
+                                r += b[i];
+                            }
+                            y.push(r);
+                        }
+                        AccBuf::F32(y)
+                    } else {
+                        let red_full = expand_reduced(AccBuf::F32(red), &red_shape, &a.shape);
+                        let AccBuf::F32(den) = red_full else {
+                            unreachable!()
+                        };
+                        let mut y = Vec::with_capacity(x.len());
+                        for (i, v) in x.into_iter().enumerate() {
+                            let rms = (den[i] / n as f32 + eps as f32).sqrt();
+                            let mut r = v / rms;
+                            if let Some(AccBuf::F32(w)) = &wbuf {
+                                r *= w[i];
+                            }
+                            y.push(r);
+                        }
+                        AccBuf::F32(y)
+                    }
+                }
+                AccBuf::F64(x) => {
+                    if name == "layer_norm" {
+                        let (red_shape, mean) = acc.axis_reduce(
+                            &a.shape,
+                            Some(axis),
+                            true,
+                            |_, get: &mut dyn FnMut(usize) -> (usize, f64)| {
+                                pairwise_sum_by(n, |p| get(p).1) / n as f64
+                            },
+                        );
+                        let (_, mean_sq) = acc.axis_reduce(
+                            &a.shape,
+                            Some(axis),
+                            true,
+                            |_, get: &mut dyn FnMut(usize) -> (usize, f64)| {
+                                let mean = pairwise_sum_by(n, |p| get(p).1) / n as f64;
+                                pairwise_sum_by(n, |p| {
+                                    let v = get(p).1 - mean;
+                                    v * v
+                                }) / n as f64
+                            },
+                        );
+                        let AccBuf::F64(mean_full) =
+                            expand_reduced(AccBuf::F64(mean), &red_shape, &a.shape)
+                        else {
+                            unreachable!()
+                        };
+                        let AccBuf::F64(var_full) =
+                            expand_reduced(AccBuf::F64(mean_sq), &red_shape, &a.shape)
+                        else {
+                            unreachable!()
+                        };
+                        let mut y = Vec::with_capacity(x.len());
+                        for (i, v) in x.into_iter().enumerate() {
+                            let inv = 1.0 / (var_full[i] + eps).sqrt();
+                            let mut r = (v - mean_full[i]) * inv;
+                            if let Some(AccBuf::F64(w)) = &wbuf {
+                                r *= w[i];
+                            }
+                            if let Some(AccBuf::F64(b)) = &bbuf {
+                                r += b[i];
+                            }
+                            y.push(r);
+                        }
+                        AccBuf::F64(y)
+                    } else {
+                        let (red_shape, red) = acc.axis_reduce(
+                            &a.shape,
+                            Some(axis),
+                            true,
+                            |_, get: &mut dyn FnMut(usize) -> (usize, f64)| {
+                                pairwise_sum_by(n, |p| {
+                                    let v = get(p).1;
+                                    v * v
+                                })
+                            },
+                        );
+                        let AccBuf::F64(den) =
+                            expand_reduced(AccBuf::F64(red), &red_shape, &a.shape)
+                        else {
+                            unreachable!()
+                        };
+                        let mut y = Vec::with_capacity(x.len());
+                        for (i, v) in x.into_iter().enumerate() {
+                            let rms = (den[i] / n as f64 + eps).sqrt();
+                            let mut r = v / rms;
+                            if let Some(AccBuf::F64(w)) = &wbuf {
+                                r *= w[i];
+                            }
+                            y.push(r);
+                        }
+                        AccBuf::F64(y)
+                    }
+                }
+            };
+            Ok(out.into_value(a.shape.clone(), dtype))
+        }
+        "sum" => reduce_sum_mean(path, args, result, false),
+        "mean" => reduce_sum_mean(path, args, result, true),
+        "max" => reduce_max(path, args, result),
+        "argmax" => reduce_argmax(path, args, result),
         "dot" => {
             let (a, b) = (want_float_tensor(&args[0])?, want_float_tensor(&args[1])?);
             if a.shape.len() != 1 || a.shape != b.shape {
@@ -875,31 +1634,39 @@ pub(crate) fn call(
         }
         "matmul" => {
             let (a, b) = (want_float_tensor(&args[0])?, want_float_tensor(&args[1])?);
-            let (m, k) = match a.shape.as_slice() {
-                [m, k] => (*m, *k),
-                other => {
-                    return err(format!(
-                        "`matmul` needs a rank-2 left operand, found {other:?}"
-                    ));
-                }
-            };
-            let (k2, n, vector) = match b.shape.as_slice() {
-                [k2, n] => (*k2, *n, false),
-                [k2] => (*k2, 1, true),
-                other => {
-                    return err(format!(
-                        "`matmul` needs a rank-1 or rank-2 right operand, found {other:?}"
-                    ));
-                }
+            if a.shape.len() < 2 || b.shape.is_empty() {
+                return err(format!(
+                    "{path}: needs rank >= 2 left and rank >= 1 right operand, found {} and {}",
+                    shape_str(&a.shape),
+                    shape_str(&b.shape)
+                ));
+            }
+            let a_rank = a.shape.len();
+            let b_rank = b.shape.len();
+            let (m, k) = (a.shape[a_rank - 2], a.shape[a_rank - 1]);
+            let (vector, n, k2) = if b_rank == 1 {
+                (true, 1, b.shape[0])
+            } else {
+                (false, b.shape[b_rank - 1], b.shape[b_rank - 2])
             };
             if k != k2 {
-                return err(format!("`matmul` inner dimensions differ: {k} and {k2}"));
+                return err(format!(
+                    "{path}: inner dimensions {k} and {k2} do not match"
+                ));
             }
+            let batch = batch_broadcast_shape(
+                path,
+                &a.shape[..a_rank - 2],
+                &b.shape[..b_rank.saturating_sub(2)],
+            )?;
             let dtype = promote(path, a, b)?;
             if quantization != telvax_hir::Quantization::None
                 && matches!(a.dtype(), DataType::Float32)
                 && matches!(b.dtype(), DataType::Float32)
             {
+                if a_rank != 2 || b_rank > 2 {
+                    return err(format!("{path}: quantized matmul needs rank-2 operands"));
+                }
                 let (x, y) = (a.to_f32_vec(), b.to_f32_vec());
                 let out = match quantization {
                     telvax_hir::Quantization::Int8Channel => {
@@ -915,22 +1682,77 @@ pub(crate) fn call(
             }
             let acc = dtype.acc();
             let (x, y) = (AccBuf::from_tensor(a, acc), AccBuf::from_tensor(b, acc));
-            let out_shape = if vector { vec![m] } else { vec![m, n] };
+            let mut out_shape = batch.clone();
+            out_shape.push(m);
+            if !vector {
+                out_shape.push(n);
+            }
+            let out_len: usize = out_shape.iter().product();
+            let a_strides = strides(&a.shape);
+            let b_strides = strides(&b.shape);
+            let a_batch_strides = batch_strides(&a.shape, &batch);
+            let b_batch_strides = if b_rank >= 2 {
+                batch_strides(&b.shape, &batch)
+            } else {
+                vec![0; batch.len()]
+            };
             let out = match (x, y) {
                 (AccBuf::F32(x), AccBuf::F32(y)) => {
-                    let mut out = vec![0.0f32; m * n];
-                    for i in 0..m {
-                        for j in 0..n {
-                            out[i * n + j] = pairwise_dot_strided(&x, i * k, 1, &y, j, n, k);
+                    let mut out = vec![0.0f32; out_len];
+                    for o in 0..(out_len / (m * n)) {
+                        let bc = coords(o, &batch);
+                        let ab = flat_index(&bc, &a_batch_strides);
+                        let bb = flat_index(&bc, &b_batch_strides);
+                        let base_out = o * m * n;
+                        for i in 0..m {
+                            for j in 0..n {
+                                let av = ab + i * a_strides[a_rank - 2];
+                                let bv = bb
+                                    + if vector {
+                                        j * b_strides[0]
+                                    } else {
+                                        j * b_strides[b_rank - 1]
+                                    };
+                                out[base_out + i * n + j] = pairwise_dot_strided(
+                                    &x,
+                                    av,
+                                    a_strides[a_rank - 1],
+                                    &y,
+                                    bv,
+                                    if vector { 1 } else { b_strides[b_rank - 2] },
+                                    k,
+                                );
+                            }
                         }
                     }
                     AccBuf::F32(out)
                 }
                 (AccBuf::F64(x), AccBuf::F64(y)) => {
-                    let mut out = vec![0.0f64; m * n];
-                    for i in 0..m {
-                        for j in 0..n {
-                            out[i * n + j] = pairwise_dot_strided(&x, i * k, 1, &y, j, n, k);
+                    let mut out = vec![0.0f64; out_len];
+                    for o in 0..(out_len / (m * n)) {
+                        let bc = coords(o, &batch);
+                        let ab = flat_index(&bc, &a_batch_strides);
+                        let bb = flat_index(&bc, &b_batch_strides);
+                        let base_out = o * m * n;
+                        for i in 0..m {
+                            for j in 0..n {
+                                let av = ab + i * a_strides[a_rank - 2];
+                                let bv = bb
+                                    + if vector {
+                                        j * b_strides[0]
+                                    } else {
+                                        j * b_strides[b_rank - 1]
+                                    };
+                                out[base_out + i * n + j] = pairwise_dot_strided(
+                                    &x,
+                                    av,
+                                    a_strides[a_rank - 1],
+                                    &y,
+                                    bv,
+                                    if vector { 1 } else { b_strides[b_rank - 2] },
+                                    k,
+                                );
+                            }
                         }
                     }
                     AccBuf::F64(out)
@@ -941,37 +1763,300 @@ pub(crate) fn call(
         }
         "transpose" => {
             let a = want_float_tensor(&args[0])?;
-            let [m, n] = a.shape[..] else {
-                return err("`transpose` needs a rank-2 tensor");
-            };
+            let rank = a.shape.len();
+            let d0 = normalize_axis(
+                path,
+                optional_int(args.get(1), path, "dim0")?.unwrap_or(-2),
+                rank,
+            )?;
+            let d1 = normalize_axis(
+                path,
+                optional_int(args.get(2), path, "dim1")?.unwrap_or(-1),
+                rank,
+            )?;
+            let mut shape = a.shape.clone();
+            shape.swap(d0, d1);
             let dtype = DType::from_tensor(a)?;
             let acc = AccBuf::from_tensor(a, dtype.acc());
+            let in_strides = strides(&a.shape);
+            let n: usize = shape.iter().product();
             let out = match acc {
-                AccBuf::F32(x) => {
-                    let mut out = vec![0.0f32; x.len()];
-                    for i in 0..m {
-                        for j in 0..n {
-                            out[j * m + i] = x[i * n + j];
-                        }
-                    }
-                    AccBuf::F32(out)
-                }
-                AccBuf::F64(x) => {
-                    let mut out = vec![0.0f64; x.len()];
-                    for i in 0..m {
-                        for j in 0..n {
-                            out[j * m + i] = x[i * n + j];
-                        }
-                    }
-                    AccBuf::F64(out)
-                }
+                AccBuf::F32(x) => AccBuf::F32(
+                    (0..n)
+                        .map(|i| {
+                            let c = coords(i, &shape);
+                            let mut ic = c.clone();
+                            ic.swap(d0, d1);
+                            let src: usize = ic.iter().zip(&in_strides).map(|(v, s)| v * s).sum();
+                            x[src]
+                        })
+                        .collect(),
+                ),
+                AccBuf::F64(x) => AccBuf::F64(
+                    (0..n)
+                        .map(|i| {
+                            let c = coords(i, &shape);
+                            let mut ic = c.clone();
+                            ic.swap(d0, d1);
+                            let src: usize = ic.iter().zip(&in_strides).map(|(v, s)| v * s).sum();
+                            x[src]
+                        })
+                        .collect(),
+                ),
             };
-            Ok(out.into_value(vec![n, m], dtype))
+            Ok(out.into_value(shape, dtype))
+        }
+        "concat" => {
+            let Value::Vec(items) = &args[0] else {
+                return err(format!("{path}: argument 1 must be a list of tensors"));
+            };
+            let items = items.snapshot();
+            if items.is_empty() {
+                return err(format!("{path}: needs at least one tensor"));
+            }
+            let axis = want_int(&args[1], path, "axis")?;
+            let first = want_float_tensor(&items[0])?;
+            let norm_axis = normalize_axis(path, axis, first.shape.len())?;
+            let mut dtype = DType::from_tensor(first)?;
+            let mut out_shape = first.shape.clone();
+            out_shape[norm_axis] = 0;
+            let mut tensors = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                let t = want_float_tensor(item)?;
+                if t.shape.len() != first.shape.len() {
+                    return err(format!(
+                        "{path}: tensor {i} has rank {} and tensor 0 has rank {}",
+                        t.shape.len(),
+                        first.shape.len()
+                    ));
+                }
+                for (a, b) in t.shape.iter().zip(&first.shape) {
+                    if a != b {
+                        return err(format!(
+                            "{path}: tensor {i} has shape {} and tensor 0 has {}; non-concat axes must match exactly",
+                            shape_str(&t.shape),
+                            shape_str(&first.shape)
+                        ));
+                    }
+                }
+                dtype = promote(path, first, t)?;
+                out_shape[norm_axis] += t.shape[norm_axis];
+                tensors.push(t);
+            }
+            let acc = dtype.acc();
+            let out_strides = strides(&out_shape);
+            let chunk: usize =
+                tensors.first().map(|t| t.shape[norm_axis]).unwrap_or(0) * out_strides[norm_axis];
+            let mut out = AccBuf::zeros(&out_shape, acc);
+            for (batch, t) in tensors.iter().enumerate() {
+                let buf = AccBuf::from_tensor(t, acc);
+                let len = t.len();
+                match &mut out {
+                    AccBuf::F32(dst) => {
+                        let AccBuf::F32(src) = buf else {
+                            unreachable!()
+                        };
+                        for i in 0..len {
+                            let c = coords(i, &t.shape);
+                            let dst_idx: usize = c
+                                .iter()
+                                .zip(&out_strides)
+                                .map(|(v, s)| v * s)
+                                .sum::<usize>()
+                                + batch * chunk;
+                            dst[dst_idx] = src[i];
+                        }
+                    }
+                    AccBuf::F64(dst) => {
+                        let AccBuf::F64(src) = buf else {
+                            unreachable!()
+                        };
+                        for i in 0..len {
+                            let c = coords(i, &t.shape);
+                            let dst_idx: usize = c
+                                .iter()
+                                .zip(&out_strides)
+                                .map(|(v, s)| v * s)
+                                .sum::<usize>()
+                                + batch * chunk;
+                            dst[dst_idx] = src[i];
+                        }
+                    }
+                }
+            }
+            Ok(out.into_value(out_shape, dtype))
+        }
+        "top_k" => {
+            let a = want_float_tensor(&args[0])?;
+            let k = want_int(&args[1], path, "k")?;
+            if a.shape.len() != 1 {
+                return err(format!(
+                    "{path}: needs a rank-1 tensor, found {}",
+                    shape_str(&a.shape)
+                ));
+            }
+            let n = a.len();
+            if k < 1 || (k as usize) > n {
+                return err(format!("{path}: k is {k} but the last dimension is {n}"));
+            }
+            let dtype = DType::from_tensor(a)?;
+            let mut idx: Vec<usize> = (0..n).collect();
+            let vals = a.to_f64_vec();
+            idx.sort_by(|&i, &j| {
+                vals[j]
+                    .partial_cmp(&vals[i])
+                    .unwrap_or_else(|| {
+                        if vals[i].is_nan() {
+                            std::cmp::Ordering::Equal
+                        } else {
+                            std::cmp::Ordering::Greater
+                        }
+                    })
+                    .then_with(|| i.cmp(&j))
+            });
+            let k = k as usize;
+            let top_idx: Vec<i64> = idx[..k].iter().map(|i| *i as i64).collect();
+            let top_vals: Vec<f64> = idx[..k].iter().map(|i| vals[*i]).collect();
+            let value_tensor = cast_f64_to(vec![k], top_vals, dtype)?;
+            Ok(Value::Tuple(Arc::new(vec![
+                Value::Tensor(Arc::new(TensorVal::from_i64(vec![k], top_idx))),
+                value_tensor,
+            ])))
+        }
+        "sample" => {
+            let a = want_float_tensor(&args[0])?;
+            let Value::Native(Native::Generator(g)) = &args[1] else {
+                return err(format!(
+                    "{path}: argument 2 must be a std.random.Generator, found {}",
+                    args[1].type_name()
+                ));
+            };
+            let temperature = optional_float(args.get(2), path, "temperature")?.unwrap_or(1.0);
+            let top_p = optional_float(args.get(3), path, "top_p")?.unwrap_or(1.0);
+            let top_k = optional_int(args.get(4), path, "top_k")?.unwrap_or(0);
+            if !temperature.is_finite() || temperature <= 0.0 {
+                return err(format!(
+                    "{path}: temperature must be positive, found {temperature}"
+                ));
+            }
+            if !top_p.is_finite() || top_p <= 0.0 || top_p > 1.0 {
+                return err(format!("{path}: top_p must be in (0, 1], found {top_p}"));
+            }
+            if top_k < 0 || (top_k as usize) > a.len() {
+                return err(format!(
+                    "{path}: k is {top_k} but the last dimension is {}",
+                    a.len()
+                ));
+            }
+            if a.shape.len() != 1 || a.len() == 0 {
+                return err(format!("{path}: logits must be a non-empty rank-1 tensor"));
+            }
+            sample_from(path, a, g, temperature, top_p, top_k as usize)
         }
         other => err(format!(
             "std function `std::tensor::{other}` is not implemented by the runtime"
         )),
     }
+}
+
+fn optional_float(v: Option<&Value>, path: &str, what: &str) -> Result<Option<f64>, RuntimeError> {
+    match v {
+        None => Ok(None),
+        Some(v) => Ok(Some(want_float_scalar(v).map_err(|_| {
+            RuntimeError::new(format!("{path}: {what} must be a Float"))
+        })?)),
+    }
+}
+
+fn sample_from(
+    path: &str,
+    a: &TensorVal,
+    g: &GeneratorVal,
+    temperature: f64,
+    top_p: f64,
+    top_k: usize,
+) -> Res {
+    let dtype = DType::from_tensor(a)?;
+    let mut pairs: Vec<(usize, f64)> = if dtype == DType::F64 {
+        a.to_f64_vec()
+            .into_iter()
+            .map(|x| x / temperature)
+            .enumerate()
+            .collect()
+    } else {
+        a.to_f32_vec()
+            .into_iter()
+            .map(|x| f64::from(x / (temperature as f32)))
+            .enumerate()
+            .collect()
+    };
+    if pairs.iter().any(|(_, x)| x.is_nan()) {
+        return err(format!("{path}: logits contain NaN"));
+    }
+    if top_k > 0 {
+        pairs.sort_by(|(i, x), (j, y)| {
+            y.partial_cmp(x)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| i.cmp(j))
+        });
+        pairs.truncate(top_k);
+    }
+    // Softmax over retained logits in the accumulator dtype.
+    let m = pairs
+        .iter()
+        .map(|(_, x)| *x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut ex: Vec<f64> = pairs.iter().map(|(_, x)| (*x - m).exp()).collect();
+    let total = if dtype == DType::F64 {
+        pairwise_sum(&ex)
+    } else {
+        f64::from(pairwise_sum(
+            &ex.iter().map(|x| *x as f32).collect::<Vec<_>>(),
+        ))
+    };
+    for v in &mut ex {
+        *v /= total;
+    }
+    // Nucleus: sort descending, keep shortest prefix reaching top_p, always at least one token.
+    let mut order: Vec<usize> = (0..pairs.len()).collect();
+    order.sort_by(|&i, &j| {
+        ex[j]
+            .partial_cmp(&ex[i])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| pairs[i].0.cmp(&pairs[j].0))
+    });
+    let probs: Vec<f32> = order.iter().map(|&i| ex[i] as f32).collect();
+    let mut cum = 0.0f32;
+    let mut keep = 1usize;
+    for (k, &p) in probs.iter().enumerate() {
+        cum += p;
+        if cum >= top_p as f32 {
+            keep = k + 1;
+            break;
+        }
+        keep = k + 2;
+    }
+    keep = keep.min(order.len()).max(1);
+    let mut kept: Vec<(usize, f64)> = order[..keep].iter().map(|&i| (pairs[i].0, ex[i])).collect();
+    kept.sort_by_key(|(i, _)| *i);
+    let kept_probs: Vec<f32> = if dtype == DType::F64 {
+        kept.iter().map(|(_, p)| *p as f32).collect()
+    } else {
+        kept.iter().map(|(_, p)| *p as f32).collect()
+    };
+    let sum = pairwise_sum(&kept_probs);
+    if !sum.is_finite() || sum <= 0.0 {
+        return err(format!("{path}: probabilities are not finite"));
+    }
+    let u = g.float() * f64::from(sum);
+    let mut acc = 0.0;
+    for (idx, p) in kept.iter().zip(&kept_probs) {
+        acc += f64::from(*p);
+        if u < acc {
+            return Ok(Value::Int(idx.0 as i64));
+        }
+    }
+    Ok(Value::Int(kept.last().unwrap().0 as i64))
 }
 
 /// `max |x| / 127` as an `f32`, or 1 for an all-zero tensor.
@@ -1103,14 +2188,14 @@ fn on_gpu(path: &str, args: &[Value], quantization: telvax_hir::Quantization) ->
             gpu.elementwise(Elementwise::Sigmoid, &host, &[], 0.0),
             a.shape.clone(),
         ),
-        "softmax" => {
+        "softmax" if args.len() == 1 => {
             let cols = *a.shape.last()?;
             wrap(
                 gpu.softmax(&host, host.len() / cols.max(1), cols),
                 a.shape.clone(),
             )
         }
-        "matmul" if quantization == telvax_hir::Quantization::None => {
+        "matmul" if quantization == telvax_hir::Quantization::None && a.shape.len() == 2 => {
             let b = f32_tensor(args.get(1)?)?;
             let (m, k) = match a.shape[..] {
                 [m, k] => (m, k),
@@ -1132,12 +2217,12 @@ fn on_gpu(path: &str, args: &[Value], quantization: telvax_hir::Quantization) ->
                 if vector { vec![m] } else { vec![m, n] },
             )
         }
-        "sum" => Some(
+        "sum" if args.len() == 1 => Some(
             gpu.sum(&host)
                 .map_err(RuntimeError::new)
                 .map(|x| Value::Float(f64::from(x))),
         ),
-        "mean" => Some(
+        "mean" if args.len() == 1 => Some(
             gpu.sum(&host)
                 .map_err(RuntimeError::new)
                 .map(|x| Value::Float(f64::from(x / host.len().max(1) as f32))),

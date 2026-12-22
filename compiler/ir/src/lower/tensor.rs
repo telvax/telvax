@@ -4,8 +4,10 @@
 //! dimension is a compile-time constant and indexing needs no metadata. Tensors are immutable
 //! values: each operation allocates its result (never freed, like strings and vectors).
 //!
-//! Arithmetic is done in `f64` and rounded back to the element type, exactly like the
-//! interpreter, so both agree bit for bit. With [`Quantization::Int8`] the `f32` matrix product
+//! Accumulation follows RFC 0050/0048: contiguous blocks of 128 values summed in ascending
+//! index order, then pairwise-combined block totals, in `f32` for `f32` tensors and `f64` for
+//! `f64` tensors. The result is rounded once to the element type, exactly like the interpreter,
+//! so both agree bit for bit. With [`Quantization::Int8`] the `f32` matrix product
 //! is lowered to a symmetric per-tensor int8 kernel with `i32` accumulation.
 
 use super::*;
@@ -71,11 +73,83 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
 
     /// Rounds an `f64` back to the element type.
     fn narrow(&self, blk: BlockRef<'c, 'b>, x: Value<'c, 'b>, p: Prim) -> Value<'c, 'b> {
-        if p == Prim::F32 {
+        if p == Prim::F32 && x.r#type() != self.et(p) {
             self.push(blk, arith::truncf(x, self.et(p), self.loc))
         } else {
             x
         }
+    }
+
+    /// Accumulator type: `f32` for `f32` tensors, `f64` for `f64` tensors (RFC 0048 section 2).
+    fn acc_ty(&self, p: Prim) -> Type<'c> {
+        if p == Prim::F32 {
+            Type::float32(self.cx.ctx)
+        } else {
+            Type::float64(self.cx.ctx)
+        }
+    }
+
+    /// Sum `term(p)` for `p = 0..len` under the RFC 0050 pairwise-128 contract.
+    /// `term` returns a value of `at` (the accumulator type).
+    fn pairwise_sum_terms(
+        &mut self,
+        blk: BlockRef<'c, 'b>,
+        len: usize,
+        at: Type<'c>,
+        term: impl Fn(&Self, BlockRef<'c, 'b>, Value<'c, 'b>) -> Result<Value<'c, 'b>, Diagnostic>,
+    ) -> Result<(BlockRef<'c, 'b>, Value<'c, 'b>), Diagnostic> {
+        let nblocks = len.div_ceil(128).max(1);
+        let width = if at == Type::float32(self.cx.ctx) {
+            4
+        } else {
+            8
+        };
+        let totals = self.alloc(blk, nblocks, width);
+        let zero = self.float_const(blk, at, 0.0);
+        let (exit, _) = self.counted_loop(
+            blk,
+            self.i64c(blk, nblocks as i64),
+            &[],
+            |this, bb, b, _| {
+                let base = this.push(bb, arith::muli(b, this.i64c(bb, 128), this.loc));
+                let rem = this.push(bb, arith::subi(this.i64c(bb, len as i64), base, this.loc));
+                let blen = this.push(bb, arith::minsi(rem, this.i64c(bb, 128), this.loc));
+                let (b2, block) = this.counted_loop(bb, blen, &[zero], |this, bp, q, c| {
+                    let p = this.push(bp, arith::addi(base, q, this.loc));
+                    let t = term(this, bp, p)?;
+                    let next = this.push(bp, arith::addf(c[0], t, this.loc));
+                    Ok((bp, vec![next]))
+                })?;
+                this.store(b2, totals, b, block[0]);
+                Ok((b2, vec![]))
+            },
+        )?;
+        let mut cur_blk = exit;
+        let mut cur_buf = totals;
+        let mut cur_len = nblocks;
+        while cur_len > 1 {
+            let next_len = cur_len.div_ceil(2);
+            let next_buf = self.alloc(cur_blk, next_len, width);
+            let (e, _) = self.counted_loop(
+                cur_blk,
+                self.i64c(cur_blk, next_len as i64),
+                &[],
+                |this, bb, i, _| {
+                    let left = this.push(bb, arith::muli(i, this.i64c(bb, 2), this.loc));
+                    let right = this.push(bb, arith::addi(left, this.i64c(bb, 1), this.loc));
+                    let a = this.load(bb, cur_buf, left, at);
+                    let b = this.load(bb, cur_buf, right, at);
+                    let sum = this.push(bb, arith::addf(a, b, this.loc));
+                    this.store(bb, next_buf, i, sum);
+                    Ok((bb, vec![]))
+                },
+            )?;
+            cur_blk = e;
+            cur_buf = next_buf;
+            cur_len = next_len;
+        }
+        let value = self.load(cur_blk, cur_buf, self.i64c(cur_blk, 0), at);
+        Ok((cur_blk, value))
     }
 
     fn math(&self, blk: BlockRef<'c, 'b>, name: &str, x: Value<'c, 'b>) -> Value<'c, 'b> {
@@ -297,25 +371,21 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             "sum" | "mean" | "dot" => {
                 let (p, dims) = self.tensor_of(&args[0])?;
                 let n: usize = dims.iter().product();
-                let et = self.et(p);
-                let count = self.i64c(blk, n as i64);
-                let zero = self.float_const(blk, self.f64t(), 0.0);
+                let at = self.acc_ty(p);
                 let (a, b) = (v[0], v.get(1).copied());
-                let (exit, acc) = self.counted_loop(blk, count, &[zero], |this, bb, i, c| {
-                    let x = this.to_f64(bb, this.load(bb, a, i, et), p);
-                    let term = match b {
+                let (exit, total) = self.pairwise_sum_terms(blk, n, at, |this, bb, i| {
+                    let x = this.load(bb, a, i, at);
+                    Ok(match b {
                         Some(b) => {
-                            let y = this.to_f64(bb, this.load(bb, b, i, et), p);
+                            let y = this.load(bb, b, i, at);
                             this.push(bb, arith::mulf(x, y, this.loc))
                         }
                         None => x,
-                    };
-                    let next = this.push(bb, arith::addf(c[0], term, this.loc));
-                    Ok((bb, vec![next]))
+                    })
                 })?;
-                let mut total = acc[0];
+                let mut total = total;
                 if name == "mean" {
-                    let denom = self.float_const(exit, self.f64t(), n.max(1) as f64);
+                    let denom = self.float_const(exit, at, n.max(1) as f64);
                     total = self.push(exit, arith::divf(total, denom, self.loc));
                 }
                 let r = self.narrow(exit, total, p);
@@ -479,28 +549,24 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
             self.i64c(blk, n as i64),
             self.i64c(blk, k as i64),
         );
+        let at = self.acc_ty(p);
         let (exit, _) = self.counted_loop(blk, mc, &[], |this, bi, i, _| {
             let (exit, _) = this.counted_loop(bi, nc, &[], |this, bj, j, _| {
-                let zero = this.float_const(bj, this.f64t(), 0.0);
-                let kc = this.i64c(bj, k as i64);
-                let (e2, acc) = this.counted_loop(bj, kc, &[zero], |this, bp, pp, c| {
+                let (e2, total) = this.pairwise_sum_terms(bj, k, at, |this, bp, pp| {
                     let kk = this.i64c(bp, k as i64);
                     let nn = this.i64c(bp, n as i64);
                     let arow = this.push(bp, arith::muli(i, kk, this.loc));
                     let aidx = this.push(bp, arith::addi(arow, pp, this.loc));
                     let brow = this.push(bp, arith::muli(pp, nn, this.loc));
                     let bidx = this.push(bp, arith::addi(brow, j, this.loc));
-                    let x = this.to_f64(bp, this.load(bp, a, aidx, et), p);
-                    let y = this.to_f64(bp, this.load(bp, b, bidx, et), p);
-                    let prod = this.push(bp, arith::mulf(x, y, this.loc));
-                    let next = this.push(bp, arith::addf(c[0], prod, this.loc));
-                    Ok((bp, vec![next]))
+                    let x = this.load(bp, a, aidx, et);
+                    let y = this.load(bp, b, bidx, et);
+                    Ok(this.push(bp, arith::mulf(x, y, this.loc)))
                 })?;
                 let nn = this.i64c(e2, n as i64);
                 let orow = this.push(e2, arith::muli(i, nn, this.loc));
                 let oidx = this.push(e2, arith::addi(orow, j, this.loc));
-                let r = this.narrow(e2, acc[0], p);
-                this.store(e2, out, oidx, r);
+                this.store(e2, out, oidx, total);
                 Ok((e2, vec![]))
             })?;
             Ok((exit, vec![]))

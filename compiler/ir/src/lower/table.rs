@@ -52,6 +52,8 @@ fn prim_name(p: Prim) -> &'static str {
         Prim::U16 => "u16",
         Prim::U32 => "u32",
         Prim::U64 => "u64",
+        Prim::F16 => "f16",
+        Prim::BF16 => "bf16",
         Prim::F32 => "f32",
         Prim::F64 => "f64",
         Prim::Bool => "bool",

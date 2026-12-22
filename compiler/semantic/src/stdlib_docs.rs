@@ -1077,23 +1077,73 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::tensor::softmax",
-        "std.tensor.softmax(t: Tensor) -> Tensor",
-        "Turns every row (the last axis) into probabilities that sum to 1.",
+        "std.tensor.softmax(t: Tensor, axis: Int = -1, mask: Tensor[Bool, ..]? = None) -> Tensor",
+        "Turns every slice along `axis` (last axis by default) into probabilities that sum to 1, using the stable max-subtraction formula and the pairwise sum of RFC 0048. `true` in `mask` blocks a position (sets it to -inf); the mask broadcasts to `t`'s shape. A fully masked slice gives NaN.",
     ),
     f(
         "std::tensor::sum",
-        "std.tensor.sum(t: Tensor[T, dims]) -> T",
-        "The sum of all elements under the deterministic pairwise accumulation contract (RFC 0050, #635; RFC 0048): blocks of 128 in index order, pairwise-combined block totals, in f32 for f16/bf16/f32 and in f64 for f64.",
+        "std.tensor.sum(t: Tensor[T, dims]) -> T\nstd.tensor.sum(t: Tensor[T, dims], axis: Int?, keepdims: Bool = false) -> T | Tensor[T, dims]",
+        "The sum of all elements under the deterministic pairwise accumulation contract (RFC 0050, #635; RFC 0048): blocks of 128 in index order, pairwise-combined block totals, in f32 for f16/bf16/f32 and in f64 for f64. With an `Int` axis (positive or negative), reduces along that axis and keeps the reduced axis as size 1 when `keepdims` is true.",
     ),
     f(
         "std::tensor::mean",
-        "std.tensor.mean(t: Tensor[T, dims]) -> T",
-        "The mean of all elements, using the deterministic pairwise sum of RFC 0050 (#635) in the RFC 0048 accumulator dtype.",
+        "std.tensor.mean(t: Tensor[T, dims]) -> T\nstd.tensor.mean(t: Tensor[T, dims], axis: Int?, keepdims: Bool = false) -> T | Tensor[T, dims]",
+        "The mean of all elements, or along `axis`, using the deterministic pairwise sum of RFC 0050 (#635) in the RFC 0048 accumulator dtype.",
+    ),
+    f(
+        "std::tensor::max",
+        "std.tensor.max(t: Tensor[T, dims]) -> T\nstd.tensor.max(t: Tensor[T, dims], axis: Int?, keepdims: Bool = false) -> T | Tensor[T, dims]",
+        "The largest element, or the largest along `axis` with `keepdims` support.",
     ),
     f(
         "std::tensor::argmax",
-        "std.tensor.argmax(t: Tensor) -> u64",
-        "The position of the largest element when the tensor is read row by row. The first one wins a tie.",
+        "std.tensor.argmax(t: Tensor) -> u64\nstd.tensor.argmax(t: Tensor, axis: Int?, keepdims: Bool = false) -> u64 | Tensor[i64, dims]",
+        "The flat position of the largest element when the tensor is read row by row (the first one wins a tie), or the argmax along `axis`, returned as an `i64` tensor when a tensor shape results.",
+    ),
+    f(
+        "std::tensor::masked_fill",
+        "std.tensor.masked_fill(t: Tensor[d, dims], mask: Tensor[Bool, dims], value: Float) -> Tensor[d, dims]",
+        "Replaces elements where `mask` is `true` with `value`; the mask broadcasts to `t`'s shape and `value` is computed in the accumulator and rounded once to `d`.",
+    ),
+    f(
+        "std::tensor::causal_mask",
+        "std.tensor.causal_mask(rows: Int, cols: Int, offset: Int = 0) -> Tensor[Bool, rows, cols]",
+        "A boolean mask that is `true` at `(i, j)` iff `j > i + offset` (lower triangle including the diagonal is allowed). `true` means blocked.",
+    ),
+    f(
+        "std::tensor::silu",
+        "std.tensor.silu(t: Tensor) -> Tensor",
+        "Swish / SiLU activation: `x * sigmoid(x)` in the accumulator, rounded once to the element type.",
+    ),
+    f(
+        "std::tensor::gelu",
+        "std.tensor.gelu(t: Tensor, approximate: Bool = true) -> Tensor",
+        "Gaussian error linear unit. With `approximate = true`: `0.5*x*(1 + tanh(sqrt(2/pi)*(x + 0.044715*x^3)))`; otherwise `0.5*x*(1 + erf(x/sqrt(2)))`.",
+    ),
+    f(
+        "std::tensor::rms_norm",
+        "std.tensor.rms_norm(t: Tensor[d, dims], eps: Float, axis: Int = -1, weight: Tensor[d, dims]? = None) -> Tensor[d, dims]",
+        "Root-mean-square normalization over `axis`: `rms = sqrt(sum_acc(x^2, axis)/n + eps)` and `y = (x_acc / rms) * weight_acc`, with `eps > 0`. `weight` broadcasts over the reduced axis.",
+    ),
+    f(
+        "std::tensor::layer_norm",
+        "std.tensor.layer_norm(t: Tensor[d, dims], eps: Float, axis: Int = -1, weight: Tensor[d, dims]? = None, bias: Tensor[d, dims]? = None) -> Tensor[d, dims]",
+        "Layer normalization over `axis` using population variance, PyTorch convention, with `eps > 0`, then optional `weight` and `bias` broadcast over `axis`.",
+    ),
+    f(
+        "std::tensor::sin",
+        "std.tensor.sin(t: Tensor) -> Tensor",
+        "The sine of every element, in the accumulator, rounded once to the element type.",
+    ),
+    f(
+        "std::tensor::cos",
+        "std.tensor.cos(t: Tensor) -> Tensor",
+        "The cosine of every element, in the accumulator, rounded once to the element type.",
+    ),
+    f(
+        "std::tensor::concat",
+        "std.tensor.concat(xs: List[Tensor[d, dims]], axis: Int) -> Tensor[d, dims]",
+        "Joins a list of tensors along `axis`; non-concat axes must match exactly (no broadcasting), and all elements are promoted by the RFC 0048 table.",
     ),
     f(
         "std::tensor::dot",
@@ -1102,13 +1152,23 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::tensor::matmul",
-        "std.tensor.matmul(a: Tensor[T, M, K], b: Tensor[T, K, N]) -> Tensor[T, M, N]\nstd.tensor.matmul(a: Tensor[T, M, K], v: Tensor[T, K]) -> Tensor[T, M]",
-        "The matrix product. The inner sizes `K` must agree; a mismatch is a compile error. Every output element is the pairwise sum of products over the reduction dimension in ascending index order (RFC 0050, #635; RFC 0048), in f32 for f16/bf16/f32 and in f64 for f64, rounded once on storage.",
+        "std.tensor.matmul(a: Tensor[T, ..., M, K], b: Tensor[T, ..., K, N]) -> Tensor[T, ..., M, N]\nstd.tensor.matmul(a: Tensor[T, ..., M, K], v: Tensor[T, K]) -> Tensor[T, ..., M]",
+        "Batched matrix product: batch dimensions broadcast right-aligned, inner sizes `K` must agree. Every output element is the pairwise sum of products over `K` in ascending 128-element blocks (RFC 0050, #635; RFC 0048), in f32 for f16/bf16/f32 and in f64 for f64, rounded once on storage.",
     ),
     f(
         "std::tensor::transpose",
-        "std.tensor.transpose(t: Tensor[T, M, N]) -> Tensor[T, N, M]",
-        "Swaps the two axes of a matrix.",
+        "std.tensor.transpose(t: Tensor[d, dims], dim0: Int = -2, dim1: Int = -1) -> Tensor[d, dims]",
+        "Swaps axes `dim0` and `dim1` (negative axes count from the end), for any rank >= 2.",
+    ),
+    f(
+        "std::tensor::top_k",
+        "std.tensor.top_k(x: Tensor[d, N], k: Int) -> (Tensor[i64, k], Tensor[d, k])",
+        "The `k` largest values of a vector in descending order and their flat indices; ties break by lowest index. `k` must be in `1..=N`.",
+    ),
+    f(
+        "std::tensor::sample",
+        "std.tensor.sample(logits: Tensor[d, V], generator: Generator, temperature: Float = 1.0, top_p: Float = 1.0, top_k: Int = 0) -> Int",
+        "One categorical token drawn with the explicit `std.random.Generator`: divides by `temperature > 0`, keeps `top_k` largest logits (`0` = all), applies nucleus `top_p` in `(0, 1]` by pairwise-summed probabilities, and draws with `generator.float()`. Deterministic for the same seed.",
     ),
     // ---- table
     f(

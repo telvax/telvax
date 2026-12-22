@@ -242,7 +242,11 @@ fn add(a: Tensor[f32, N], b: Tensor[f32, N]) -> Tensor[f32, N]:
             vec![f32s(&[2], &[1.0, 2.0]), f32s(&[3], &[1.0, 2.0, 3.0])],
         )
         .unwrap_err();
-    assert!(e.message.contains("shapes differ"), "{e}");
+    assert!(
+        e.message
+            .contains("cannot broadcast shapes [2] and [3] at axis 0"),
+        "{e}"
+    );
 }
 
 const TABLE_SRC: &str = r#"
