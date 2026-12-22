@@ -41,6 +41,10 @@ fn grad_dtype(d: DType) -> DType {
 fn want_tensor(v: &Value) -> Result<Arc<TensorVal>, RuntimeError> {
     match v {
         Value::Tensor(t) => Ok(t.clone()),
+        #[cfg(feature = "cuda")]
+        Value::Native(Native::DeviceTensor(_)) => err(
+            "std.autograd: expected a host Tensor, found a device tensor; call std.tensor.to_host first",
+        ),
         other => err(format!(
             "std.autograd: expected a Tensor, found {}",
             other.type_name()
@@ -231,14 +235,17 @@ pub(crate) struct AutogradState {
     active: Mutex<Vec<Scope>>,
     /// Maps the bits of a scalar result (`dot`, all-axis `sum`) to its graph node.
     scalars: Mutex<HashMap<u64, usize>>,
+    /// Device-resident tape state for CUDA `DeviceTensor` values (RFC 0049, #622).
+    #[cfg(feature = "cuda")]
+    pub(crate) cuda: Arc<crate::cuda::autograd::DeviceAutogradState>,
 }
 
 #[derive(Clone, Debug)]
 enum Scope {
-    Tape(Arc<Tape>),
+    Tape(std::sync::Weak<Tape>),
     NoGrad,
     /// A temporary tape running a `checkpoint` segment (forward or recompute).
-    Local(Arc<Tape>),
+    Local(std::sync::Weak<Tape>),
 }
 
 impl AutogradState {
@@ -247,10 +254,20 @@ impl AutogradState {
             vars: Arc::new(Mutex::new(VarRegistry::default())),
             active: Mutex::new(Vec::new()),
             scalars: Mutex::new(HashMap::new()),
+            #[cfg(feature = "cuda")]
+            cuda: crate::cuda::autograd::DeviceAutogradState::new(),
         })
     }
 
     fn push(&self, scope: Scope) {
+        #[cfg(feature = "cuda")]
+        match &scope {
+            Scope::Tape(w) | Scope::Local(w) => match w.upgrade() {
+                Some(t) => self.cuda.push_tape(t.cuda_tape.clone()),
+                None => self.cuda.push_no_grad(),
+            },
+            Scope::NoGrad => self.cuda.push_no_grad(),
+        }
         self.active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -259,6 +276,8 @@ impl AutogradState {
 
     fn pop(&self) {
         self.active.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        #[cfg(feature = "cuda")]
+        self.cuda.pop();
     }
 
     fn active(&self) -> Option<Scope> {
@@ -452,6 +471,8 @@ struct Captures {
 #[derive(Debug)]
 pub struct Tape {
     pub(crate) state: Arc<AutogradState>,
+    #[cfg(feature = "cuda")]
+    pub(crate) cuda_tape: Arc<crate::cuda::autograd::DeviceTape>,
     pub(crate) graph: Mutex<Graph>,
     /// Persistent gradients keyed by variable id, replaced or accumulated by `backward`.
     pub(crate) grads: Mutex<HashMap<usize, Arc<TensorVal>>>,
@@ -464,6 +485,8 @@ pub struct Tape {
 impl Tape {
     pub(crate) fn new_in(state: Arc<AutogradState>) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(feature = "cuda")]
+            cuda_tape: crate::cuda::autograd::DeviceTape::new_in(state.clone()),
             state,
             graph: Mutex::new(Graph::default()),
             grads: Mutex::new(HashMap::new()),
@@ -475,6 +498,8 @@ impl Tape {
 
     fn checkpoint_forward(state: Arc<AutogradState>, outer: Arc<Tape>) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(feature = "cuda")]
+            cuda_tape: crate::cuda::autograd::DeviceTape::new_in(state.clone()),
             state,
             graph: Mutex::new(Graph::default()),
             grads: Mutex::new(HashMap::new()),
@@ -797,8 +822,15 @@ pub(crate) fn record(
     let Some(scope) = state.active() else {
         return Ok(());
     };
+    #[cfg(feature = "cuda")]
+    if matches!(out, Value::Native(Native::DeviceTensor(_))) {
+        return state.cuda.record(path, args, out);
+    }
     let tape = match scope {
-        Scope::Tape(t) | Scope::Local(t) => t,
+        Scope::Tape(w) | Scope::Local(w) => match w.upgrade() {
+            Some(t) => t,
+            None => return Ok(()),
+        },
         Scope::NoGrad => return Ok(()),
     };
     if tape
@@ -1542,7 +1574,7 @@ fn replay_segment(
     let local = Tape::checkpoint_replay(interp.autograd.clone(), captures);
     let out = interp
         .autograd
-        .with_active(Scope::Local(local.clone()), || {
+        .with_active(Scope::Local(Arc::downgrade(&local)), || {
             interp.apply(
                 closure,
                 vec![Value::Native(Native::AutoTape(local.clone()))],
@@ -1722,7 +1754,7 @@ pub(crate) fn backward(
             .active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|scope| !matches!(scope, Scope::Tape(t) if Arc::ptr_eq(t, tape)));
+            .retain(|scope| !matches!(scope, Scope::Tape(w) if w.upgrade().is_some_and(|t| Arc::ptr_eq(&t, tape))));
     }
     Ok(Value::Native(Native::AutoGrad(Arc::new(result))))
 }
@@ -1819,11 +1851,18 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
     match name {
         "new" if path.contains("Tape") => {
             let t = Tape::new_in(state.clone());
-            state.push(Scope::Tape(t.clone()));
+            state.push(Scope::Tape(Arc::downgrade(&t)));
             Ok(Value::Native(Native::AutoTape(t)))
         }
         "watch" => {
             let label = want_str(&args[0])?;
+            #[cfg(feature = "cuda")]
+            if let Value::Native(Native::DeviceTensor(t)) = &args[1] {
+                let trainable = args.get(2).map(want_bool).transpose()?.unwrap_or(true);
+                let no_decay = args.get(3).map(want_bool).transpose()?.unwrap_or(false);
+                let var = state.cuda.watch(&label, t.clone(), trainable, no_decay)?;
+                return Ok(Value::Native(Native::CudaVar(var)));
+            }
             let t = want_tensor(&args[1])?;
             let trainable = args.get(2).map(want_bool).transpose()?.unwrap_or(true);
             let no_decay = args.get(3).map(want_bool).transpose()?.unwrap_or(false);
@@ -1841,6 +1880,10 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             Ok(Value::Unit)
         }
         "detach" => {
+            #[cfg(feature = "cuda")]
+            if let Value::Native(Native::DeviceTensor(t)) = &args[0] {
+                return Ok(Value::Native(Native::DeviceTensor(t.clone())));
+            }
             let t = want_tensor(&args[0])?;
             Ok(Value::Tensor(Arc::new(TensorVal {
                 shape: t.shape.clone(),
@@ -1858,10 +1901,14 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
         "retain_graph" => {
             let tape = want_tape(&args[0])?;
             tape.retained.store(true, Ordering::Relaxed);
+            #[cfg(feature = "cuda")]
+            tape.cuda_tape.retain();
             Ok(Value::Unit)
         }
         "clear" => {
             let tape = want_tape(&args[0])?;
+            #[cfg(feature = "cuda")]
+            tape.cuda_tape.clear();
             tape.graph.lock().unwrap_or_else(|e| e.into_inner()).clear();
             tape.grads.lock().unwrap_or_else(|e| e.into_inner()).clear();
             {
@@ -1877,9 +1924,31 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let retain = args.get(2).map(want_bool).transpose()?.unwrap_or(false);
             let accumulate = args.get(3).map(want_bool).transpose()?.unwrap_or(false);
             let scale = args.get(4).map(want_float).transpose()?.unwrap_or(1.0);
+            #[cfg(feature = "cuda")]
+            if let Value::Native(Native::DeviceTensor(loss)) = &args[1] {
+                return crate::cuda::autograd::backward(
+                    &tape.cuda_tape,
+                    loss,
+                    retain,
+                    accumulate,
+                    scale,
+                );
+            }
             backward(interp, &tape, &args[1], retain, accumulate, scale)
         }
         "grad" => {
+            #[cfg(feature = "cuda")]
+            if let (Value::Native(Native::CudaGrads(grads)), Value::Native(Native::CudaVar(var))) =
+                (&args[0], &args[1])
+            {
+                let Some(t) = grads.grads.get(&var.id) else {
+                    return err(format!(
+                        "std.autograd.grad: no gradient recorded for parameter `{}`; check watch(), freeze() and that loss depends on it",
+                        var.name
+                    ));
+                };
+                return Ok(Value::Native(Native::DeviceTensor(t.clone())));
+            }
             let grads = want_grads(&args[0])?;
             let var = want_var(&args[1])?;
             let Some(t) = grads.grads.get(&var.id) else {
@@ -1917,7 +1986,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 return err("std.autograd.checkpoint: argument 2 must be a segment function");
             };
             let local = Tape::checkpoint_forward(state.clone(), tape.clone());
-            let seg_out = state.with_active(Scope::Local(local.clone()), || {
+            let seg_out = state.with_active(Scope::Local(Arc::downgrade(&local)), || {
                 interp.apply(
                     &args[1],
                     vec![Value::Native(Native::AutoTape(local.clone()))],
@@ -1952,7 +2021,9 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             Ok(seg_out)
         }
         "mse" | "bce" | "cross_entropy" => {
-            if let Some(Scope::Tape(t)) | Some(Scope::Local(t)) = state.active() {
+            if let Some(Scope::Tape(w)) | Some(Scope::Local(w)) = state.active()
+                && let Some(t) = w.upgrade()
+            {
                 explicit_loss(&t, name, args, result)
             } else {
                 explicit_loss(&Tape::new_in(state.clone()), name, args, result)
@@ -1969,6 +2040,16 @@ pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Valu
                 let retain = args.get(1).map(want_bool).transpose()?.unwrap_or(false);
                 let accumulate = args.get(2).map(want_bool).transpose()?.unwrap_or(false);
                 let scale = args.get(3).map(want_float).transpose()?.unwrap_or(1.0);
+                #[cfg(feature = "cuda")]
+                if let Value::Native(Native::DeviceTensor(loss)) = &args[0] {
+                    return crate::cuda::autograd::backward(
+                        &t.cuda_tape,
+                        loss,
+                        retain,
+                        accumulate,
+                        scale,
+                    );
+                }
                 backward(interp, t, &args[0], retain, accumulate, scale)
             }
             "retain_graph" => {
@@ -2019,6 +2100,42 @@ pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Valu
                 };
                 match g.grads.get(&var.id) {
                     Some(t) => Ok(Value::Tensor(t.clone())),
+                    None => err(format!(
+                        "std.autograd.grad: no gradient recorded for parameter `{label}`"
+                    )),
+                }
+            }
+            _ => err(format!("Grads has no method `{name}`")),
+        },
+        #[cfg(feature = "cuda")]
+        Value::Native(Native::CudaVar(v)) => match name {
+            "value" => Ok(Value::Native(Native::DeviceTensor(v.value()))),
+            "requires_grad" => Ok(Value::Bool(v.trainable.load(Ordering::Relaxed))),
+            "freeze" => {
+                v.trainable.store(false, Ordering::Relaxed);
+                v.set_grad(None);
+                Ok(Value::Unit)
+            }
+            "name" => Ok(Value::str(v.name.clone())),
+            _ => err(format!("Var has no method `{name}`")),
+        },
+        #[cfg(feature = "cuda")]
+        Value::Native(Native::CudaGrads(g)) => match name {
+            "get" => {
+                let label = want_str(&args[0])?;
+                let vars = interp
+                    .autograd
+                    .cuda
+                    .vars
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let Some(var) = vars.vars.iter().find(|v| v.name == label) else {
+                    return err(format!(
+                        "std.autograd.grad: no gradient recorded for parameter `{label}`"
+                    ));
+                };
+                match g.grads.get(&var.id) {
+                    Some(t) => Ok(Value::Native(Native::DeviceTensor(t.clone()))),
                     None => err(format!(
                         "std.autograd.grad: no gradient recorded for parameter `{label}`"
                     )),
@@ -2088,7 +2205,7 @@ fn forward_ckpt() -> f32:
         let loss = interp.call(name, vec![]).unwrap();
         let forward = started.elapsed();
         let tape = match interp.autograd.active() {
-            Some(Scope::Tape(t)) => t,
+            Some(Scope::Tape(t)) => t.upgrade().unwrap(),
             other => panic!("expected active tape, found {other:?}"),
         };
         let g = tape.graph.lock().unwrap_or_else(|e| e.into_inner());

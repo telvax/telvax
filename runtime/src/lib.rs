@@ -14,7 +14,7 @@ pub mod checkpoint;
 pub mod cuda;
 pub mod data;
 pub mod debug;
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "cuda"))]
 pub mod device_tensor;
 pub mod eval;
 #[cfg(feature = "tables")]
@@ -55,7 +55,7 @@ mod value;
 mod vecstore;
 
 pub use caps::{Capability, Caps};
-#[cfg(feature = "gpu")]
+#[cfg(any(feature = "gpu", feature = "cuda"))]
 pub use device_tensor::{DeviceKind, DeviceTensor};
 pub use interp::{
     DEFAULT_MAX_DEPTH, Device, EndpointError, EndpointReply, Executor, Interp, Parameter,

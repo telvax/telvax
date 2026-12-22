@@ -401,6 +401,15 @@ pub unsafe extern "C" fn cuMemcpyDtoH_v2(
 ) -> c_int {
     unsafe {
         let mut ok = true;
+        if common::read_bytes(srcDevice, byteCount).is_none() {
+            common::log(
+                "fake_dtoh_fail",
+                &[
+                    ("ptr", serde_json::json!(srcDevice)),
+                    ("bytes", serde_json::json!(byteCount)),
+                ],
+            );
+        }
         if let Some(data) = common::read_bytes(srcDevice, byteCount)
             && !dstHost.is_null()
             && byteCount > 0

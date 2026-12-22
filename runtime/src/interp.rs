@@ -185,6 +185,14 @@ struct Mock {
     calls: i64,
 }
 
+#[cfg(feature = "cuda")]
+impl Drop for Interp {
+    fn drop(&mut self) {
+        // Release CUDA buffers held by watch() vars, optimizer slots and device tapes.
+        self.autograd.cuda.clear_all();
+    }
+}
+
 impl fmt::Debug for Interp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Interp")
@@ -661,7 +669,11 @@ impl Interp {
         let v = match device {
             Device::Cpu => 0,
             Device::Gpu => 1,
-            Device::Cuda => 2,
+            Device::Cuda => {
+                #[cfg(feature = "cuda")]
+                crate::cuda::mark_requested();
+                2
+            }
         };
         self.device.store(v, std::sync::atomic::Ordering::Relaxed);
     }

@@ -4,6 +4,7 @@
 //! required to compile; missing driver, capability or cuBLASLt always yields a named error, never
 //! a silent CPU or Vulkan fallback.
 
+pub mod autograd;
 pub mod blas;
 pub mod context;
 pub mod driver;
@@ -14,6 +15,13 @@ use std::sync::{Arc, OnceLock};
 
 pub use context::{CudaBuffer, CudaContext, CudaDType, GemmEpilogue, MatmulMode, TransferCounts};
 pub use driver::{CudaError, DriverApi};
+
+static CUDA_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records that an `Interp` selected `Device::Cuda`, so `to_device` routes to CUDA.
+pub fn mark_requested() {
+    CUDA_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 static DRIVER: OnceLock<Result<DriverApi, CudaError>> = OnceLock::new();
 static CONTEXT: OnceLock<Result<Arc<CudaContext>, CudaError>> = OnceLock::new();
@@ -124,5 +132,6 @@ pub fn doctor_lines() -> Vec<String> {
 
 /// Whether `--device cuda` / `TELVAX_DEVICE=cuda` is requested.
 pub fn requested() -> bool {
-    std::env::var("TELVAX_DEVICE").is_ok_and(|v| v.eq_ignore_ascii_case("cuda"))
+    CUDA_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var("TELVAX_DEVICE").is_ok_and(|v| v.eq_ignore_ascii_case("cuda"))
 }

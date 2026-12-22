@@ -265,7 +265,7 @@ impl DeviceTensor {
         dl_device: Option<(i32, i32)>,
         copy: Option<bool>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
-        if self.native.as_ref().is_some_and(|n| n.is_compute_ready()) {
+        if self.native.as_ref().is_some_and(|n| n.is_compute_ready() && !n.has_cuda_address()) {
             return Err(TelvaxError::new_err(
                 "a Telvax-managed device buffer has no CUDA address; call telvax.to_host() to copy it to the host",
             ));
@@ -305,7 +305,7 @@ impl DeviceTensor {
     /// Same description the buffer was adopted with, so any consumer can take it zero-copy.
     #[getter]
     fn __cuda_array_interface__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        if self.native.as_ref().is_some_and(|n| n.is_compute_ready()) {
+        if self.native.as_ref().is_some_and(|n| n.is_compute_ready() && !n.has_cuda_address()) {
             return Err(TelvaxError::new_err(
                 "a Telvax-managed device buffer has no CUDA address; call telvax.to_host() to copy it to the host",
             ));

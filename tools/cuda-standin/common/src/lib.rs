@@ -17,6 +17,7 @@ use std::sync::{Mutex, OnceLock};
 use half::{bf16, f16};
 
 const BASE: u64 = 0x0000_7000_0000_0000;
+const MAGIC: u64 = 0x54455658_5f46414b;
 const STATE_SIZE: usize = 256 * 1024 * 1024;
 const TABLE_OFF: usize = 65536;
 const MAX_ALLOCS: usize = 4096;
@@ -102,30 +103,50 @@ pub fn events() -> Vec<serde_json::Value> {
 }
 
 fn shm() -> *mut u8 {
-    SHM.get_or_init(|| unsafe {
-        let record = std::env::var("TELVAX_FAKE_CUDA_RECORD")
-            .unwrap_or_else(|_| "/tmp/telvax_fake_cuda_record.jsonl".into());
-        let path = format!("{record}.state");
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(path)
-            .expect("open stand-in shared mirror");
-        file.set_len(STATE_SIZE as u64)
-            .expect("size stand-in shared mirror");
-        let ptr = libc::mmap(
-            std::ptr::null_mut(),
-            STATE_SIZE,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED,
-            file.as_raw_fd(),
-            0,
-        );
-        assert_ne!(ptr, libc::MAP_FAILED, "mmap stand-in shared mirror");
-        ShmPtr(ptr.cast::<u8>())
-    })
-    .0
+    static RESET: OnceLock<()> = OnceLock::new();
+    let base = SHM
+        .get_or_init(|| unsafe {
+            let record = std::env::var("TELVAX_FAKE_CUDA_RECORD")
+                .unwrap_or_else(|_| "/tmp/telvax_fake_cuda_record.jsonl".into());
+            let path = format!("{record}.state");
+            let file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .open(path)
+                .expect("open stand-in shared mirror");
+            file.set_len(STATE_SIZE as u64)
+                .expect("size stand-in shared mirror");
+            let ptr = libc::mmap(
+                std::ptr::null_mut(),
+                STATE_SIZE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            );
+            assert_ne!(ptr, libc::MAP_FAILED, "mmap stand-in shared mirror");
+            ShmPtr(ptr.cast::<u8>())
+        })
+        .0;
+    RESET.get_or_init(|| unsafe {
+        // Both cdylibs share one process, so they must agree on a single reset. The run id
+        // changes for every test process, clearing stale entries from earlier runs.
+        let run_id = std::env::var("TELVAX_FAKE_CUDA_RUN_ID")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(std::process::id() as u64);
+        if *base.add(16).cast::<u64>() != run_id || *base.cast::<u64>() != MAGIC {
+            *base.cast::<u64>() = MAGIC;
+            *base.add(8).cast::<u64>() = BASE;
+            *base.add(16).cast::<u64>() = run_id;
+            for i in 0..MAX_ALLOCS {
+                *base.add(TABLE_OFF + i * 16).cast::<u64>() = 0;
+                *base.add(TABLE_OFF + i * 16 + 8).cast::<u64>() = 0;
+            }
+        }
+    });
+    base
 }
 
 fn table_entry(slot: usize) -> *mut u64 {
@@ -164,7 +185,7 @@ pub fn alloc_ptr(bytes: usize) -> u64 {
         "stand-in mirror capacity exceeded"
     );
     // Bump both our local counter and the shared counter so both cdylibs agree.
-    let shared = shm().cast::<u64>();
+    let shared = unsafe { shm().add(8).cast::<u64>() };
     let start = unsafe { *shared }.max(BASE);
     let mut cursor = start;
     let mut slot = None;
