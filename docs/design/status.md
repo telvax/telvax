@@ -160,6 +160,45 @@ M-series laptop. Things that could not be exercised on this hardware are called 
   backend and GPU kernels currently support only `f32`/`f64` tensors; half tensors run
   on the CPU interpreter, and CUDA/cuBLASLt is deferred to RFC 0049 (#621).
 
+### Broadcasting, axis reductions and Transformer ops (implemented in the interpreter)
+
+* NumPy-style right-aligned broadcasting is checked statically in `compiler/semantic/src/stdlib.rs`
+  (`Dim::Lit`/`Dim::Named`) and at run time in `runtime/src/tensor.rs`, with
+  `std.tensor.<op>: cannot broadcast shapes ... at axis N` diagnostics for both elementwise ops,
+  `masked_fill`, `concat` parameters, `rms_norm`/`layer_norm` parameters and `matmul` batch dims.
+  (RFC 0048 section 3's `[2,1,4,8] + [3,8]` example is not right-aligned broadcastable: axis 2
+  compares 4 and 3; the runtime and checker report that error.)
+* `sum`/`mean`/`max`/`argmax` accept optional `axis` and `keepdims` (1-arg forms unchanged);
+  `softmax(x, axis, mask)` uses the stable max-subtraction formula with `true`-means-blocked masks;
+  `masked_fill`, `causal_mask`, `silu`, `gelu` (approximate and exact), `sin`, `cos`, `rms_norm`,
+  `layer_norm`, `concat`, generalized `transpose`, batched `matmul` with broadcast batch dims,
+  `top_k` and seeded `sample` (temperature, top_p, top_k over `std.random.Generator`) are implemented.
+* Reductions and GEMM use RFC 0050 pairwise-128 accumulation in `f32` (or `f64` for `f64` inputs),
+  rounded once on storage. `compiler/ir/src/lower/tensor.rs` now emits the same pairwise-128 order
+  for native `sum`/`mean`/`dot`/`matmul`, so interpreter and native JIT agree bit for bit on
+  cancellation-heavy `f32` vectors (`compiler/ir/tests/tensor_rfc48.rs`).
+* Tested in `runtime/tests/tensor_ops.rs` (parity vs explicit f32 references, shape-error
+  diagnostics, broadcasting in `f16`/`bf16`, top_k tie-breaking and sample determinism) and
+  `compiler/ir/tests/tensor_rfc48.rs` (native bit identity + unsupported-op diagnostics).
+* CPU GEMM microbenchmark on `[4,16,64] x [64,256] -> [4,16,256]` (`f32`, debug build, aarch64
+  2 vCPU): ~30 ms mean over 10 interpreter runs (`cargo test -p telvax_runtime --test tensor_ops
+  gemm_microbenchmark -- --ignored --nocapture`). No CI latency gate.
+
+### RFC 0048 remaining work (deferred)
+
+* Native MLIR/LLVM lowering for the RFC 0048 ops added in #620 (broadcasting, axis reductions,
+  `softmax` with mask, `silu`, `gelu`, `sin`, `cos`, `rms_norm`, `layer_norm`, `concat`,
+  generalized `transpose`, batched `matmul`, masked input tensors, `top_k`, `sample`) and for
+  `f16`/`bf16` tensors: `telvax build` diagnoses them instead of miscompiling. The native backend
+  retains the existing statically shaped `f32`/`f64` rank-2 tensor subset, now with pairwise-128
+  accumulation.
+* NEON/AVX2 tiled half-precision CPU GEMM kernel (this implementation iterates K in ascending
+  128-element blocks pairwise-combined, matching the contract bit for bit, but does not use SIMD
+  intrinsics).
+* Autodiff adjoints for the new tensor ops (RFC 0051, #623), CUDA/cuBLASLt and PTX execution
+  (RFC 0049, #621), device-resident half kernels (#622), NF4 (RFC 0053, #628) and 3B-scale
+  weights/sequences (RFC 0052, #630).
+
 ## Decisions on the native backend and the interpreter
 
 ### Native subset after issue #455

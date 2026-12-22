@@ -172,18 +172,23 @@ impl<'c, 'p> Cx<'c, 'p> {
     fn flat_at(&self, ty: &Ty, depth: usize) -> Result<Vec<Type<'c>>, String> {
         Ok(match ty {
             Ty::Unit | Ty::Never => vec![],
-            Ty::Prim(p) => vec![match p {
-                Prim::I8 | Prim::U8 => self.i(8),
-                Prim::I16 | Prim::U16 => self.i(16),
-                Prim::I32 | Prim::U32 => self.i(32),
-                Prim::I64 | Prim::U64 => self.i(64),
-                Prim::F32 => Type::float32(self.ctx),
-                Prim::F64 => Type::float64(self.ctx),
-                Prim::Bool => self.i(1),
-                Prim::Str | Prim::Date | Prim::Timestamp => {
-                    return Ok(vec![self.ptr(), self.i(64)]);
-                }
-            }],
+            Ty::Prim(p) => {
+                vec![match p {
+                    Prim::I8 | Prim::U8 => self.i(8),
+                    Prim::I16 | Prim::U16 => self.i(16),
+                    Prim::I32 | Prim::U32 => self.i(32),
+                    Prim::I64 | Prim::U64 => self.i(64),
+                    Prim::F16 | Prim::BF16 => {
+                        return Err("half-precision tensor elements are interpreter-only in the native backend".into());
+                    }
+                    Prim::F32 => Type::float32(self.ctx),
+                    Prim::F64 => Type::float64(self.ctx),
+                    Prim::Bool => self.i(1),
+                    Prim::Str | Prim::Date | Prim::Timestamp => {
+                        return Ok(vec![self.ptr(), self.i(64)]);
+                    }
+                }]
+            }
             Ty::Enum(name) => {
                 if depth > 16 {
                     return Err(format!("recursive type `{name}`"));
@@ -228,7 +233,12 @@ impl<'c, 'p> Cx<'c, 'p> {
     /// Flat positions of a type that hold owned heap buffers. Table handles are excluded: they are
     /// reference-counted by the runtime's table ABI and dropped by `drop_tables`.
     fn owned_ptr_positions(&self, ty: &Ty) -> Result<Vec<usize>, String> {
-        fn walk<'c>(cx: &Cx<'c, '_>, ty: &Ty, at: usize, out: &mut Vec<usize>) -> Result<usize, String> {
+        fn walk<'c>(
+            cx: &Cx<'c, '_>,
+            ty: &Ty,
+            at: usize,
+            out: &mut Vec<usize>,
+        ) -> Result<usize, String> {
             Ok(match ty {
                 Ty::Prim(Prim::Str | Prim::Date | Prim::Timestamp) => {
                     out.push(at);
@@ -243,7 +253,9 @@ impl<'c, 'p> Cx<'c, 'p> {
                     at + 2
                 }
                 Ty::Struct(name) => {
-                    let def = cx.struct_def(name).ok_or_else(|| format!("unknown type `{name}`"))?;
+                    let def = cx
+                        .struct_def(name)
+                        .ok_or_else(|| format!("unknown type `{name}`"))?;
                     let mut a = at;
                     for (_, fty) in &def.fields {
                         a = walk(cx, fty, a, out)?;
@@ -547,7 +559,10 @@ fn build_itoa<'c>(cx: &Cx<'c, '_>) -> melior::ir::Operation<'c> {
     let i: Value = copy.argument(0).unwrap().into();
     let src_idx = val!(copy, arith::addi(i, start_idx, loc));
     let src = at!(copy, buf, src_idx);
-    let byte = val!(copy, llvm::load(ctx, src, i8t, loc, LoadStoreOptions::new()));
+    let byte = val!(
+        copy,
+        llvm::load(ctx, src, i8t, loc, LoadStoreOptions::new())
+    );
     let dst = at!(copy, buf, i);
     copy.append_operation(llvm::store(ctx, byte, dst, loc, LoadStoreOptions::new()));
     let next = val!(copy, arith::addi(i, c64!(copy, 1), loc));
@@ -1357,9 +1372,13 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
     }
 
     /// Store a scalar payload into an enum's 64-bit slot.
-    fn payload_to_slot(&self, blk: BlockRef<'c, 'b>, ty: &Ty, v: Value<'c, 'b>, span: &Span)
-        -> Result<Value<'c, 'b>, Diagnostic>
-    {
+    fn payload_to_slot(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        ty: &Ty,
+        v: Value<'c, 'b>,
+        span: &Span,
+    ) -> Result<Value<'c, 'b>, Diagnostic> {
         let i64t = self.cx.i(64);
         Ok(match ty {
             Ty::Prim(p) if p.is_float() => {
@@ -1384,15 +1403,16 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
     }
 
     /// Read a scalar payload back from an enum slot.
-    fn slot_to_payload(&self, blk: BlockRef<'c, 'b>, ty: &Ty, v: Value<'c, 'b>, span: &Span)
-        -> Result<Value<'c, 'b>, Diagnostic>
-    {
+    fn slot_to_payload(
+        &self,
+        blk: BlockRef<'c, 'b>,
+        ty: &Ty,
+        v: Value<'c, 'b>,
+        span: &Span,
+    ) -> Result<Value<'c, 'b>, Diagnostic> {
         Ok(match ty {
             Ty::Prim(p) if p.is_float() => {
-                let f = self.push(
-                    blk,
-                    llvm::bitcast(v, Type::float64(self.cx.ctx), self.loc),
-                );
+                let f = self.push(blk, llvm::bitcast(v, Type::float64(self.cx.ctx), self.loc));
                 if *p == Prim::F32 {
                     self.push(blk, arith::truncf(f, Type::float32(self.cx.ctx), self.loc))
                 } else {
@@ -1400,10 +1420,9 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 }
             }
             Ty::Prim(Prim::Bool) => self.push(blk, arith::trunci(v, self.cx.i(1), self.loc)),
-            Ty::Prim(p) if p.is_int() => self.push(
-                blk,
-                arith::trunci(v, self.cx.int_type(*p), self.loc),
-            ),
+            Ty::Prim(p) if p.is_int() => {
+                self.push(blk, arith::trunci(v, self.cx.int_type(*p), self.loc))
+            }
             _ => return Err(self.unsupported(&format!("enum payloads of type `{ty}`"), span)),
         })
     }
@@ -1440,11 +1459,14 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         let zero = self.int_const(cur, self.cx.i(64), 0);
         slots.resize(self.cx.enum_slot_count(enum_name).unwrap_or_default(), zero);
         let tag = self.int_const(cur, self.cx.i(32), index as i64);
-        Ok((cur, Flow::Value({
-            let mut out = vec![tag];
-            out.extend(slots);
-            out
-        })))
+        Ok((
+            cur,
+            Flow::Value({
+                let mut out = vec![tag];
+                out.extend(slots);
+                out
+            }),
+        ))
     }
 
     /// Lower `match` as a chain of tag/literal tests. Pattern bindings become block arguments of
@@ -1517,15 +1539,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     continue;
                 };
                 let guarded = self.new_block(&[]);
-                gend.append_operation(cf::cond_br(
-                    ctx,
-                    g[0],
-                    &guarded,
-                    &next,
-                    &[],
-                    &[],
-                    self.loc,
-                ));
+                gend.append_operation(cf::cond_br(ctx, g[0], &guarded, &next, &[], &[], self.loc));
                 body_start = guarded;
             }
             let (end, bflow) = self.expr(&arm.body, body_start, &mut arm_env)?;
@@ -1569,11 +1583,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     hir::Pat::Lit(Lit::Int(n)) => self.int_const(blk, ty, *n as i64),
                     hir::Pat::Lit(Lit::Float(x)) => self.push(
                         blk,
-                        arith::constant(
-                            ctx,
-                            FloatAttribute::new(ctx, ty, *x).into(),
-                            self.loc,
-                        ),
+                        arith::constant(ctx, FloatAttribute::new(ctx, ty, *x).into(), self.loc),
                     ),
                     hir::Pat::Lit(Lit::Str(_)) => {
                         return Err(self.unsupported("text patterns in `match`", span));
@@ -1581,7 +1591,10 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     _ => unreachable!(),
                 };
                 let eq = if matches!(pat, hir::Pat::Lit(Lit::Float(_))) {
-                    self.push(blk, arith::cmpf(ctx, CmpfPredicate::Oeq, vals[0], c, self.loc))
+                    self.push(
+                        blk,
+                        arith::cmpf(ctx, CmpfPredicate::Oeq, vals[0], c, self.loc),
+                    )
                 } else {
                     cmp(vals[0], c)
                 };
@@ -1609,7 +1622,9 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                     .iter()
                     .enumerate()
                     .find(|(_, (name, _))| name == variant)
-                    .ok_or_else(|| self.unsupported(&format!("unknown variant `{variant}`"), span))?;
+                    .ok_or_else(|| {
+                        self.unsupported(&format!("unknown variant `{variant}`"), span)
+                    })?;
                 let tag = self.int_const(blk, self.cx.i(32), index as i64);
                 let cond = cmp(vals[0], tag);
                 let mut bound = Vec::new();
@@ -1814,10 +1829,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 variant,
                 args,
             } => self.enum_ctor(e, enum_name, variant, args, blk, env),
-            ExprKind::Match {
-                scrutinee,
-                arms,
-            } => self.match_expr(e, scrutinee, arms, blk, env),
+            ExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms, blk, env),
             ExprKind::Try(_) => Err(self.unsupported("the `?` operator", &e.span)),
             ExprKind::Await(_) => Err(self.unsupported("`await`", &e.span)),
             ExprKind::Tuple(_) => Err(self.unsupported("tuples", &e.span)),
@@ -2464,10 +2476,22 @@ pub fn jit_call_with(
             "tv_nt_error",
             addr(telvax_runtime::native_table::tv_nt_error as *const ()),
         );
-        engine.register_symbol("tv_native_enter", addr(telvax_runtime::native_alloc::tv_native_enter as *const ()));
-        engine.register_symbol("tv_native_leave", addr(telvax_runtime::native_alloc::tv_native_leave as *const ()));
-        engine.register_symbol("tv_native_alloc", addr(telvax_runtime::native_alloc::tv_native_alloc as *const ()));
-        engine.register_symbol("tv_native_keep", addr(telvax_runtime::native_alloc::tv_native_keep as *const ()));
+        engine.register_symbol(
+            "tv_native_enter",
+            addr(telvax_runtime::native_alloc::tv_native_enter as *const ()),
+        );
+        engine.register_symbol(
+            "tv_native_leave",
+            addr(telvax_runtime::native_alloc::tv_native_leave as *const ()),
+        );
+        engine.register_symbol(
+            "tv_native_alloc",
+            addr(telvax_runtime::native_alloc::tv_native_alloc as *const ()),
+        );
+        engine.register_symbol(
+            "tv_native_keep",
+            addr(telvax_runtime::native_alloc::tv_native_keep as *const ()),
+        );
     }
 
     // Each argument lives in its own correctly sized cell; the engine takes pointers to them.

@@ -161,9 +161,7 @@ fn shapes_are_checked_before_running() {
     assert!(perrs.is_empty(), "{perrs:?}");
     let (_, diags) = telvax_hir::lower(&ast.unwrap());
     assert!(
-        diags
-            .iter()
-            .any(|d| d.message.contains("inner dimensions differ")),
+        diags.iter().any(|d| d.message.contains("inner dimensions")),
         "{:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>()
     );

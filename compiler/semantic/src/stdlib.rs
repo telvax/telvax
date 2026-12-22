@@ -2816,14 +2816,6 @@ fn dims_match(a: &Dim, b: &Dim) -> bool {
     }
 }
 
-/// Dimension to keep when two compatible dims meet: the concrete one wins.
-fn merge_dim(a: &Dim, b: &Dim) -> Dim {
-    match (a, b) {
-        (Dim::Named(_), other) => other.clone(),
-        (other, _) => other.clone(),
-    }
-}
-
 fn shape_str(shape: &[Dim]) -> String {
     format!(
         "[{}]",
@@ -2895,18 +2887,369 @@ fn elementwise_path(path: &str, args: &[Ty]) -> Result<Ty, String> {
         });
     };
     let elem = tensor_promote(path, &e1, &e2)?;
-    if s1.len() != s2.len() || !s1.iter().zip(&s2).all(|(a, b)| dims_match(a, b)) {
-        return Err(format!(
-            "tensor shapes differ: {} and {}",
-            shape_str(&s1),
-            shape_str(&s2)
-        ));
-    }
-    let shape = s1.iter().zip(&s2).map(|(a, b)| merge_dim(a, b)).collect();
+    let shape = broadcast_dims(path, &s1, &s2)?;
     Ok(Ty::Tensor {
         elem: Box::new(elem),
         shape,
     })
+}
+
+/// NumPy-style right-aligned broadcasting of static dimensions.
+fn broadcast_dims(path: &str, a: &[Dim], b: &[Dim]) -> Result<Vec<Dim>, String> {
+    let rank = a.len().max(b.len());
+    let pad_a = rank - a.len();
+    let pad_b = rank - b.len();
+    let mut out = Vec::with_capacity(rank);
+    for axis in 0..rank {
+        let da = if axis < pad_a {
+            &Dim::Lit(1)
+        } else {
+            &a[axis - pad_a]
+        };
+        let db = if axis < pad_b {
+            &Dim::Lit(1)
+        } else {
+            &b[axis - pad_b]
+        };
+        let dim = match (da, db) {
+            (Dim::Lit(1), other) | (other, Dim::Lit(1)) => other.clone(),
+            (Dim::Lit(x), Dim::Lit(y)) if x == y => Dim::Lit(*x),
+            (Dim::Named(_), other) | (other, Dim::Named(_)) => other.clone(),
+            _ => {
+                return Err(format!(
+                    "{path}: cannot broadcast shapes {} and {} at axis {axis}",
+                    shape_str(a),
+                    shape_str(b)
+                ));
+            }
+        };
+        out.push(dim);
+    }
+    Ok(out)
+}
+
+/// Right-aligned batch broadcast for `matmul`, with the RFC 0048 error message.
+fn matmul_batch_dims(a: &[Dim], b: &[Dim]) -> Result<Vec<Dim>, String> {
+    let rank = a.len().max(b.len());
+    let (pa, pb) = (rank - a.len(), rank - b.len());
+    let mut out = Vec::with_capacity(rank);
+    for axis in 0..rank {
+        let da = if axis < pa {
+            &Dim::Lit(1)
+        } else {
+            &a[axis - pa]
+        };
+        let db = if axis < pb {
+            &Dim::Lit(1)
+        } else {
+            &b[axis - pb]
+        };
+        let dim = match (da, db) {
+            (Dim::Lit(1), other) | (other, Dim::Lit(1)) => other.clone(),
+            (Dim::Lit(x), Dim::Lit(y)) if x == y => Dim::Lit(*x),
+            (Dim::Named(_), other) | (other, Dim::Named(_)) => other.clone(),
+            _ => {
+                return Err(format!(
+                    "std.tensor.matmul: cannot broadcast batch dims {} and {}",
+                    shape_str(a),
+                    shape_str(b)
+                ));
+            }
+        };
+        out.push(dim);
+    }
+    Ok(out)
+}
+
+fn want_float_elem(args: &[Ty], i: usize, path: &str) -> Result<(Ty, Vec<Dim>), String> {
+    let Some((elem, shape)) = want_tensor(args, i)? else {
+        return Ok((Ty::Unknown, Vec::new()));
+    };
+    if tensor_elem_prim(&elem).is_none() && !is_dynamic(&elem) {
+        return Err(format!(
+            "{path}: argument {} must be a float tensor, found Tensor[{elem}, ...]",
+            i + 1
+        ));
+    }
+    Ok((elem, shape))
+}
+
+fn want_axis(args: &[Ty], i: usize, path: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_int() => Ok(()),
+        Ty::Option(inner) if matches!(&**inner, Ty::Prim(p) if p.is_int()) => Ok(()),
+        Ty::IntVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "{path}: argument {} must be an Int or None, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn want_positive_float(args: &[Ty], i: usize, path: &str, what: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_float() => Ok(()),
+        Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!("{path}: {what} must be a Float, found `{other}`")),
+    }
+}
+
+fn tensor_axis_reduce(args: &[Ty], path: &str) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    if args.len() >= 2 {
+        want_axis(args, 1, path)?;
+    }
+    if args.len() == 3 && !matches!(args[2], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err(format!(
+            "{path}: argument 3 must be a Bool, found `{}`",
+            args[2]
+        ));
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_sum(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.sum")
+}
+fn tensor_mean(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.mean")
+}
+fn tensor_max(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.max")
+}
+fn tensor_argmax_axis(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.argmax")
+}
+fn tensor_rms_norm(args: &[Ty]) -> Result<Ty, String> {
+    tensor_norm(args, "std.tensor.rms_norm", 4)
+}
+fn tensor_layer_norm(args: &[Ty]) -> Result<Ty, String> {
+    tensor_norm(args, "std.tensor.layer_norm", 5)
+}
+
+fn tensor_softmax(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want_float_elem(args, 0, "std.tensor.softmax")?;
+    if args.len() >= 2
+        && !matches!(args[1], Ty::Prim(p) if p.is_int())
+        && !matches!(args[1], Ty::IntVar(_) | Ty::Unknown | Ty::Never)
+    {
+        return Err(format!(
+            "std.tensor.softmax: argument 2 must be an Int, found `{}`",
+            args[1]
+        ));
+    }
+    if args.len() == 3 {
+        match &args[2] {
+            Ty::Tensor { elem, .. } if matches!(&**elem, Ty::Prim(Prim::Bool)) => {}
+            Ty::Option(inner) if matches!(&**inner, Ty::Tensor { elem, .. } if matches!(&**elem, Ty::Prim(Prim::Bool))) =>
+                {}
+            Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "std.tensor.softmax: argument 3 must be a Bool tensor or None, found `{other}`"
+                ));
+            }
+        }
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_masked_fill(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let (elem, xshape) = want_float_elem(args, 0, "std.tensor.masked_fill")?;
+    let mask = match want_tensor(args, 1)? {
+        Some((Ty::Prim(Prim::Bool), s)) => s,
+        Some((other, _)) => {
+            return Err(format!(
+                "std.tensor.masked_fill: argument 2 must be a Bool tensor, found Tensor[{other}, ...]"
+            ));
+        }
+        None => Vec::new(),
+    };
+    if !matches!(args[2], Ty::Prim(p) if p.is_float() || p.is_int())
+        && !matches!(
+            args[2],
+            Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never
+        )
+    {
+        return Err(format!(
+            "std.tensor.masked_fill: argument 3 must be a Float, found `{}`",
+            args[2]
+        ));
+    }
+    let shape = broadcast_dims("std.tensor.masked_fill", &xshape, &mask)?;
+    Ok(Ty::Tensor {
+        elem: Box::new(elem),
+        shape,
+    })
+}
+
+fn tensor_causal_mask(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    for i in 0..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::Bool)),
+        shape: vec![Dim::Named("R".into()), Dim::Named("C".into())],
+    })
+}
+
+fn tensor_silu(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_float_elem(args, 0, "std.tensor.silu")?;
+    Ok(args[0].clone())
+}
+
+fn tensor_sin_cos(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_float_elem(args, 0, "std.tensor.sin")?;
+    Ok(args[0].clone())
+}
+
+fn tensor_gelu(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want_float_elem(args, 0, "std.tensor.gelu")?;
+    if args.len() == 2 && !matches!(args[1], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err(format!(
+            "std.tensor.gelu: argument 2 must be a Bool, found `{}`",
+            args[1]
+        ));
+    }
+    Ok(args[0].clone())
+}
+
+fn tensor_norm(args: &[Ty], path: &str, max: usize) -> Result<Ty, String> {
+    if !(2..=max).contains(&args.len()) {
+        return Err(format!(
+            "expected 2 to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    want_float_elem(args, 0, path)?;
+    want_positive_float(args, 1, path, "eps")?;
+    if args.len() >= 3
+        && !matches!(args[2], Ty::Prim(p) if p.is_int())
+        && !matches!(args[2], Ty::IntVar(_) | Ty::Unknown | Ty::Never)
+    {
+        return Err(format!(
+            "{path}: argument 3 must be an Int, found `{}`",
+            args[2]
+        ));
+    }
+    for i in 3..args.len() {
+        match &args[i] {
+            Ty::Tensor { elem, .. } if tensor_elem_prim(elem).is_some() => {}
+            Ty::Option(inner) if matches!(&**inner, Ty::Tensor { elem, .. } if tensor_elem_prim(elem).is_some()) =>
+                {}
+            Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "{path}: argument {} must be a float tensor or None, found `{other}`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_concat(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 1)?;
+    let Ty::Vec(item) = &args[0] else {
+        if is_dynamic(&args[0]) {
+            return Ok(Ty::Unknown);
+        }
+        return Err(format!(
+            "std.tensor.concat: argument 1 must be a list of tensors, found `{}`",
+            args[0]
+        ));
+    };
+    let Some((elem, dims)) = tensor_of(item) else {
+        if is_dynamic(item) {
+            return Ok(Ty::Unknown);
+        }
+        return Err(format!(
+            "std.tensor.concat: the items must be tensors, found `{item}`"
+        ));
+    };
+    if tensor_elem_prim(&elem).is_none() && !is_dynamic(&elem) {
+        return Err(format!(
+            "std.tensor.concat: the items must be float tensors, found Tensor[{elem}, ...]"
+        ));
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(elem),
+        shape: dims,
+    })
+}
+
+fn tensor_transpose(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want_float_elem(args, 0, "std.tensor.transpose")?;
+    for i in 1..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_top_k(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let (elem, shape) = want_float_elem(args, 0, "std.tensor.top_k")?;
+    if shape.len() != 1 {
+        return Err(format!(
+            "std.tensor.top_k: needs a rank-1 tensor, found {}",
+            shape_str(&shape)
+        ));
+    }
+    want_int(args, 1)?;
+    Ok(Ty::Tuple(vec![
+        Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::I64)),
+            shape: vec![Dim::Named("K".into())],
+        },
+        Ty::Tensor {
+            elem: Box::new(elem),
+            shape: vec![Dim::Named("K".into())],
+        },
+    ]))
+}
+
+fn tensor_sample(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=5).contains(&args.len()) {
+        return Err(format!("expected 2 to 5 argument(s), found {}", args.len()));
+    }
+    let (_, shape) = want_float_elem(args, 0, "std.tensor.sample")?;
+    if shape.len() != 1 {
+        return Err(format!(
+            "std.tensor.sample: logits must be rank 1, found {}",
+            shape_str(&shape)
+        ));
+    }
+    want(args, 1, &named("Generator"))?;
+    if args.len() >= 3 {
+        want_positive_float(args, 2, "std.tensor.sample", "temperature")?;
+    }
+    if args.len() >= 4 {
+        want_positive_float(args, 3, "std.tensor.sample", "top_p")?;
+    }
+    if args.len() >= 5 {
+        want_int(args, 4)?;
+    }
+    Ok(Ty::Prim(Prim::I64))
 }
 
 fn tensor_convert(args: &[Ty], dst: Prim) -> Result<Ty, String> {
@@ -2956,20 +3299,6 @@ fn tensor_scale(args: &[Ty]) -> Result<Ty, String> {
     Ok(args[0].clone())
 }
 
-fn tensor_reduce(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    Ok(match want_tensor(args, 0)? {
-        Some((elem, _)) => elem,
-        None => Ty::Unknown,
-    })
-}
-
-fn tensor_argmax(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    want_tensor(args, 0)?;
-    Ok(Ty::Prim(Prim::U64))
-}
-
 fn tensor_dot(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let (Some((e1, s1)), Some((e2, s2))) = (want_tensor(args, 0)?, want_tensor(args, 1)?) else {
@@ -2984,10 +3313,7 @@ fn tensor_dot(args: &[Ty]) -> Result<Ty, String> {
             s1[0], s2[0]
         ));
     }
-    if !e1.accepts(&e2) {
-        return Err(format!("tensor element types differ: `{e1}` and `{e2}`"));
-    }
-    Ok(e1)
+    Ok(tensor_promote("std.tensor.dot", &e1, &e2)?)
 }
 
 fn tensor_matmul(args: &[Ty]) -> Result<Ty, String> {
@@ -2995,51 +3321,238 @@ fn tensor_matmul(args: &[Ty]) -> Result<Ty, String> {
     let (Some((e1, s1)), Some((e2, s2))) = (want_tensor(args, 0)?, want_tensor(args, 1)?) else {
         return Ok(Ty::Unknown);
     };
-    if !e1.accepts(&e2) {
-        return Err(format!("tensor element types differ: `{e1}` and `{e2}`"));
-    }
-    let inner_ok = |k1: &Dim, k2: &Dim| -> Result<(), String> {
-        if dims_match(k1, k2) {
-            Ok(())
-        } else {
-            Err(format!("`matmul` inner dimensions differ: {k1} and {k2}"))
-        }
-    };
-    match (s1.as_slice(), s2.as_slice()) {
-        ([m, k1], [k2, n]) => {
-            inner_ok(k1, k2)?;
-            Ok(Ty::Tensor {
-                elem: Box::new(e1),
-                shape: vec![m.clone(), n.clone()],
-            })
-        }
-        ([m, k1], [k2]) => {
-            inner_ok(k1, k2)?;
-            Ok(Ty::Tensor {
-                elem: Box::new(e1),
-                shape: vec![m.clone()],
-            })
-        }
-        _ => Err(format!(
-            "`matmul` needs shapes [M, K] x [K, N] or [M, K] x [K], found {} and {}",
+    let elem = tensor_promote("std.tensor.matmul", &e1, &e2)?;
+    if s1.len() < 2 || s2.is_empty() {
+        return Err(format!(
+            "std.tensor.matmul: needs rank >= 2 left and rank >= 1 right operand, found {} and {}",
             shape_str(&s1),
             shape_str(&s2)
-        )),
+        ));
+    }
+    let (m, k1) = (&s1[s1.len() - 2], &s1[s1.len() - 1]);
+    let (k2, n) = if s2.len() >= 2 {
+        (&s2[s2.len() - 2], &s2[s2.len() - 1])
+    } else {
+        (&Dim::Lit(0), &s2[0])
+    };
+    if s2.len() >= 2 && !dims_match(k1, k2) {
+        return Err(format!(
+            "std.tensor.matmul: inner dimensions {k1} and {k2} do not match"
+        ));
+    }
+    let batch = matmul_batch_dims(&s1[..s1.len() - 2], &s2[..s2.len().saturating_sub(2)])?;
+    let mut shape = batch;
+    shape.push(m.clone());
+    if s2.len() >= 2 {
+        shape.push(n.clone());
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(elem),
+        shape,
+    })
+}
+
+/// Static diagnostic for literal axes that are out of range for a tensor's rank.
+pub(crate) fn tensor_static_axis_error(
+    name: &str,
+    tys: &[Ty],
+    checked: &[crate::hir::Expr],
+) -> Option<String> {
+    use crate::hir::{ExprKind, Lit};
+    let lit_int = |e: &crate::hir::Expr| match &e.kind {
+        ExprKind::Lit(Lit::Int(n)) => Some(*n as i64),
+        _ => None,
+    };
+    let rank = match tys.first() {
+        Some(Ty::Tensor { shape, .. }) => shape.len() as i64,
+        Some(Ty::Vec(item)) => match &**item {
+            Ty::Tensor { shape, .. } => shape.len() as i64,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let bad = |axis: i64, what: &str| {
+        let norm = if axis < 0 { axis + rank } else { axis };
+        if norm < 0 || norm >= rank {
+            Some(format!(
+                "std.tensor.{name}: {what} {axis} is out of range for rank {rank}"
+            ))
+        } else {
+            None
+        }
+    };
+    match name {
+        "sum" | "mean" | "max" | "argmax" | "softmax" | "rms_norm" | "layer_norm" => checked
+            .get(1)
+            .and_then(lit_int)
+            .and_then(|a| bad(a, "axis")),
+        "transpose" => {
+            let a0 = checked.get(1).and_then(lit_int).unwrap_or(-2);
+            let a1 = checked.get(2).and_then(lit_int).unwrap_or(-1);
+            bad(a0, "axis").or_else(|| bad(a1, "axis"))
+        }
+        "concat" => checked
+            .get(2)
+            .and_then(lit_int)
+            .and_then(|a| bad(a, "axis")),
+        _ => None,
     }
 }
 
-fn tensor_transpose(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    match want_tensor(args, 0)? {
-        None => Ok(Ty::Unknown),
-        Some((elem, s)) if s.len() == 2 => Ok(Ty::Tensor {
-            elem: Box::new(elem),
-            shape: vec![s[1].clone(), s[0].clone()],
-        }),
-        Some((_, s)) => Err(format!(
-            "`transpose` needs a rank-2 tensor, found {}",
-            shape_str(&s)
-        )),
+/// Refines the result type of `std.tensor` calls whose shape depends on *literal* axis,
+/// `keepdims`, `k` or list-length arguments. Called by the checker with the checked HIR
+/// arguments; returns `None` when the static shape is not known and `Ty::Unknown` is fine.
+pub(crate) fn tensor_precise_result(
+    name: &str,
+    tys: &[Ty],
+    checked: &[crate::hir::Expr],
+) -> Option<Ty> {
+    use crate::hir::{ExprKind, Lit};
+    let lit_int = |e: &crate::hir::Expr| match &e.kind {
+        ExprKind::Lit(Lit::Int(n)) => Some(*n as i64),
+        _ => None,
+    };
+    let lit_bool = |e: &crate::hir::Expr| match &e.kind {
+        ExprKind::Lit(Lit::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    let is_none = |e: &crate::hir::Expr| {
+        matches!(
+            &e.kind,
+            ExprKind::EnumCtor { enum_name, variant, .. } if enum_name == "Option" && variant == "None"
+        )
+    };
+    match name {
+        "sum" | "mean" | "max" | "argmax" => {
+            let Ty::Tensor { elem, shape } = tys.first()? else {
+                return None;
+            };
+            let rank = shape.len() as i64;
+            let axis = match checked.get(1) {
+                None => None,
+                Some(e) if is_none(e) => None,
+                Some(e) => Some(lit_int(e)?),
+            };
+            let keepdims = match checked.get(2) {
+                None => false,
+                Some(e) => lit_bool(e)?,
+            };
+            let is_argmax = name == "argmax";
+            let scalar = || {
+                if is_argmax {
+                    Ty::Prim(Prim::U64)
+                } else {
+                    (**elem).clone()
+                }
+            };
+            let mut dims = shape.clone();
+            match axis {
+                None => {
+                    if !keepdims {
+                        return Some(scalar());
+                    }
+                    dims = vec![Dim::Lit(1); dims.len()];
+                }
+                Some(a) => {
+                    let norm = if a < 0 { a + rank } else { a };
+                    if norm < 0 || norm >= rank {
+                        return Some(Ty::Unknown);
+                    }
+                    let idx = norm as usize;
+                    if keepdims {
+                        dims[idx] = Dim::Lit(1);
+                    } else {
+                        dims.remove(idx);
+                    }
+                    if dims.is_empty() {
+                        return Some(scalar());
+                    }
+                }
+            }
+            let out_elem = if is_argmax {
+                Ty::Prim(Prim::I64)
+            } else {
+                (**elem).clone()
+            };
+            Some(Ty::Tensor {
+                elem: Box::new(out_elem),
+                shape: dims,
+            })
+        }
+        "transpose" => {
+            let Ty::Tensor { elem, shape } = tys.first()? else {
+                return None;
+            };
+            let rank = shape.len() as i64;
+            let a0 = checked.get(1).and_then(lit_int).unwrap_or(-2);
+            let a1 = checked.get(2).and_then(lit_int).unwrap_or(-1);
+            let norm = |a: i64| if a < 0 { a + rank } else { a };
+            let (i, j) = (norm(a0), norm(a1));
+            if i < 0 || i >= rank || j < 0 || j >= rank {
+                return Some(Ty::Unknown);
+            }
+            let mut dims = shape.clone();
+            dims.swap(i as usize, j as usize);
+            Some(Ty::Tensor {
+                elem: elem.clone(),
+                shape: dims,
+            })
+        }
+        "causal_mask" => {
+            let r = lit_int(checked.get(1)?)?;
+            let c = lit_int(checked.get(2)?)?;
+            Some(Ty::Tensor {
+                elem: Box::new(Ty::Prim(Prim::Bool)),
+                shape: vec![Dim::Lit(r as u64), Dim::Lit(c as u64)],
+            })
+        }
+        "concat" => {
+            let Ty::Vec(item) = tys.first()? else {
+                return None;
+            };
+            let Ty::Tensor { elem, shape } = &**item else {
+                return None;
+            };
+            let axis = lit_int(checked.get(2)?)?;
+            let rank = shape.len() as i64;
+            let norm = if axis < 0 { axis + rank } else { axis };
+            if norm < 0 || norm >= rank {
+                return Some(Ty::Unknown);
+            }
+            let mut dims = shape.clone();
+            let count = match &checked[1].kind {
+                ExprKind::Array(items) => items.len() as u64,
+                _ => return Some(Ty::Unknown),
+            };
+            dims[norm as usize] = match dims[norm as usize] {
+                Dim::Lit(n) => Dim::Lit(n * count),
+                Dim::Named(_) => Dim::Named("N".into()),
+            };
+            Some(Ty::Tensor {
+                elem: elem.clone(),
+                shape: dims,
+            })
+        }
+        "top_k" => {
+            let k = lit_int(checked.get(2)?)?;
+            let Ty::Tensor { elem, .. } = tys.first()? else {
+                return None;
+            };
+            Some(Ty::Tuple(vec![
+                Ty::Tensor {
+                    elem: Box::new(Ty::Prim(Prim::I64)),
+                    shape: vec![Dim::Lit(k as u64)],
+                },
+                Ty::Tensor {
+                    elem: elem.clone(),
+                    shape: vec![Dim::Lit(k as u64)],
+                },
+            ]))
+        }
+        "softmax" | "silu" | "gelu" | "sin" | "cos" | "rms_norm" | "layer_norm" => {
+            Some(tys.first()?.clone())
+        }
+        _ => None,
     }
 }
 
@@ -5347,13 +5860,25 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::tensor::tanh", sig(tensor_unary)),
     ("std::tensor::cbrt", sig(tensor_unary)),
     ("std::tensor::sign", sig(tensor_unary)),
-    ("std::tensor::softmax", sig(tensor_unary)),
-    ("std::tensor::sum", sig(tensor_reduce)),
-    ("std::tensor::mean", sig(tensor_reduce)),
-    ("std::tensor::argmax", sig(tensor_argmax)),
+    ("std::tensor::softmax", sig(tensor_softmax)),
+    ("std::tensor::sum", sig(tensor_sum)),
+    ("std::tensor::mean", sig(tensor_mean)),
+    ("std::tensor::max", sig(tensor_max)),
+    ("std::tensor::argmax", sig(tensor_argmax_axis)),
+    ("std::tensor::masked_fill", sig(tensor_masked_fill)),
+    ("std::tensor::causal_mask", sig(tensor_causal_mask)),
+    ("std::tensor::silu", sig(tensor_silu)),
+    ("std::tensor::gelu", sig(tensor_gelu)),
+    ("std::tensor::rms_norm", sig(tensor_rms_norm)),
+    ("std::tensor::layer_norm", sig(tensor_layer_norm)),
+    ("std::tensor::sin", sig(tensor_sin_cos)),
+    ("std::tensor::cos", sig(tensor_sin_cos)),
+    ("std::tensor::concat", sig(tensor_concat)),
     ("std::tensor::dot", sig(tensor_dot)),
     ("std::tensor::matmul", sig(tensor_matmul)),
     ("std::tensor::transpose", sig(tensor_transpose)),
+    ("std::tensor::top_k", sig(tensor_top_k)),
+    ("std::tensor::sample", sig(tensor_sample)),
     (
         "std::table::read_csv",
         sig_expected(read_check, read_result),

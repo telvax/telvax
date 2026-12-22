@@ -1594,14 +1594,14 @@ fn tensor_shape_mismatches_are_compile_errors() {
 fn f(a: Tensor[f32, 2, 3], b: Tensor[f32, 4, 5]):
     std.tensor.matmul(a, b)
 "#,
-        "inner dimensions differ: 3 and 4",
+        "std.tensor.matmul: inner dimensions 3 and 4 do not match",
     );
     assert_err(
         r#"
 fn f(a: Tensor[f32, 4], b: Tensor[f32, 5]):
     std.tensor.add(a, b)
 "#,
-        "tensor shapes differ: [4] and [5]",
+        "std.tensor.add: cannot broadcast shapes [4] and [5] at axis 0",
     );
     assert_err(
         r#"
@@ -1629,7 +1629,7 @@ fn f(a: Tensor[f32, 2, 2], b: Tensor[f32, 2, 2]):
 fn f(a: Tensor[f32, 4]):
     std.tensor.transpose(a)
 "#,
-        "rank-2",
+        "std.tensor.transpose: axis -2 is out of range for rank 1",
     );
     assert_err(
         r#"
@@ -3259,7 +3259,7 @@ fn g(x: Tensor[f32, 2, 3], w: Tensor[f32, 3, 4]) -> Tensor[f32, 2, 4]:
 fn g(x: Tensor[f32, 2, 3], w: Tensor[f32, 4, 4]) -> Tensor[f32, 2, 4]:
     x.matmul(w)
 "#,
-        "inner dimensions differ",
+        "inner dimensions 3 and 4 do not match",
     );
     // The spellings other languages use are corrected.
     let e = errors("fn f(x: int):\n    pass\n");

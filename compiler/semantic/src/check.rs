@@ -384,6 +384,18 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "to_bf16"
                     | "to_f32"
                     | "to_f64"
+                    | "max"
+                    | "masked_fill"
+                    | "causal_mask"
+                    | "silu"
+                    | "gelu"
+                    | "rms_norm"
+                    | "layer_norm"
+                    | "sin"
+                    | "cos"
+                    | "concat"
+                    | "top_k"
+                    | "sample"
             ) =>
         {
             Some("tensor")
@@ -7210,6 +7222,18 @@ impl Checker {
                 Ty::Unknown
             }
         };
+        if let hir::ExprKind::Extern(path) = &callee.kind
+            && path.len() == 3
+            && path[0] == "std"
+            && path[1] == "tensor"
+        {
+            if let Some(msg) = stdlib::tensor_static_axis_error(&path[2], &tys, &checked) {
+                self.err(span.clone(), msg);
+            }
+            if let Some(precise) = stdlib::tensor_precise_result(&path[2], &tys, &checked) {
+                ty = precise;
+            }
+        }
         // Typing rules that check an argument against a known type record the demand made on an
         // inference variable (RFC 0032). Bind it now so later uses see the concrete type.
         self.drain_infer_constraints();
