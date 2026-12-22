@@ -44,6 +44,8 @@ onnx-dynamic = ["dep:ort", "dep:tokenizers", "ort/load-dynamic", "onnx-providers
 [dependencies]
 arrow = { version = "59", default-features = false, features = ["csv", "ipc"] }
 bytes = "1"
+# IEEE 754 binary16 and bfloat16 tensor buffers (RFC 0048).
+half = "2.7.1"
 memmap2 = "0.9"
 datafusion = { version = "55.2.0", default-features = false, features = ["parquet", "sql", "math_expressions", "string_expressions", "datetime_expressions"], optional = true }
 parquet = { version = "59", default-features = false, features = ["arrow"], optional = true }

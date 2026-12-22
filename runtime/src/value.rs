@@ -938,11 +938,21 @@ impl VecVal {
     }
 }
 
+/// Half-precision element type of a tensor (RFC 0048). Both formats are packed as 16-bit
+/// little-endian bits in a `UInt16Array`; the tag disambiguates binary16 from bfloat16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HalfKind {
+    F16,
+    BF16,
+}
+
 /// A dense tensor: a flat Arrow array (row-major) plus its shape. Cloning shares the buffer.
 #[derive(Debug, Clone)]
 pub struct TensorVal {
     pub shape: Vec<usize>,
     pub array: arrow::array::ArrayRef,
+    /// `Some` for packed 16-bit `f16`/`bf16` buffers; `None` for ordinary Arrow arrays.
+    pub half: Option<HalfKind>,
 }
 
 /// A columnar table; its columns follow the fields of the struct named `schema`.
@@ -1729,7 +1739,8 @@ impl Value {
                 }),
             },
             Value::Tensor(t) => {
-                let single = matches!(t.dtype(), arrow::datatypes::DataType::Float32);
+                let single =
+                    t.half.is_some() || matches!(t.dtype(), arrow::datatypes::DataType::Float32);
                 tensor_json(&t.shape, &t.to_f64_vec(), single)
             }
             Value::Table(t) => t.to_json(),
@@ -1863,6 +1874,9 @@ pub fn from_json(
                 Ty::Prim(Prim::I64) => Arc::new(arrow::array::Int64Array::from(
                     data.iter().map(|x| *x as i64).collect::<Vec<_>>(),
                 )),
+                Ty::Prim(Prim::F16 | Prim::BF16) => {
+                    return Err("half-precision tensors are made with to_f16/to_bf16".into());
+                }
                 _ => Arc::new(arrow::array::Float32Array::from(
                     data.iter().map(|x| *x as f32).collect::<Vec<_>>(),
                 )),

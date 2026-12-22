@@ -135,6 +135,31 @@ M-series laptop. Things that could not be exercised on this hardware are called 
 
 * RFC 0034 (script mode) is implemented: bare assignment declares a binding, `Result` values propagate implicitly inside `Result` functions (explicit `?` still works and is required in non-`Result` code), `std.frame.read_csv`/`rows`/`column` read dynamic CSV, untyped/`Value` endpoint payloads accept JSON, `OnnxModel.save` delegates to `std.model.save`, and `std.json.stringify` accepts `Frame`/`Value`/`Map`. `frame.column` yields `List[Value]` rather than a statically inferred `List[T?]` when the frame's path is a variable. See `benchmarks/fruit-classification/classify_script.tvx`.
 
+## RFC 0048 (half precision and tensor core ops, #619 / #620)
+
+### Dtypes and accumulation (implemented)
+
+* `Prim::F16` and `Prim::BF16` exist as tensor element types only (`Tensor[f16, ...]`,
+  `Tensor[bf16, ...]`). The scalar `Float` type remains `f64`: there is no `f16`/`bf16`
+  literal or scalar arithmetic. Packed 16-bit buffers are `UInt16Array` tagged with
+  `HalfKind` (`f16` = IEEE 754 binary16, `bf16` = bfloat16), with round-to-nearest-even
+  conversion via `half` (overflow to infinity, underflow to subnormals or signed zero).
+* `std.tensor.to_f16/to_bf16/to_f32/to_f64` are explicit; conversions from half to wider
+  formats are exact. `zeros`, `from_vec` and `from_rows` accept half annotations by
+  contextual inference.
+* Elementwise promotion: `f16 + f16 -> f16`, `bf16 + bf16 -> bf16`, `f16 + bf16 -> f32`,
+  half + `f32` -> `f32`, any float with `f64` -> `f64`. Mixing a half tensor with an
+  integer tensor is a checker and runtime error naming the dtypes and suggesting `to_f32`.
+  (RFC 0048's error example shows `f16` + `bf16` as an error while its promotion table
+  and acceptance test 1 require `f16 + bf16 -> f32`; the promotion table is followed.)
+* Accumulation for `sum`, `mean`, `dot`, `matmul` and `softmax` uses the RFC 0050
+  pairwise-128 order in `f32` when all inputs are `f16`/`bf16`/`f32`, and in `f64` when
+  any input is `f64`; the accumulated value is rounded once on storage to the result
+  element type. Tested in `runtime/tests/half_dtypes.rs` and `runtime/tests/accum_contract.rs`.
+* `std.model.save`/`load` round-trips `F16` and `BF16` safetensors entries. The native
+  backend and GPU kernels currently support only `f32`/`f64` tensors; half tensors run
+  on the CPU interpreter, and CUDA/cuBLASLt is deferred to RFC 0049 (#621).
+
 ## Decisions on the native backend and the interpreter
 
 ### Native subset after issue #455

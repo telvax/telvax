@@ -4473,6 +4473,7 @@ dependencies = [
  "datafusion",
  "futures",
  "getrandom 0.4.4",
+ "half",
  "image",
  "memmap2",
  "ort",

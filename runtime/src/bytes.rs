@@ -184,9 +184,15 @@ pub fn from_floats(v: &crate::value::Value) -> Result<Vec<u8>, String> {
                         out.extend_from_slice(&f64::from(*x).to_le_bytes());
                     }
                 }
+                arrow::datatypes::DataType::UInt16 if t.half.is_some() => {
+                    out.reserve(t.len() * 8);
+                    for x in t.to_f64_vec() {
+                        out.extend_from_slice(&x.to_le_bytes());
+                    }
+                }
                 other => {
                     return Err(format!(
-                        "from_floats needs a tensor of f64 or f32, found {other}"
+                        "from_floats needs a tensor of f64, f32, f16 or bf16, found {other}"
                     ));
                 }
             }
@@ -325,6 +331,7 @@ mod tests {
         let with_null = crate::value::Value::Tensor(std::sync::Arc::new(crate::value::TensorVal {
             shape: vec![2],
             array: std::sync::Arc::new(arrow::array::Float64Array::from(vec![Some(1.0), None])),
+            half: None,
         }));
         assert!(from_floats(&with_null).is_err());
     }

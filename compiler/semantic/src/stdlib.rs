@@ -2835,8 +2835,57 @@ fn shape_str(shape: &[Dim]) -> String {
     )
 }
 
+/// Element type of a float tensor, if known statically.
+fn tensor_elem_prim(e: &Ty) -> Option<Prim> {
+    match e {
+        Ty::Prim(p) if p.is_float() => Some(*p),
+        Ty::FloatVar(_) => Some(Prim::F64),
+        _ => None,
+    }
+}
+
+/// Dtype promotion of RFC 0048 section 2 for a pair of tensor element types.
+fn tensor_promote(path: &str, e1: &Ty, e2: &Ty) -> Result<Ty, String> {
+    if is_dynamic(e1) || is_dynamic(e2) {
+        return Ok(Ty::Unknown);
+    }
+    let bad = || {
+        format!(
+            "{path}: cannot combine Tensor[{e1}, ..] and Tensor[{e2}, ..]; convert both to f32 first"
+        )
+    };
+    let (Some(p1), Some(p2)) = (tensor_elem_prim(e1), tensor_elem_prim(e2)) else {
+        return Err(bad());
+    };
+    let out = match (p1, p2) {
+        (Prim::F16, Prim::F16) => Prim::F16,
+        (Prim::BF16, Prim::BF16) => Prim::BF16,
+        (Prim::F16, Prim::BF16) | (Prim::BF16, Prim::F16) => Prim::F32,
+        (Prim::F32, Prim::F16 | Prim::BF16 | Prim::F32) | (Prim::F16 | Prim::BF16, Prim::F32) => {
+            Prim::F32
+        }
+        (Prim::F64, p) | (p, Prim::F64) if p.is_float() => Prim::F64,
+        _ => return Err(bad()),
+    };
+    Ok(Ty::Prim(out))
+}
+
 /// Result of an element-wise operation on two tensors of compatible shape.
 fn elementwise(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.add", args)
+}
+
+fn tensor_sub(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.sub", args)
+}
+fn tensor_mul(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.mul", args)
+}
+fn tensor_div(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.div", args)
+}
+
+fn elementwise_path(path: &str, args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let (Some((e1, s1)), Some((e2, s2))) = (want_tensor(args, 0)?, want_tensor(args, 1)?) else {
         return Ok(if is_dynamic(&args[0]) {
@@ -2845,9 +2894,7 @@ fn elementwise(args: &[Ty]) -> Result<Ty, String> {
             args[0].clone()
         });
     };
-    if !e1.accepts(&e2) {
-        return Err(format!("tensor element types differ: `{e1}` and `{e2}`"));
-    }
+    let elem = tensor_promote(path, &e1, &e2)?;
     if s1.len() != s2.len() || !s1.iter().zip(&s2).all(|(a, b)| dims_match(a, b)) {
         return Err(format!(
             "tensor shapes differ: {} and {}",
@@ -2857,7 +2904,24 @@ fn elementwise(args: &[Ty]) -> Result<Ty, String> {
     }
     let shape = s1.iter().zip(&s2).map(|(a, b)| merge_dim(a, b)).collect();
     Ok(Ty::Tensor {
-        elem: Box::new(e1),
+        elem: Box::new(elem),
+        shape,
+    })
+}
+
+fn tensor_convert(args: &[Ty], dst: Prim) -> Result<Ty, String> {
+    arity(args, 1)?;
+    let path = format!("std.tensor.{}", dst.name());
+    let Some((elem, shape)) = want_tensor(args, 0)? else {
+        return Ok(Ty::Unknown);
+    };
+    if tensor_elem_prim(&elem).is_none() && !is_dynamic(&elem) {
+        return Err(format!(
+            "{path}: argument 1 must be a float tensor, found Tensor[{elem}, ...]"
+        ));
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(dst)),
         shape,
     })
 }
@@ -2866,6 +2930,19 @@ fn tensor_unary(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want_tensor(args, 0)?;
     Ok(args[0].clone())
+}
+
+fn tensor_to_f16(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::F16)
+}
+fn tensor_to_bf16(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::BF16)
+}
+fn tensor_to_f32(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::F32)
+}
+fn tensor_to_f64(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::F64)
 }
 
 fn tensor_scale(args: &[Ty]) -> Result<Ty, String> {
@@ -3183,7 +3260,7 @@ fn from_rows_result(args: &[Ty], expected: &Ty) -> Result<Ty, String> {
         (Ty::Tensor { elem, shape }, Ty::Tensor { elem: got, .. })
             if shape.len() == 2
                 && (elem == got
-                    || (matches!(**elem, Ty::Prim(Prim::F32))
+                    || (tensor_elem_prim(elem).is_some()
                         && matches!(**got, Ty::Prim(Prim::F64)))) =>
         {
             Ok(expected.clone())
@@ -5245,14 +5322,18 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(reshape_check, reshape_result),
     ),
     ("std::tensor::to_vec", sig(to_vec)),
+    ("std::tensor::to_f16", sig(tensor_to_f16)),
+    ("std::tensor::to_bf16", sig(tensor_to_bf16)),
+    ("std::tensor::to_f32", sig(tensor_to_f32)),
+    ("std::tensor::to_f64", sig(tensor_to_f64)),
     // Device-resident tensors (RFC 0038, #592). The type is unchanged: residency is a runtime
     // property, not a new language type. Both transfers are explicit; no implicit copy is made.
     ("std::tensor::to_device", sig(tensor_unary)),
     ("std::tensor::to_host", sig(tensor_unary)),
     ("std::tensor::add", sig(elementwise)),
-    ("std::tensor::sub", sig(elementwise)),
-    ("std::tensor::mul", sig(elementwise)),
-    ("std::tensor::div", sig(elementwise)),
+    ("std::tensor::sub", sig(tensor_sub)),
+    ("std::tensor::mul", sig(tensor_mul)),
+    ("std::tensor::div", sig(tensor_div)),
     ("std::tensor::scale", sig(tensor_scale)),
     ("std::tensor::relu", sig(tensor_unary)),
     ("std::tensor::sigmoid", sig(tensor_unary)),

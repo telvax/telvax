@@ -1146,6 +1146,38 @@ std.tensor.to_vec(t: Tensor[T, dims]) -> List[T]
 
 The elements, row by row, as a list.
 
+#### `std.tensor.to_f16`
+
+```text
+std.tensor.to_f16(t: Tensor) -> Tensor[f16, dims]
+```
+
+Converts a float tensor to packed IEEE 754 binary16 storage, rounding to nearest, ties to even (RFC 0048). Overflow gives infinity, underflow gives subnormals or signed zero. No language-level f16 scalar exists.
+
+#### `std.tensor.to_bf16`
+
+```text
+std.tensor.to_bf16(t: Tensor) -> Tensor[bf16, dims]
+```
+
+Converts a float tensor to packed bfloat16 storage, rounding to nearest, ties to even (RFC 0048). Half-precision arithmetic converts to f32 and rounds once on storage.
+
+#### `std.tensor.to_f32`
+
+```text
+std.tensor.to_f32(t: Tensor) -> Tensor[f32, dims]
+```
+
+Widens a float tensor to `f32` with the same shape. f16 and bf16 to f32 is exact (RFC 0048).
+
+#### `std.tensor.to_f64`
+
+```text
+std.tensor.to_f64(t: Tensor) -> Tensor[Float, dims]
+```
+
+Widens a float tensor to `f64` with the same shape. f16 and bf16 to f64 is exact (RFC 0048).
+
 #### `std.tensor.to_device`
 
 ```text
@@ -1168,7 +1200,7 @@ The one explicit device-to-host copy of a tensor made by `to_device`. Pass a dev
 std.tensor.add(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise sum. The two shapes and element types must agree.
+Element-wise sum with NumPy-style right-aligned broadcasting and RFC 0048 dtype promotion (f16 + bf16 -> f32; half tensors accumulate in f32 and round once on storage).
 
 #### `std.tensor.sub`
 
@@ -1176,7 +1208,7 @@ Element-wise sum. The two shapes and element types must agree.
 std.tensor.sub(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise difference. The two shapes and element types must agree.
+Element-wise difference with broadcasting and RFC 0048 dtype promotion.
 
 #### `std.tensor.mul`
 
@@ -1184,7 +1216,7 @@ Element-wise difference. The two shapes and element types must agree.
 std.tensor.mul(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise product (not a matrix product: see `matmul`).
+Element-wise product with broadcasting and RFC 0048 dtype promotion (not a matrix product: see `matmul`).
 
 #### `std.tensor.div`
 
@@ -1192,7 +1224,7 @@ Element-wise product (not a matrix product: see `matmul`).
 std.tensor.div(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise quotient.
+Element-wise quotient with broadcasting and RFC 0048 dtype promotion.
 
 #### `std.tensor.scale`
 
@@ -1312,7 +1344,7 @@ Turns every row (the last axis) into probabilities that sum to 1.
 std.tensor.sum(t: Tensor[T, dims]) -> T
 ```
 
-The sum of all elements under the deterministic pairwise f64 accumulation contract (RFC 0050, #635): blocks of 128 in index order, pairwise-combined block totals.
+The sum of all elements under the deterministic pairwise accumulation contract (RFC 0050, #635; RFC 0048): blocks of 128 in index order, pairwise-combined block totals, in f32 for f16/bf16/f32 and in f64 for f64.
 
 #### `std.tensor.mean`
 
@@ -1320,7 +1352,7 @@ The sum of all elements under the deterministic pairwise f64 accumulation contra
 std.tensor.mean(t: Tensor[T, dims]) -> T
 ```
 
-The mean of all elements, using the deterministic pairwise f64 sum of RFC 0050 (#635).
+The mean of all elements, using the deterministic pairwise sum of RFC 0050 (#635) in the RFC 0048 accumulator dtype.
 
 #### `std.tensor.argmax`
 
@@ -1336,7 +1368,7 @@ The position of the largest element when the tensor is read row by row. The firs
 std.tensor.dot(a: Tensor[T, N], b: Tensor[T, N]) -> T
 ```
 
-The dot product of two vectors of the same length, summing products in ascending index order under the deterministic pairwise f64 contract (RFC 0050, #635).
+The dot product of two vectors of the same length, summing products in ascending index order under the deterministic pairwise contract (RFC 0050, #635; RFC 0048) in the promoted accumulator dtype.
 
 #### `std.tensor.matmul`
 
@@ -1345,7 +1377,7 @@ std.tensor.matmul(a: Tensor[T, M, K], b: Tensor[T, K, N]) -> Tensor[T, M, N]
 std.tensor.matmul(a: Tensor[T, M, K], v: Tensor[T, K]) -> Tensor[T, M]
 ```
 
-The matrix product. The inner sizes `K` must agree; a mismatch is a compile error. Every output element is the pairwise f64 sum of products over the reduction dimension in ascending index order (RFC 0050, #635), independent of CPU, BLAS and thread count.
+The matrix product. The inner sizes `K` must agree; a mismatch is a compile error. Every output element is the pairwise sum of products over the reduction dimension in ascending index order (RFC 0050, #635; RFC 0048), in f32 for f16/bf16/f32 and in f64 for f64, rounded once on storage.
 
 #### `std.tensor.transpose`
 

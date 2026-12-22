@@ -28,6 +28,11 @@ pub enum Prim {
     U16,
     U32,
     U64,
+    /// IEEE 754 binary16 tensor element (RFC 0048). Half precision exists only as a tensor
+    /// element type; the scalar `Float` type stays f64.
+    F16,
+    /// IEEE 754 bfloat16 tensor element (RFC 0048).
+    BF16,
     F32,
     F64,
     Bool,
@@ -50,6 +55,8 @@ impl Prim {
             "u16" => Prim::U16,
             "u32" => Prim::U32,
             "u64" => Prim::U64,
+            "f16" => Prim::F16,
+            "bf16" => Prim::BF16,
             "f32" => Prim::F32,
             "f64" => Prim::F64,
             "bool" => Prim::Bool,
@@ -75,7 +82,7 @@ impl Prim {
     }
 
     pub fn is_float(self) -> bool {
-        matches!(self, Prim::F32 | Prim::F64)
+        matches!(self, Prim::F16 | Prim::BF16 | Prim::F32 | Prim::F64)
     }
 
     /// Values are strings: `Text`, `Date` and `Timestamp`.
@@ -98,6 +105,8 @@ impl Prim {
             Prim::U16 => "u16",
             Prim::U32 => "u32",
             Prim::U64 => "u64",
+            Prim::F16 => "f16",
+            Prim::BF16 => "bf16",
             Prim::F32 => "f32",
             Prim::F64 => "Float",
             Prim::Bool => "Bool",
