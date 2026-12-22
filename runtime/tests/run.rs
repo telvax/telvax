@@ -4840,6 +4840,40 @@ fn run(n: Int) -> Text:
     );
 }
 
+/// `xs = xs + [x]` in a loop uses an amortized O(1) in-place append when the list is uniquely
+/// owned, while aliases still get value semantics (the old list is unchanged).
+#[test]
+fn list_append_in_a_loop_is_linear_and_preserves_aliasing() {
+    let src = r#"
+fn accumulate(n: Int) -> Text:
+    var xs: List[Float] = []
+    for i in range(0, n):
+        xs = xs + [float(i)]
+    f"{xs.len()} {xs[0]} {xs[n - 1]}"
+
+fn aliasing() -> Text:
+    var a: List[Int] = [1]
+    let b = a
+    a = a + [2]
+    a = a + [3]
+    f"{a} {b}"
+
+fn shared_concat() -> Text:
+    let a = [1, 2]
+    let b = a
+    let c = a + b
+    f"{a} {b} {c}"
+"#;
+    let i = load(src);
+    let call = |f: &str, args: Vec<Value>| -> String { text(i.call(f, args).unwrap()) };
+    assert_eq!(
+        call("accumulate", vec![Value::Int(100_000)]),
+        "100000 0.0 99999.0"
+    );
+    assert_eq!(call("aliasing", vec![]), "[1, 2, 3] [1]");
+    assert_eq!(call("shared_concat", vec![]), "[1, 2] [1, 2] [1, 2, 1, 2]");
+}
+
 /// `std.bytes.from_floats` exposes little-endian f64 bytes to `std.crypto.sha256` with no
 /// intermediate `Value` boxing, matching NumPy's `<f8` buffer bytes and 1e-9 rounding.
 #[test]

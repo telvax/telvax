@@ -852,6 +852,36 @@ impl VecVal {
         failure.map_or(Ok(()), Err)
     }
 
+    /// Appends owned `items` in place when no other `Value` shares this vector; otherwise returns
+    /// the items back so the caller can build a new list without cloning them.
+    pub fn try_append_owned_in_place(
+        this: &Arc<Self>,
+        items: Vec<Value>,
+    ) -> Result<(), Vec<Value>> {
+        if Arc::strong_count(this) != 1 {
+            return Err(items);
+        }
+        this.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(items);
+        Ok(())
+    }
+
+    /// Appends `items` to the shared storage only when no other `Value` shares this vector.
+    /// When the vector is uniquely owned, appending in place is indistinguishable from building
+    /// a new list with `concat` and gives amortized O(1) append instead of O(n) copying.
+    pub fn try_append_in_place(this: &Arc<Self>, items: &[Value]) -> bool {
+        if Arc::strong_count(this) != 1 {
+            return false;
+        }
+        this.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(items);
+        true
+    }
+
     /// Appends to the shared storage, so every copy of this `Vec` sees the new element.
     /// Whether some element equals `needle`, looked at in place (no copy of the list).
     pub fn contains(&self, needle: &Value) -> bool {

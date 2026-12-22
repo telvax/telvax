@@ -2141,6 +2141,12 @@ pub(crate) fn call_function(
             Ok(Value::vec(items[from..to].to_vec()))
         }
         "std::iter::concat" => {
+            if let (Value::Vec(a), Value::Vec(b)) = (&args[0], &args[1]) {
+                let rhs = b.snapshot();
+                if crate::value::VecVal::try_append_in_place(a, &rhs) {
+                    return Ok(Value::Vec(a.clone()));
+                }
+            }
             let mut items = want_vec(&args[0])?;
             items.extend(want_vec(&args[1])?);
             Ok(Value::vec(items))

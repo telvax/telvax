@@ -5881,3 +5881,11 @@ fn sort_by_key_accepts_float_and_nullable_keys() {
         "the key of `sort_by_key`",
     );
 }
+
+#[test]
+fn list_add_keeps_element_type_checks() {
+    assert_err(
+        "fn f() -> List[Float]:\n    var xs: List[Float] = []\n    xs = xs + [\"a\"]\n    xs\n",
+        "mismatched types",
+    );
+}
