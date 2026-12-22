@@ -245,3 +245,30 @@ Measured end to end on 2 cores, median of 5, model loading included, against the
 | Pseudonymize a text (a BERT model for names and places) | 5.21 s | 0.68 s |
 
 The numbers depend on the machine and the model; the scripts are in `benchmarks/ports/` of the repository.
+
+## Gradient checkpointing (activation rematerialization)
+
+`std.autograd.checkpoint(tape, segment)` binds a segment of a training step to a temporary local tape:
+only the tensors the segment reads from outside (its captured inputs) and the segment closure are
+stored in the outer graph. During `backward`, the segment is re-executed on a fresh local tape, its
+adjoints are propagated there, and the local tape is dropped before the reverse walk continues. The
+gradients are bit-identical to the uncheckpointed path because the same kernels and adjoints run in
+the same order; `no_grad` and `freeze` compose with it.
+
+The trade-off is activation memory for recomputation time. On a 4-block `[4 -> 4]` CPU fixture
+(`autograd::tests::checkpoint_reduces_retained_activations_with_bit_parity`, 2 vCPU aarch64,
+debug build, best of 3):
+
+| Recording | Graph nodes | Retained activation bytes | Forward + backward |
+|---|---:|---:|---:|
+| plain | 14 | 3688 | 736 us |
+| all 4 blocks checkpointed | 9 | 2408 (-35%) | 1056 us (+43%) |
+
+The saving grows with the number of checkpointed blocks and with the activation size of each block,
+because intermediate results are never retained in the outer tape; the cost is one extra forward pass
+over each checkpointed segment during `backward`. For a real decoder with long sequences, checkpoint
+alternating transformer blocks instead of every linear layer to balance VRAM against step time.
+
+Peak VRAM reduction on a GPU decoder and native MLIR lowering of checkpointed segments are not
+measured yet: device-resident autograd is deferred to RFC 0049 / #622, and the native backend still
+diagnoses `std.autograd` / `std.optim` calls as unsupported. See `docs/design/status.md`.
