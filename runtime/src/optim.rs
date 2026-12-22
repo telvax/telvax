@@ -436,6 +436,7 @@ pub(crate) fn accumulate_new(args: &[Value]) -> Result<Value, RuntimeError> {
 use crate::value::Native;
 
 /// Compatibility dispatch for `std::optim::*` used by `std_impl::call_function`.
+#[allow(dead_code)]
 pub(crate) fn call(
     _interp: &crate::interp::Interp,
     path: &str,

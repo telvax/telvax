@@ -900,7 +900,7 @@ pub(crate) fn call_function(
         return crate::autograd::call(interp, path, &args, result);
     }
     if path.starts_with("std::optim::") {
-        return crate::optim::call(interp, path, &args, result);
+        return crate::optim_v2::call(interp, path, &args, result);
     }
     if path.starts_with("std::nn::") {
         if path.ends_with("::SGD::new") || path.ends_with("::Adam::new") {
@@ -4105,6 +4105,15 @@ pub(crate) fn call_method(
         | Value::Native(Native::AutoVar(_))
         | Value::Native(Native::AutoGrad(_)) => crate::autograd::method(
             interp.expect("autograd methods need an interpreter"),
+            receiver,
+            name,
+            &args,
+        ),
+        Value::Native(Native::OptV2(_))
+        | Value::Native(Native::ScheduleV2(_))
+        | Value::Native(Native::AccumulatorV2(_))
+        | Value::Native(Native::StepReportV2(_)) => crate::optim_v2::method(
+            interp.expect("optim methods need an interpreter"),
             receiver,
             name,
             &args,

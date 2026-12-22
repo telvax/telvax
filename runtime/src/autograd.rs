@@ -123,6 +123,10 @@ fn f64s(t: &TensorVal) -> Vec<f64> {
     t.to_f64_vec()
 }
 
+pub(crate) fn f64s_of(t: &TensorVal) -> Vec<f64> {
+    t.to_f64_vec()
+}
+
 fn grad_tensor(data: Vec<f64>, shape: Vec<usize>, dtype: DType) -> Arc<TensorVal> {
     let n: usize = shape.iter().product();
     let mut v = data;
@@ -1714,6 +1718,11 @@ pub(crate) fn backward(
         let mut g = tape.graph.lock().unwrap_or_else(|e| e.into_inner());
         g.clear();
         g.consumed = true;
+        tape.state
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|scope| !matches!(scope, Scope::Tape(t) if Arc::ptr_eq(t, tape)));
     }
     Ok(Value::Native(Native::AutoGrad(Arc::new(result))))
 }
@@ -1943,11 +1952,11 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             Ok(seg_out)
         }
         "mse" | "bce" | "cross_entropy" => {
-            let tape = match state.active() {
-                Some(Scope::Tape(t)) | Some(Scope::Local(t)) => t,
-                _ => return err("std.autograd: no active tape"),
-            };
-            explicit_loss(&tape, name, args, result)
+            if let Some(Scope::Tape(t)) | Some(Scope::Local(t)) = state.active() {
+                explicit_loss(&t, name, args, result)
+            } else {
+                explicit_loss(&Tape::new_in(state.clone()), name, args, result)
+            }
         }
         _ => err(format!("std.autograd has no function `{name}`")),
     }

@@ -4001,6 +4001,54 @@ std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]
 
 A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. Available in every build except `telvax-lite`; tokenizers is pure Rust.
 
+#### `std.optim.SGD.new`
+
+```text
+std.optim.SGD.new(learning_rate: Float, momentum: Float = 0.0) -> Optimizer
+```
+
+Stochastic gradient descent, with optional momentum kept in the optimizer.
+
+#### `std.optim.Adam.new`
+
+```text
+std.optim.Adam.new(learning_rate: Float, beta1: Float = 0.9, beta2: Float = 0.999, epsilon: Float = 1e-8) -> Optimizer
+```
+
+Bias-corrected Adam with persistent moment slots.
+
+#### `std.optim.LinearWarmup.new`
+
+```text
+std.optim.LinearWarmup.new(warmup_steps: Int, start_factor: Float = 0.0) -> Schedule
+```
+
+Linear warmup multiplier from `start_factor` to 1.0 over `warmup_steps` steps.
+
+#### `std.optim.step`
+
+```text
+std.optim.step(optimizer: Optimizer, tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport
+```
+
+Applies one update to the watched variables with gradients on `tape`. `t` is the 0-based step index required when a schedule is attached; `accumulator` gates the step until its microsteps are complete.
+
+#### `std.optim.clip_grad_norm`
+
+```text
+std.optim.clip_grad_norm(tape: Tape, max_norm: Float, eps: Float = 1e-6) -> Float
+```
+
+Returns the pre-clip L2 norm of the gradients (pairwise-128 reduction) and scales every gradient by `min(1, max_norm / (norm + eps))`.
+
+#### `std.optim.clip_grad_value`
+
+```text
+std.optim.clip_grad_value(tape: Tape, max_value: Float) -> None
+```
+
+Clamps every gradient element to `[-max_value, max_value]`.
+
 #### `std.autograd.Tape.new`
 
 ```text
@@ -4504,6 +4552,39 @@ Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything l
 | `width() -> Int` | The number of features in the produced vector. |
 | `target() -> Text` | The name of the target column, if one was given when fitting. |
 
+### `std.optim.AdamW`
+
+An `AdamW` optimizer with FP32 slots, also accepted by `std.lora.Trainer.new` (RFC 0053).
+
+| Method | What it does |
+|---|---|
+| `step(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport | () -> Int` | Applies one autograd update; with no arguments gives the update count of the native `AdamW` helper. |
+| `set_schedule(schedule: Schedule) -> None` | Attaches an LR schedule to the optimizer. |
+| `state() -> Map[Text, Tensor[f32, ...]]` | A flat map of FP32 moment, master-weight and step slots, suitable for saving. |
+| `load_state(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]` | Restores saved slots, checking their shapes against the watched parameters. |
+
+### `std.optim.Optimizer`
+
+Made by `std.optim.SGD.new`, `Adam.new` or `AdamW.new`: holds persistent moment and FP32 master slots keyed by parameter name.
+
+| Method | What it does |
+|---|---|
+| `set_schedule(schedule: Schedule) -> None` | Attaches an LR schedule to the optimizer. |
+| `state() -> Map[Text, Tensor[f32, ...]]` | A flat map of FP32 moment, master-weight and step slots, suitable for saving. |
+| `load_state(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]` | Restores saved slots, checking their shapes against the watched parameters. |
+| `step(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport` | Applies the gradients recorded on the tape to its parameters. AdamW keeps its moments and FP32 master slots in the optimizer. |
+
+### `std.optim.StepReport`
+
+Returned by `std.optim.step`: the step index, learning rate, pre-clip gradient norm and overflow flag.
+
+| Method | What it does |
+|---|---|
+| `step() -> Int` | The 1-based optimizer update count. |
+| `lr() -> Float` | The learning rate used by this step. |
+| `grad_norm() -> Float` | The pre-clip L2 norm of the gradients. |
+| `overflow() -> Bool` | Whether a gradient overflow was detected. |
+
 ### `std.autograd.Tape`
 
 Made by `std.autograd.Tape.new()`: a dynamic multi-call reverse-mode recording over differentiable `std.tensor` operations.
@@ -4571,7 +4652,10 @@ Either `std.nn.SGD` or `std.nn.Adam`; both have `step(tape)`.
 
 | Method | What it does |
 |---|---|
-| `step(tape: Tape) -> None` | Applies the gradients recorded on the tape to its parameters. Adam keeps its moments in the optimizer. |
+| `set_schedule(schedule: Schedule) -> None` | Attaches an LR schedule to the optimizer. |
+| `state() -> Map[Text, Tensor[f32, ...]]` | A flat map of FP32 moment, master-weight and step slots, suitable for saving. |
+| `load_state(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]` | Restores saved slots, checking their shapes against the watched parameters. |
+| `step(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport` | Applies the gradients recorded on the tape to its parameters. AdamW keeps its moments and FP32 master slots in the optimizer. |
 
 ### `std.ml.GBDT`
 
@@ -4850,14 +4934,6 @@ Blockwise NF4 codes, absmax and optional double quantization made by `std.quanti
 | `block_size() -> Int` | The NF4 absmax block size. |
 | `double_quant() -> Bool` | Whether absmax double quantization is enabled. |
 
-### `std.optim.AdamW`
-
-AdamW optimizer with FP32 momentum, variance and master-weight slots.
-
-| Method | What it does |
-|---|---|
-| `step() -> Int` | The number of AdamW updates applied. |
-
 ### `std.optim.Schedule`
 
 A cosine learning-rate schedule with warmup made by `std.optim.CosineSchedule::new`.
@@ -4865,11 +4941,16 @@ A cosine learning-rate schedule with warmup made by `std.optim.CosineSchedule::n
 | Method | What it does |
 |---|---|
 | `lr() -> Float` | The learning rate at the current schedule step. |
-| `step() -> Int` | The current schedule step. |
+| `step(t: Int) -> Float` | The learning-rate multiplier at 0-based step `t`. |
 
 ### `std.optim.Accumulator`
 
 Averages gradients over several micro-batches before an optimizer step.
+
+| Method | What it does |
+|---|---|
+| `backward(tape: Tape, loss: Tensor[d, ...]) -> None` | Calls `backward` with `accumulate = true` and `scale = 1 / microsteps` and counts one call. |
+| `ready() -> Bool` | Whether all `microsteps` backward calls have been made. |
 
 ### `std.data.Dataset`
 

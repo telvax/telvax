@@ -2130,6 +2130,37 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) -> Result[Float, Text]",
         "A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.",
     ),
+    // ---- std.optim (RFC 0051, #624)
+    f(
+        "std::optim::SGD::new",
+        "std.optim.SGD.new(learning_rate: Float, momentum: Float = 0.0) -> Optimizer",
+        "Stochastic gradient descent, with optional momentum kept in the optimizer.",
+    ),
+    f(
+        "std::optim::Adam::new",
+        "std.optim.Adam.new(learning_rate: Float, beta1: Float = 0.9, beta2: Float = 0.999, epsilon: Float = 1e-8) -> Optimizer",
+        "Bias-corrected Adam with persistent moment slots.",
+    ),
+    f(
+        "std::optim::LinearWarmup::new",
+        "std.optim.LinearWarmup.new(warmup_steps: Int, start_factor: Float = 0.0) -> Schedule",
+        "Linear warmup multiplier from `start_factor` to 1.0 over `warmup_steps` steps.",
+    ),
+    f(
+        "std::optim::step",
+        "std.optim.step(optimizer: Optimizer, tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport",
+        "Applies one update to the watched variables with gradients on `tape`. `t` is the 0-based step index required when a schedule is attached; `accumulator` gates the step until its microsteps are complete.",
+    ),
+    f(
+        "std::optim::clip_grad_norm",
+        "std.optim.clip_grad_norm(tape: Tape, max_norm: Float, eps: Float = 1e-6) -> Float",
+        "Returns the pre-clip L2 norm of the gradients (pairwise-128 reduction) and scales every gradient by `min(1, max_norm / (norm + eps))`.",
+    ),
+    f(
+        "std::optim::clip_grad_value",
+        "std.optim.clip_grad_value(tape: Tape, max_value: Float) -> None",
+        "Clamps every gradient element to `[-max_value, max_value]`.",
+    ),
     // ---- std.autograd (RFC 0051, #623)
     f(
         "std::autograd::Tape::new",
@@ -2852,6 +2883,18 @@ pub const TYPES: &[(&str, &str)] = &[
         "Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything learned from the training rows that turns a row into the input of a model. Because it is one value, the same scaling and encoding go wherever the model goes: an endpoint calls `transform` on its request, so a prediction cannot skip the preprocessing. `transform` gives the columns in the order of `names()`: the numeric ones, then one per class of each categorical one (`region=north`). A class not seen in training gives zeros, as scikit-learn's `OneHotEncoder(handle_unknown=\"ignore\")`.",
     ),
     (
+        "std::optim::AdamW",
+        "An `AdamW` optimizer with FP32 slots, also accepted by `std.lora.Trainer.new` (RFC 0053).",
+    ),
+    (
+        "std::optim::Optimizer",
+        "Made by `std.optim.SGD.new`, `Adam.new` or `AdamW.new`: holds persistent moment and FP32 master slots keyed by parameter name.",
+    ),
+    (
+        "std::optim::StepReport",
+        "Returned by `std.optim.step`: the step index, learning rate, pre-clip gradient norm and overflow flag.",
+    ),
+    (
         "std::autograd::Tape",
         "Made by `std.autograd.Tape.new()`: a dynamic multi-call reverse-mode recording over differentiable `std.tensor` operations.",
     ),
@@ -2982,10 +3025,6 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::quantization::QuantizedTensor",
         "Blockwise NF4 codes, absmax and optional double quantization made by `std.quantization.quantize_nf4`.",
-    ),
-    (
-        "std::optim::AdamW",
-        "AdamW optimizer with FP32 momentum, variance and master-weight slots.",
     ),
     (
         "std::optim::Schedule",
@@ -3124,22 +3163,10 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The 4×u64 xoshiro256** state for checkpoints.",
     ),
     (
-        "AdamW",
-        "step",
-        "() -> Int",
-        "The number of AdamW updates applied.",
-    ),
-    (
         "Schedule",
         "lr",
         "() -> Float",
         "The learning rate at the current schedule step.",
-    ),
-    (
-        "Schedule",
-        "step",
-        "() -> Int",
-        "The current schedule step.",
     ),
     (
         "QuantizedTensor",
@@ -3622,6 +3649,66 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The name of the target column, if one was given when fitting.",
     ),
     (
+        "Optimizer",
+        "set_schedule",
+        "(schedule: Schedule) -> None",
+        "Attaches an LR schedule to the optimizer.",
+    ),
+    (
+        "Optimizer",
+        "state",
+        "() -> Map[Text, Tensor[f32, ...]]",
+        "A flat map of FP32 moment, master-weight and step slots, suitable for saving.",
+    ),
+    (
+        "Optimizer",
+        "load_state",
+        "(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]",
+        "Restores saved slots, checking their shapes against the watched parameters.",
+    ),
+    (
+        "Schedule",
+        "step",
+        "(t: Int) -> Float",
+        "The learning-rate multiplier at 0-based step `t`.",
+    ),
+    (
+        "Accumulator",
+        "backward",
+        "(tape: Tape, loss: Tensor[d, ...]) -> None",
+        "Calls `backward` with `accumulate = true` and `scale = 1 / microsteps` and counts one call.",
+    ),
+    (
+        "Accumulator",
+        "ready",
+        "() -> Bool",
+        "Whether all `microsteps` backward calls have been made.",
+    ),
+    (
+        "StepReport",
+        "step",
+        "() -> Int",
+        "The 1-based optimizer update count.",
+    ),
+    (
+        "StepReport",
+        "lr",
+        "() -> Float",
+        "The learning rate used by this step.",
+    ),
+    (
+        "StepReport",
+        "grad_norm",
+        "() -> Float",
+        "The pre-clip L2 norm of the gradients.",
+    ),
+    (
+        "StepReport",
+        "overflow",
+        "() -> Bool",
+        "Whether a gradient overflow was detected.",
+    ),
+    (
         "Tape",
         "bind",
         "(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]",
@@ -3688,10 +3775,34 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The gradient of a parameter by name. The function forms `std.nn.grad` and `std.autograd.grad` also check the annotated shape.",
     ),
     (
+        "AdamW",
+        "step",
+        "(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport | () -> Int",
+        "Applies one autograd update; with no arguments gives the update count of the native `AdamW` helper.",
+    ),
+    (
+        "AdamW",
+        "set_schedule",
+        "(schedule: Schedule) -> None",
+        "Attaches an LR schedule to the optimizer.",
+    ),
+    (
+        "AdamW",
+        "state",
+        "() -> Map[Text, Tensor[f32, ...]]",
+        "A flat map of FP32 moment, master-weight and step slots, suitable for saving.",
+    ),
+    (
+        "AdamW",
+        "load_state",
+        "(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]",
+        "Restores saved slots, checking their shapes against the watched parameters.",
+    ),
+    (
         "Optimizer",
         "step",
-        "(tape: Tape) -> None",
-        "Applies the gradients recorded on the tape to its parameters. Adam keeps its moments in the optimizer.",
+        "(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport",
+        "Applies the gradients recorded on the tape to its parameters. AdamW keeps its moments and FP32 master slots in the optimizer.",
     ),
     (
         "GBDT",
