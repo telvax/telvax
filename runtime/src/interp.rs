@@ -37,6 +37,8 @@ pub enum Device {
     /// A GPU through `wgpu` (needs the `gpu` feature). Results agree with the CPU path to
     /// single-precision tolerance, not bit for bit.
     Gpu,
+    /// NVIDIA CUDA through the dynamic driver/cuBLASLt launcher (needs the `cuda` feature).
+    Cuda,
 }
 
 /// Runs `std.dist.map` somewhere other than the calling thread: other processes, other machines,
@@ -659,6 +661,7 @@ impl Interp {
         let v = match device {
             Device::Cpu => 0,
             Device::Gpu => 1,
+            Device::Cuda => 2,
         };
         self.device.store(v, std::sync::atomic::Ordering::Relaxed);
     }
@@ -666,6 +669,7 @@ impl Interp {
     pub(crate) fn device(&self) -> Device {
         match self.device.load(std::sync::atomic::Ordering::Relaxed) {
             1 => Device::Gpu,
+            2 => Device::Cuda,
             _ => Device::Cpu,
         }
     }

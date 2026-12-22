@@ -130,14 +130,22 @@ fn mm(t: Tensor[f32, 256, 256]) -> Tensor[f32, 256, 256]:
     let m = match i
         .call(
             "load",
-            vec![Value::str(model.to_string_lossy()), Value::str(provider.clone())],
+            vec![
+                Value::str(model.to_string_lossy()),
+                Value::str(provider.clone()),
+            ],
         )
         .expect("std.onnx.load call")
     {
         Value::Ok(v) => *v,
         other => panic!("std.onnx.load({provider}) failed: {other:?}"),
     };
-    let arg = || vec![Value::Tensor(Arc::new(TensorVal::from_f32(vec![n, n], a.to_vec())))];
+    let arg = || {
+        vec![Value::Tensor(Arc::new(TensorVal::from_f32(
+            vec![n, n],
+            a.to_vec(),
+        )))]
+    };
 
     let t0 = Instant::now();
     let host = match i.call("mm", arg()).expect("interpreter mm call") {
@@ -169,9 +177,18 @@ fn mm(t: Tensor[f32, 256, 256]) -> Tensor[f32, 256, 256]:
     };
 
     let worst = |x: &[f32], y: &[f32]| {
-        x.iter().zip(y).map(|(p, q)| (p - q).abs()).fold(0.0f32, f32::max)
+        x.iter()
+            .zip(y)
+            .map(|(p, q)| (p - q).abs())
+            .fold(0.0f32, f32::max)
     };
     println!("std.onnx ({provider}) mm: {onnx_ms:.2} ms");
-    println!("  interpreter mm:       {host_ms:.2} ms, max diff vs std.onnx: {:.3e}", worst(&host, &onnx));
-    println!("  device mm:            {device_ms:.2} ms, max diff vs std.onnx: {:.3e}", worst(&device, &onnx));
+    println!(
+        "  interpreter mm:       {host_ms:.2} ms, max diff vs std.onnx: {:.3e}",
+        worst(&host, &onnx)
+    );
+    println!(
+        "  device mm:            {device_ms:.2} ms, max diff vs std.onnx: {:.3e}",
+        worst(&device, &onnx)
+    );
 }

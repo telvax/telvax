@@ -184,7 +184,10 @@ fn scalar_call(csv: &Path, op: &str, result: &str) -> *mut std::ffi::c_void {
 #[test]
 fn nullable_scalar_crosses_the_abi_with_a_null_flag() {
     let (dir, _) = fixture();
-    let csv = dir.parent().unwrap().join(format!("{}-nulls.csv", dir.file_name().unwrap().to_string_lossy()));
+    let csv = dir.parent().unwrap().join(format!(
+        "{}-nulls.csv",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
     std::fs::write(&csv, "id,units\n1,\n2,\n").unwrap();
 
     unsafe {
@@ -193,7 +196,10 @@ fn nullable_scalar_crosses_the_abi_with_a_null_flag() {
         assert_eq!(telvax_runtime::native_table::tv_nt_is_null(h), 1);
         telvax_runtime::native_table::tv_nt_drop(h);
 
-        let csv_ok = dir.parent().unwrap().join(format!("{}-values.csv", dir.file_name().unwrap().to_string_lossy()));
+        let csv_ok = dir.parent().unwrap().join(format!(
+            "{}-values.csv",
+            dir.file_name().unwrap().to_string_lossy()
+        ));
         std::fs::write(&csv_ok, "id,units\n1,4\n2,6\n").unwrap();
         let h = scalar_call(&csv_ok, "sum", "#int?");
         assert!(!h.is_null());

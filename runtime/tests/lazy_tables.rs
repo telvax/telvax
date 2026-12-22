@@ -125,13 +125,19 @@ fn transform_chains_are_lazy_and_keep_the_row_type() {
     let lazy = call(&i, "lazy", vec![Value::str(path.as_str())]);
     let want = text(call(&i, "names", vec![eager]));
     assert_eq!(want.len(), 2, "{want:?}");
-    assert!(want[0].contains("north") && want[0].contains("2026-01-01"), "{want:?}");
+    assert!(
+        want[0].contains("north") && want[0].contains("2026-01-01"),
+        "{want:?}"
+    );
     assert_eq!(text(call(&i, "names", vec![lazy.clone()])), want);
     // The receiver is unchanged by a transform: it can be read again.
     assert_eq!(text(call(&i, "rows", vec![lazy.clone()])).len(), 3);
     let changed = text(call(&i, "changed", vec![lazy]));
     assert_eq!(changed.len(), 1, "{changed:?}");
-    assert!(changed[0].contains("id=12") && changed[0].contains("40.0"), "{changed:?}");
+    assert!(
+        changed[0].contains("id=12") && changed[0].contains("40.0"),
+        "{changed:?}"
+    );
 }
 
 #[test]
@@ -170,11 +176,7 @@ fn lazy_parquet_matches_eager() {
     let path = small();
     let pq = scratch("small.parquet");
     let eager = call(&i, "eager", vec![Value::str(path.as_str())]);
-    call(
-        &i,
-        "save_pq",
-        vec![eager.clone(), Value::str(pq.as_str())],
-    );
+    call(&i, "save_pq", vec![eager.clone(), Value::str(pq.as_str())]);
     let lazy = call(&i, "lazy_pq", vec![Value::str(pq.as_str())]);
     assert_eq!(
         text(call(&i, "rows", vec![eager])),

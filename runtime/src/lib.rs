@@ -10,6 +10,8 @@ mod autograd;
 mod bytes;
 mod caps;
 pub mod checkpoint;
+#[cfg(feature = "cuda")]
+pub mod cuda;
 pub mod data;
 pub mod debug;
 #[cfg(feature = "gpu")]

@@ -353,11 +353,27 @@ pub fn attach_cluster(
     Ok(())
 }
 
-/// Splits `--device cpu|gpu` out of `args`.
+#[cfg(feature = "cuda")]
+fn cuda_device() -> Result<telvax_runtime::Device, CliError> {
+    Ok(telvax_runtime::Device::Cuda)
+}
+
+#[cfg(not(feature = "cuda"))]
+fn cuda_device() -> Result<telvax_runtime::Device, CliError> {
+    failed(
+        "CUDA (--device cuda) is not enabled in this build; rebuild with `cargo build --features cuda`",
+    )
+}
+
+/// Splits `--device cpu|gpu|cuda` out of `args`.
 pub fn take_device<'a>(
     args: &[&'a str],
 ) -> Result<(telvax_runtime::Device, Vec<&'a str>), CliError> {
-    let mut device = telvax_runtime::Device::Cpu;
+    let mut device = match std::env::var("TELVAX_DEVICE").as_deref() {
+        Ok("cuda") => cuda_device()?,
+        Ok("gpu") => telvax_runtime::Device::Gpu,
+        _ => telvax_runtime::Device::Cpu,
+    };
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -365,9 +381,10 @@ pub fn take_device<'a>(
             device = match it.next().copied() {
                 Some("gpu") => telvax_runtime::Device::Gpu,
                 Some("cpu") => telvax_runtime::Device::Cpu,
+                Some("cuda") => cuda_device()?,
                 other => {
                     return failed(format!(
-                        "--device takes `cpu` or `gpu`, not {}",
+                        "--device takes `cpu`, `gpu` or `cuda`, not {}",
                         other.unwrap_or("nothing")
                     ));
                 }

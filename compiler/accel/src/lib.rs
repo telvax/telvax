@@ -21,7 +21,7 @@ pub use stablehlo::{StableHlo, stablehlo};
 #[cfg(feature = "llvm")]
 mod ptx;
 #[cfg(feature = "llvm")]
-pub use ptx::{Ptx, ptx, used_ops};
+pub use ptx::{Ptx, all_kernels, all_ptx, ptx, used_ops};
 
 /// Names of the `std.tensor` operations a program calls, in first-use order.
 pub fn tensor_ops(program: &telvax_hir::hir::Program) -> Vec<String> {

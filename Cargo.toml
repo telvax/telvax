@@ -24,6 +24,9 @@ members = [
     "tools/linter",
     "tools/cluster",
     "tools/package-manager",
+    "tools/cuda-standin/common",
+    "tools/cuda-standin/driver",
+    "tools/cuda-standin/blas",
     "playground",
 ]
 

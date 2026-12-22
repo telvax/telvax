@@ -20,3 +20,8 @@ serde_json = "1"
 [features]
 # Run the device-kernel benchmark against the GPU runtime (Vulkan/Metal/DirectX).
 gpu = ["telvax_runtime/gpu"]
+
+[[bin]]
+name = "device_kernels"
+path = "src/bin/device_kernels.rs"
+required-features = ["gpu"]
