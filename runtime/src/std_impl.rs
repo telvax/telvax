@@ -4112,7 +4112,12 @@ pub(crate) fn call_method(
         Value::Native(Native::Opt(_))
         | Value::Native(Native::Schedule(_))
         | Value::Native(Native::Accumulator(_))
-        | Value::Native(Native::StepReport(_)) => crate::optim::method(receiver, name, &args),
+        | Value::Native(Native::StepReport(_)) => crate::optim::method(
+            interp.expect("optim methods need an interpreter"),
+            receiver,
+            name,
+            &args,
+        ),
         Value::Native(Native::Gbdt(_)) => return crate::gbdt::method(receiver, name, &args),
         Value::Native(Native::LogisticSGDModel(_)) => {
             return crate::sgd::method(receiver, name, &args);
