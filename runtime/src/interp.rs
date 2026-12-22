@@ -1556,6 +1556,26 @@ impl Interp {
     fn eval_mutation_and_loops(&self, e: &hir::Expr, ctx: &mut Ctx) -> Eval {
         match &e.kind {
             ExprKind::Assign { place, value } => {
+                if let Some(rhs) = append_rhs(place, value) {
+                    let v = self.eval(rhs, ctx)?;
+                    let appended = ctx
+                        .env
+                        .get(&place.local)
+                        .is_some_and(|current| try_in_place_append(current, &v));
+                    if appended {
+                        return Ok(Value::Unit);
+                    }
+                    if let Some(current) = ctx.env.get(&place.local).cloned() {
+                        let joined = crate::std_impl::call_function(
+                            self,
+                            "std::iter::concat",
+                            vec![current, v].into(),
+                            &e.ty,
+                        )?;
+                        ctx.env.insert(place.local, joined);
+                        return Ok(Value::Unit);
+                    }
+                }
                 // Order: the value, then the place's index expressions left to right.
                 let v = self.eval(value, ctx)?;
                 let mut steps = Vec::with_capacity(place.projs.len());
@@ -1820,7 +1840,9 @@ impl Interp {
             }
             ExprKind::Field { base, name } => match self.eval(base, ctx)? {
                 Value::Table(t) => Ok(t.column(name)?),
-                Value::LazyTable(l) => Ok(crate::table::force_table(self, l.as_ref())?.column(name)?),
+                Value::LazyTable(l) => {
+                    Ok(crate::table::force_table(self, l.as_ref())?.column(name)?)
+                }
                 Value::Struct(s) => s
                     .fields
                     .iter()
@@ -2256,6 +2278,44 @@ impl Interp {
                 r.type_name()
             )),
         }
+    }
+}
+
+/// `local = local + rhs`: returns `rhs` when appending to the local's `Vec` in place is
+/// equivalent to `std.iter::concat`, so a loop accumulating a list is amortized O(1) rather than
+/// O(n^2). Other list value semantics (immutability, aliasing, element type) are unchanged.
+pub(super) fn append_rhs<'a>(place: &hir::Place, value: &'a hir::Expr) -> Option<&'a hir::Expr> {
+    if !place.projs.is_empty() || !matches!(value.ty, Ty::Vec(_)) {
+        return None;
+    }
+    let is_local = |e: &hir::Expr| matches!(&e.kind, ExprKind::Local(id) if *id == place.local);
+    match &value.kind {
+        ExprKind::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } if is_local(lhs) => Some(rhs.as_ref()),
+        // The checker lowers `List + List` to `std::iter::concat`.
+        ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Extern(p) if p.joined() == "std::iter::concat")
+                && args.len() == 2
+                && is_local(&args[0]) =>
+        {
+            Some(&args[1])
+        }
+        _ => None,
+    }
+}
+
+/// Try to append `rhs` into `local`'s unique `VecVal`. Returns false when the vector is shared,
+/// so the caller must take the ordinary copy-on-concat path.
+pub(super) fn try_in_place_append(local: &Value, rhs: &Value) -> bool {
+    match (local, rhs) {
+        (Value::Vec(a), Value::Vec(b)) => {
+            let items = b.snapshot();
+            crate::value::VecVal::try_append_in_place(a, &items)
+        }
+        _ => false,
     }
 }
 

@@ -488,10 +488,58 @@ fn matching(it: &Interp, scrutinee: &hir::Expr, arms: &[hir::Arm]) -> Code {
 }
 
 fn assign(it: &Interp, place: &hir::Place, value: &hir::Expr) -> Code {
+    let append_items = super::append_rhs(place, value)
+        .filter(|rhs| matches!(rhs.kind, ExprKind::Array(_)))
+        .map(|rhs| match &rhs.kind {
+            ExprKind::Array(items) => items.iter().map(|e| expr(it, e)).collect::<Vec<_>>(),
+            _ => unreachable!(),
+        });
+    let append = super::append_rhs(place, value).map(|e| expr(it, e));
+    let result_ty = value.ty.clone();
     let value = expr(it, value);
     let (local, name) = (place.local, place.name.clone());
     if place.projs.is_empty() {
         return Box::new(move |it, ctx| {
+            if let Some(items) = &append_items {
+                let mut vals = Vec::with_capacity(items.len());
+                for item in items {
+                    vals.push(item(it, ctx)?);
+                }
+                let current = ctx.env.get(&local).ok_or_else(|| {
+                    Ctrl::Fail(RuntimeError::new(format!("unbound variable `{name}`")))
+                })?;
+                if let Value::Vec(a) = current
+                    && Arc::strong_count(a) == 1
+                {
+                    let _ = crate::value::VecVal::try_append_owned_in_place(a, vals);
+                    return Ok(Value::Unit);
+                }
+                let joined = std_impl::call_function(
+                    it,
+                    "std::iter::concat",
+                    vec![current.clone(), Value::vec(vals)].into(),
+                    &result_ty,
+                )?;
+                ctx.env.insert(local, joined);
+                return Ok(Value::Unit);
+            }
+            if let Some(rhs) = &append {
+                let v = rhs(it, ctx)?;
+                let current = ctx.env.get(&local).ok_or_else(|| {
+                    Ctrl::Fail(RuntimeError::new(format!("unbound variable `{name}`")))
+                })?;
+                if super::try_in_place_append(current, &v) {
+                    return Ok(Value::Unit);
+                }
+                let joined = std_impl::call_function(
+                    it,
+                    "std::iter::concat",
+                    vec![current.clone(), v].into(),
+                    &result_ty,
+                )?;
+                ctx.env.insert(local, joined);
+                return Ok(Value::Unit);
+            }
             let v = value(it, ctx)?;
             // The place must exist, as for a place with steps.
             if ctx.env.get(&local).is_none() {
@@ -683,6 +731,26 @@ fn call(it: &Interp, e: &hir::Expr, callee: &hir::Expr, list: &[hir::Expr]) -> C
                 });
             }
             let path = path.joined().to_string();
+            if path == "std::math::to_float" {
+                let inner = expr(it, &list[0]);
+                return Box::new(move |it, ctx| {
+                    let v = inner(it, ctx)?;
+                    if it.mocked.load(Relaxed) {
+                        return std_impl::call_function(
+                            it,
+                            "std::math::to_float",
+                            vec![v].into(),
+                            &Ty::Prim(telvax_hir::Prim::F64),
+                        )
+                        .map_err(Ctrl::Fail);
+                    }
+                    match v {
+                        Value::Int(i) => Ok(Value::Float(i as f64)),
+                        Value::Float(x) => Ok(Value::Float(x)),
+                        other => fail(format!("cannot turn {other} into a Float")),
+                    }
+                });
+            }
             Box::new(move |it, ctx| {
                 let values = eval_args(&codes, it, ctx)?;
                 if it.mocked.load(Relaxed)
