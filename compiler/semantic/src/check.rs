@@ -380,6 +380,10 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "transpose"
                     | "reshape"
                     | "to_vec"
+                    | "to_f16"
+                    | "to_bf16"
+                    | "to_f32"
+                    | "to_f64"
             ) =>
         {
             Some("tensor")

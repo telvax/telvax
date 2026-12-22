@@ -103,35 +103,55 @@ impl Writer {
                 json!({ "struct": readable(&s.name), "fields": fields })
             }
             Value::Tensor(t) => {
-                let (dtype, bytes): (&'static str, Vec<u8>) = match t.dtype() {
-                    DataType::Float32 => (
-                        "F32",
-                        t.to_f32_vec()
-                            .iter()
-                            .flat_map(|x| x.to_le_bytes())
-                            .collect(),
-                    ),
-                    DataType::Float64 => (
-                        "F64",
-                        t.to_f64_vec()
-                            .iter()
-                            .flat_map(|x| x.to_le_bytes())
-                            .collect(),
-                    ),
-                    DataType::Int64 => (
-                        "I64",
+                let (dtype, bytes): (&'static str, Vec<u8>) = match t.half {
+                    Some(crate::value::HalfKind::F16) => (
+                        "F16",
                         t.array
-                            .as_primitive::<Int64Type>()
+                            .as_primitive::<arrow::datatypes::UInt16Type>()
                             .values()
                             .iter()
-                            .flat_map(|x| x.to_le_bytes())
+                            .flat_map(|b| b.to_le_bytes())
                             .collect(),
                     ),
-                    other => {
-                        return Err(format!(
-                            "a tensor of {other} cannot be saved yet; f32, Float and Int can"
-                        ));
-                    }
+                    Some(crate::value::HalfKind::BF16) => (
+                        "BF16",
+                        t.array
+                            .as_primitive::<arrow::datatypes::UInt16Type>()
+                            .values()
+                            .iter()
+                            .flat_map(|b| b.to_le_bytes())
+                            .collect(),
+                    ),
+                    None => match t.dtype() {
+                        DataType::Float32 => (
+                            "F32",
+                            t.to_f32_vec()
+                                .iter()
+                                .flat_map(|x| x.to_le_bytes())
+                                .collect(),
+                        ),
+                        DataType::Float64 => (
+                            "F64",
+                            t.to_f64_vec()
+                                .iter()
+                                .flat_map(|x| x.to_le_bytes())
+                                .collect(),
+                        ),
+                        DataType::Int64 => (
+                            "I64",
+                            t.array
+                                .as_primitive::<Int64Type>()
+                                .values()
+                                .iter()
+                                .flat_map(|x| x.to_le_bytes())
+                                .collect(),
+                        ),
+                        other => {
+                            return Err(format!(
+                                "a tensor of {other} cannot be saved yet; f16, bf16, f32, Float and Int can"
+                            ));
+                        }
+                    },
                 };
                 {
                     let name = if at.is_empty() {
@@ -268,6 +288,8 @@ fn type_text(node: &Json, tensors: &BTreeMap<String, (String, Vec<usize>)>) -> S
         "tensor" => match body.as_str().and_then(|n| tensors.get(n)) {
             Some((dtype, shape)) => {
                 let elem = match dtype.as_str() {
+                    "F16" => "f16",
+                    "BF16" => "bf16",
                     "F32" => "f32",
                     "F64" => "Float",
                     _ => "Int",
@@ -384,6 +406,7 @@ fn open(bytes: &[u8]) -> Result<File<'_>, String> {
             return Err(bad(&format!("the tensor `{name}` has no offsets")));
         };
         let size = match dtype.as_str() {
+            "F16" | "BF16" => 2,
             "F32" => 4,
             "F64" | "I64" => 8,
             other => return Err(bad(&format!("the tensor `{name}` is of type `{other}`"))),
@@ -551,6 +574,20 @@ impl Reader<'_, '_> {
                         .zip(shape)
                         .all(|(d, s)| !matches!(s, Dim::Lit(n) if *n as usize != *d));
                 let tensor = match (dtype, &**elem) {
+                    ("F16", Ty::Prim(Prim::F16)) if fits => TensorVal {
+                        shape: dims,
+                        array: Arc::new(arrow::array::UInt16Array::from(
+                            le::<2>(bytes).map(u16::from_le_bytes).collect::<Vec<_>>(),
+                        )),
+                        half: Some(crate::value::HalfKind::F16),
+                    },
+                    ("BF16", Ty::Prim(Prim::BF16)) if fits => TensorVal {
+                        shape: dims,
+                        array: Arc::new(arrow::array::UInt16Array::from(
+                            le::<2>(bytes).map(u16::from_le_bytes).collect::<Vec<_>>(),
+                        )),
+                        half: Some(crate::value::HalfKind::BF16),
+                    },
                     ("F32", Ty::Prim(Prim::F32)) if fits => {
                         TensorVal::from_f32(dims, le::<4>(bytes).map(f32::from_le_bytes).collect())
                     }

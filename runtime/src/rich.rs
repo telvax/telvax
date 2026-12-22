@@ -64,14 +64,35 @@ pub fn html(v: &Value) -> Option<String> {
             ));
             Some(out)
         }
-        Value::Tensor(t) => Some(tensor(&t.shape, &t.array)),
+        Value::Tensor(t) => {
+            if let Some(h) = t.half {
+                let label = match h {
+                    crate::value::HalfKind::F16 => "f16",
+                    crate::value::HalfKind::BF16 => "bf16",
+                };
+                let data = t.to_f64_vec();
+                let arr: ArrayRef = std::sync::Arc::new(arrow::array::Float64Array::from(data));
+                Some(tensor_with_title(
+                    &t.shape,
+                    &arr,
+                    &format!("Tensor {label}"),
+                ))
+            } else {
+                Some(tensor(&t.shape, &t.array))
+            }
+        }
         _ => None,
     }
 }
 
 fn tensor(shape: &[usize], array: &ArrayRef) -> String {
+    let title_base = format!("{}", array.data_type());
+    tensor_with_title(shape, array, &title_base)
+}
+
+fn tensor_with_title(shape: &[usize], array: &ArrayRef, base: &str) -> String {
     let dims: Vec<String> = shape.iter().map(|d| d.to_string()).collect();
-    let title = format!("Tensor {} [{}]", array.data_type(), dims.join(", "));
+    let title = format!("Tensor {} [{}]", base, dims.join(", "));
     let options = FormatOptions::default();
     let Ok(f) = ArrayFormatter::try_new(array.as_ref(), &options) else {
         return format!("<p>{}</p>", escape(&title));

@@ -1,19 +1,27 @@
 //! Arrow-backed tensors and the `std.tensor` operations.
 //!
 //! A tensor is a flat Arrow array plus a shape, so tables, Parquet files and Python buffers can
-//! share the same memory. Arithmetic is carried out in `f64` and rounded back to the tensor's own
-//! element type: for `+ - * /` that gives exactly the result of native `f32` arithmetic.
+//! share the same memory. Half precision (`f16`, `bf16`) is stored as packed 16-bit little-endian
+//! bits in a `UInt16Array` tagged with [`HalfKind`].
+//!
+//! Accumulation follows RFC 0050 (#635) and RFC 0048 (#619/#620): contiguous blocks of 128 values
+//! summed in ascending index order, pairwise-combined block totals. The accumulator is `f32`
+//! unless an input is `f64`, in which case it is `f64`. Half-precision arithmetic converts to
+//! `f32` for computation and rounds once on storage. No FMA contraction or fast-math reassociation.
 
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, Float32Array, Float64Array};
+use arrow::array::{Array, ArrayRef, Float32Array, Float64Array, UInt16Array};
 use arrow::compute::cast;
 use arrow::datatypes::DataType;
+use half::{bf16, f16};
 use telvax_hir::{Dim, Prim, Ty};
 
-use crate::accum::{pairwise_dot_strided, pairwise_sum};
+use crate::accum::{
+    pairwise_dot, pairwise_dot_strided, pairwise_sum, stable_sigmoid, stable_sigmoid_f32,
+};
 use crate::interp::RuntimeError;
-use crate::value::{TensorVal, Value};
+use crate::value::{HalfKind, TensorVal, Value};
 
 type Res = Result<Value, RuntimeError>;
 
@@ -21,11 +29,201 @@ fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
     Err(RuntimeError::new(msg))
 }
 
+/// Element type of a tensor value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DType {
+    F16,
+    BF16,
+    F32,
+    F64,
+    I32,
+    I64,
+}
+
+impl DType {
+    fn from_prim(p: Prim) -> Option<Self> {
+        Some(match p {
+            Prim::F16 => Self::F16,
+            Prim::BF16 => Self::BF16,
+            Prim::F32 => Self::F32,
+            Prim::F64 => Self::F64,
+            Prim::I32 => Self::I32,
+            Prim::I64 => Self::I64,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::BF16 => "bf16",
+            Self::F32 => "f32",
+            Self::F64 => "Float",
+            Self::I32 => "i32",
+            Self::I64 => "Int",
+        }
+    }
+
+    fn from_tensor(t: &TensorVal) -> Result<Self, RuntimeError> {
+        if let Some(h) = t.half {
+            return Ok(match h {
+                HalfKind::F16 => Self::F16,
+                HalfKind::BF16 => Self::BF16,
+            });
+        }
+        match t.dtype() {
+            DataType::Float32 => Ok(Self::F32),
+            DataType::Float64 => Ok(Self::F64),
+            DataType::Int32 => Ok(Self::I32),
+            DataType::Int64 => Ok(Self::I64),
+            other => err(format!("unsupported tensor element type {other}")),
+        }
+    }
+
+    fn is_float(self) -> bool {
+        matches!(self, Self::F16 | Self::BF16 | Self::F32 | Self::F64)
+    }
+
+    /// `f64` when any input is `f64`, otherwise `f32` (RFC 0048 section 2).
+    fn acc(self) -> DType {
+        if self == Self::F64 {
+            Self::F64
+        } else {
+            Self::F32
+        }
+    }
+}
+
+/// Result element type of an elementwise binary op (RFC 0048 section 2).
+fn promote(path: &str, a: &TensorVal, b: &TensorVal) -> Result<DType, RuntimeError> {
+    let (da, db) = (DType::from_tensor(a)?, DType::from_tensor(b)?);
+    let shape_a = format!(
+        "Tensor[{}, {}]",
+        da.name(),
+        a.shape
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let shape_b = format!(
+        "Tensor[{}, {}]",
+        db.name(),
+        b.shape
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let bad = || {
+        RuntimeError::new(format!(
+            "{path}: cannot combine {shape_a} and {shape_b}; convert both to f32 first"
+        ))
+    };
+    match (da, db) {
+        (DType::F16, DType::F16) => Ok(DType::F16),
+        (DType::BF16, DType::BF16) => Ok(DType::BF16),
+        (DType::F16, DType::BF16) | (DType::BF16, DType::F16) => Ok(DType::F32),
+        (DType::F32, DType::F16 | DType::BF16 | DType::F32)
+        | (DType::F16 | DType::BF16, DType::F32) => Ok(DType::F32),
+        (DType::F64, x) | (x, DType::F64) if x.is_float() => Ok(DType::F64),
+        _ => Err(bad()),
+    }
+}
+
+/// Accumulator buffer: `f32` for `f16`/`bf16`/`f32`, `f64` if any input was `f64`.
+enum AccBuf {
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+}
+
+impl AccBuf {
+    fn from_tensor(t: &TensorVal, acc: DType) -> Self {
+        match acc {
+            DType::F64 => Self::F64(t.to_f64_vec()),
+            _ => Self::F32(t.to_f32_vec()),
+        }
+    }
+
+    /// Round the accumulated values once into the output element type.
+    fn into_value(self, shape: Vec<usize>, out: DType) -> Value {
+        let t = match (self, out) {
+            (Self::F32(v), DType::F16) => TensorVal::from_f16(shape, v),
+            (Self::F32(v), DType::BF16) => TensorVal::from_bf16(shape, v),
+            (Self::F32(v), DType::F32) => TensorVal::from_f32(shape, v),
+            (Self::F32(v), DType::F64) => {
+                TensorVal::from_f64(shape, v.into_iter().map(f64::from).collect())
+            }
+            (Self::F64(v), DType::F16) => {
+                TensorVal::from_f16(shape, v.into_iter().map(|x| x as f32).collect())
+            }
+            (Self::F64(v), DType::BF16) => {
+                TensorVal::from_bf16(shape, v.into_iter().map(|x| x as f32).collect())
+            }
+            (Self::F64(v), DType::F32) => {
+                TensorVal::from_f32(shape, v.into_iter().map(|x| x as f32).collect())
+            }
+            (Self::F64(v), DType::F64) => TensorVal::from_f64(shape, v),
+            (_, other) => panic!("cannot round an accumulator into {other:?}"),
+        };
+        Value::Tensor(Arc::new(t))
+    }
+
+    fn map(self, f32_fn: impl Fn(f32) -> f32, f64_fn: impl Fn(f64) -> f64) -> Self {
+        match self {
+            Self::F32(v) => Self::F32(v.into_iter().map(f32_fn).collect()),
+            Self::F64(v) => Self::F64(v.into_iter().map(f64_fn).collect()),
+        }
+    }
+
+    fn zip(
+        self,
+        other: Self,
+        f32_fn: impl Fn(f32, f32) -> f32,
+        f64_fn: impl Fn(f64, f64) -> f64,
+    ) -> Self {
+        match (self, other) {
+            (Self::F32(a), Self::F32(b)) => {
+                Self::F32(a.into_iter().zip(b).map(|(x, y)| f32_fn(x, y)).collect())
+            }
+            (Self::F64(a), Self::F64(b)) => {
+                Self::F64(a.into_iter().zip(b).map(|(x, y)| f64_fn(x, y)).collect())
+            }
+            _ => unreachable!("accumulator dtypes must match"),
+        }
+    }
+}
+
 impl TensorVal {
+    pub fn from_f16(shape: Vec<usize>, data: Vec<f32>) -> Self {
+        Self {
+            shape,
+            array: Arc::new(UInt16Array::from(
+                data.into_iter()
+                    .map(|x| f16::from_f32(x).to_bits())
+                    .collect::<Vec<_>>(),
+            )),
+            half: Some(HalfKind::F16),
+        }
+    }
+
+    pub fn from_bf16(shape: Vec<usize>, data: Vec<f32>) -> Self {
+        Self {
+            shape,
+            array: Arc::new(UInt16Array::from(
+                data.into_iter()
+                    .map(|x| bf16::from_f32(x).to_bits())
+                    .collect::<Vec<_>>(),
+            )),
+            half: Some(HalfKind::BF16),
+        }
+    }
+
     pub fn from_f32(shape: Vec<usize>, data: Vec<f32>) -> Self {
         Self {
             shape,
             array: Arc::new(Float32Array::from(data)),
+            half: None,
         }
     }
 
@@ -33,6 +231,15 @@ impl TensorVal {
         Self {
             shape,
             array: Arc::new(Float64Array::from(data)),
+            half: None,
+        }
+    }
+
+    pub fn from_i64(shape: Vec<usize>, data: Vec<i64>) -> Self {
+        Self {
+            shape,
+            array: Arc::new(arrow::array::Int64Array::from(data)),
+            half: None,
         }
     }
 
@@ -45,7 +252,11 @@ impl TensorVal {
                 array.len()
             ));
         }
-        Ok(Self { shape, array })
+        Ok(Self {
+            shape,
+            array,
+            half: None,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -61,12 +272,25 @@ impl TensorVal {
         let chunk: usize = rest.iter().product();
         let slice = self.array.slice(i * chunk, chunk);
         if rest.is_empty() {
+            if let Some(h) = self.half {
+                let bits = slice
+                    .as_any()
+                    .downcast_ref::<UInt16Array>()
+                    .expect("half tensor buffer")
+                    .value(0);
+                let x = match h {
+                    HalfKind::F16 => f32::from(f16::from_bits(bits)),
+                    HalfKind::BF16 => f32::from(bf16::from_bits(bits)),
+                };
+                return Ok(Value::Float(f64::from(x)));
+            }
             return crate::table::cell(&slice, 0);
         }
-        Ok(Value::Tensor(Arc::new(TensorVal::from_array(
-            rest.to_vec(),
-            slice,
-        )?)))
+        Ok(Value::Tensor(Arc::new(TensorVal {
+            shape: rest.to_vec(),
+            array: slice,
+            half: self.half,
+        })))
     }
 
     pub fn dtype(&self) -> &DataType {
@@ -89,15 +313,37 @@ impl TensorVal {
             .map(|a| a.values().as_ref())
     }
 
-    /// The elements as `f32`, converting if needed.
+    /// The elements as `f32`, converting half precision exactly.
     pub fn to_f32_vec(&self) -> Vec<f32> {
-        match self.f32_slice() {
-            Some(s) => s.to_vec(),
-            None => self.to_f64_vec().iter().map(|x| *x as f32).collect(),
+        if let Some(h) = self.half {
+            let bits = self
+                .array
+                .as_any()
+                .downcast_ref::<UInt16Array>()
+                .expect("half tensor buffer");
+            return match h {
+                HalfKind::F16 => bits
+                    .values()
+                    .iter()
+                    .map(|b| f32::from(f16::from_bits(*b)))
+                    .collect(),
+                HalfKind::BF16 => bits
+                    .values()
+                    .iter()
+                    .map(|b| f32::from(bf16::from_bits(*b)))
+                    .collect(),
+            };
         }
+        if let Some(s) = self.f32_slice() {
+            return s.to_vec();
+        }
+        self.to_f64_vec().iter().map(|x| *x as f32).collect()
     }
 
     pub fn to_f64_vec(&self) -> Vec<f64> {
+        if self.half.is_some() {
+            return self.to_f32_vec().into_iter().map(f64::from).collect();
+        }
         if let Some(a) = self.array.as_any().downcast_ref::<Float64Array>() {
             return a.values().to_vec();
         }
@@ -114,7 +360,9 @@ impl TensorVal {
 
 impl PartialEq for TensorVal {
     fn eq(&self, other: &Self) -> bool {
-        self.shape == other.shape && self.array.to_data() == other.array.to_data()
+        self.shape == other.shape
+            && self.half == other.half
+            && self.array.to_data() == other.array.to_data()
     }
 }
 
@@ -127,34 +375,26 @@ fn want_tensor(v: &Value) -> Result<&Arc<TensorVal>, RuntimeError> {
 
 fn want_float_tensor(v: &Value) -> Result<&Arc<TensorVal>, RuntimeError> {
     let t = want_tensor(v)?;
-    match t.dtype() {
-        DataType::Float32 | DataType::Float64 => Ok(t),
-        other => err(format!(
-            "this tensor operation needs f32 or f64 elements, found {other}"
-        )),
+    if DType::from_tensor(t)?.is_float() {
+        Ok(t)
+    } else {
+        err(format!(
+            "this tensor operation needs a float tensor, found Tensor[{}]",
+            DType::from_tensor(t)?.name()
+        ))
     }
 }
 
-/// Builds a tensor of `like`'s element type from `f64` data.
-fn rebuild(like: &TensorVal, shape: Vec<usize>, data: Vec<f64>) -> Value {
-    let t = match like.dtype() {
-        DataType::Float32 => {
-            TensorVal::from_f32(shape, data.into_iter().map(|x| x as f32).collect())
-        }
-        _ => TensorVal::from_f64(shape, data),
-    };
-    Value::Tensor(Arc::new(t))
-}
-
-fn scalar(like: &TensorVal, x: f64) -> Value {
-    match like.dtype() {
-        DataType::Float32 => Value::Float(f64::from(x as f32)),
-        _ => Value::Float(x),
+fn want_float_scalar(v: &Value) -> Result<f64, RuntimeError> {
+    match v {
+        Value::Float(x) => Ok(*x),
+        Value::Int(i) => Ok(*i as f64),
+        other => err(format!("expected a number, found {}", other.type_name())),
     }
 }
 
 /// Like `target`, but keeps named dimensions as `None` so `from_vec` can infer them from the buffer.
-fn target_opt(ty: &Ty, what: &str) -> Result<(Vec<Option<usize>>, DataType), RuntimeError> {
+fn target_opt(ty: &Ty, what: &str) -> Result<(Vec<Option<usize>>, DType), RuntimeError> {
     let Ty::Tensor { elem, shape } = ty else {
         return err(format!("`{what}` needs a statically known result type"));
     };
@@ -166,10 +406,11 @@ fn target_opt(ty: &Ty, what: &str) -> Result<(Vec<Option<usize>>, DataType), Run
         })
         .collect();
     let dtype = match &**elem {
-        Ty::Prim(Prim::F32) => DataType::Float32,
-        Ty::Prim(Prim::F64) => DataType::Float64,
-        Ty::Prim(Prim::I32) => DataType::Int32,
-        Ty::Prim(Prim::I64) => DataType::Int64,
+        Ty::Prim(p) => DType::from_prim(*p).ok_or_else(|| {
+            RuntimeError::new(format!(
+                "`{what}`: unsupported tensor element type `{elem}`"
+            ))
+        })?,
         other => {
             return err(format!(
                 "`{what}`: unsupported tensor element type `{other}`"
@@ -180,7 +421,7 @@ fn target_opt(ty: &Ty, what: &str) -> Result<(Vec<Option<usize>>, DataType), Run
 }
 
 /// Shape and element type a result tensor must have, from the checker's static type.
-fn target(ty: &Ty, what: &str) -> Result<(Vec<usize>, DataType), RuntimeError> {
+fn target(ty: &Ty, what: &str) -> Result<(Vec<usize>, DType), RuntimeError> {
     let Ty::Tensor { elem, shape } = ty else {
         return err(format!("`{what}` needs a statically known result type"));
     };
@@ -196,10 +437,11 @@ fn target(ty: &Ty, what: &str) -> Result<(Vec<usize>, DataType), RuntimeError> {
         }
     }
     let dtype = match &**elem {
-        Ty::Prim(Prim::F32) => DataType::Float32,
-        Ty::Prim(Prim::F64) => DataType::Float64,
-        Ty::Prim(Prim::I32) => DataType::Int32,
-        Ty::Prim(Prim::I64) => DataType::Int64,
+        Ty::Prim(p) => DType::from_prim(*p).ok_or_else(|| {
+            RuntimeError::new(format!(
+                "`{what}`: unsupported tensor element type `{elem}`"
+            ))
+        })?,
         other => {
             return err(format!(
                 "`{what}`: unsupported tensor element type `{other}`"
@@ -209,34 +451,55 @@ fn target(ty: &Ty, what: &str) -> Result<(Vec<usize>, DataType), RuntimeError> {
     Ok((dims, dtype))
 }
 
-fn zip(path: &str, a: &TensorVal, b: &TensorVal, f: impl Fn(f64, f64) -> f64) -> Res {
+fn cast_f64_to(shape: Vec<usize>, data: Vec<f64>, dtype: DType) -> Res {
+    let expected: usize = shape.iter().product();
+    if expected != data.len() {
+        return err(format!(
+            "shape {shape:?} needs {expected} elements, the array has {}",
+            data.len()
+        ));
+    }
+    let t = match dtype {
+        DType::F16 => TensorVal::from_f16(shape, data.into_iter().map(|x| x as f32).collect()),
+        DType::BF16 => TensorVal::from_bf16(shape, data.into_iter().map(|x| x as f32).collect()),
+        DType::F32 => TensorVal::from_f32(shape, data.into_iter().map(|x| x as f32).collect()),
+        DType::F64 => TensorVal::from_f64(shape, data),
+        DType::I32 => TensorVal {
+            shape,
+            array: Arc::new(arrow::array::Int32Array::from(
+                data.into_iter().map(|x| x as i32).collect::<Vec<_>>(),
+            )),
+            half: None,
+        },
+        DType::I64 => TensorVal::from_i64(shape, data.into_iter().map(|x| x as i64).collect()),
+    };
+    Ok(Value::Tensor(Arc::new(t)))
+}
+
+fn map(a: &TensorVal, f32_fn: impl Fn(f32) -> f32, f64_fn: impl Fn(f64) -> f64) -> Res {
+    let dtype = DType::from_tensor(a)?;
+    let acc = AccBuf::from_tensor(a, dtype.acc());
+    Ok(acc.map(f32_fn, f64_fn).into_value(a.shape.clone(), dtype))
+}
+
+fn zip(
+    path: &str,
+    a: &TensorVal,
+    b: &TensorVal,
+    f32_fn: impl Fn(f32, f32) -> f32,
+    f64_fn: impl Fn(f64, f64) -> f64,
+) -> Res {
     if a.shape != b.shape {
         return err(format!(
             "{path}: shapes differ: {:?} and {:?}",
             a.shape, b.shape
         ));
     }
-    if a.dtype() != b.dtype() {
-        return err(format!(
-            "{path}: element types differ: {} and {}",
-            a.dtype(),
-            b.dtype()
-        ));
-    }
-    let (x, y) = (a.to_f64_vec(), b.to_f64_vec());
-    Ok(rebuild(
-        a,
-        a.shape.clone(),
-        x.iter().zip(&y).map(|(p, q)| f(*p, *q)).collect(),
-    ))
-}
-
-fn map(a: &TensorVal, f: impl Fn(f64) -> f64) -> Value {
-    rebuild(
-        a,
-        a.shape.clone(),
-        a.to_f64_vec().into_iter().map(f).collect(),
-    )
+    let out_dtype = promote(path, a, b)?;
+    let acc = out_dtype.acc();
+    let (x, y) = (AccBuf::from_tensor(a, acc), AccBuf::from_tensor(b, acc));
+    Ok(x.zip(y, f32_fn, f64_fn)
+        .into_value(a.shape.clone(), out_dtype))
 }
 
 pub(crate) fn call(
@@ -261,14 +524,7 @@ pub(crate) fn call(
         "zeros" => {
             let (shape, dtype) = target(result, path)?;
             let n: usize = shape.iter().product();
-            let array = cast(
-                &(Arc::new(Float64Array::from(vec![0.0; n])) as ArrayRef),
-                &dtype,
-            )
-            .map_err(|e| RuntimeError::new(e.to_string()))?;
-            Ok(Value::Tensor(Arc::new(TensorVal::from_array(
-                shape, array,
-            )?)))
+            cast_f64_to(shape, vec![0.0; n], dtype)
         }
         "from_vec" => {
             let (named_shape, dtype) = target_opt(result, path)?;
@@ -309,11 +565,7 @@ pub(crate) fn call(
                     ));
                 }
             };
-            let array = cast(&(Arc::new(Float64Array::from(data)) as ArrayRef), &dtype)
-                .map_err(|e| RuntimeError::new(e.to_string()))?;
-            Ok(Value::Tensor(Arc::new(TensorVal::from_array(
-                shape, array,
-            )?)))
+            cast_f64_to(shape, data, dtype)
         }
         "from_rows" => {
             let Value::Vec(rows) = &args[0] else {
@@ -361,24 +613,15 @@ pub(crate) fn call(
             // The element type of the checked result, or of the values when the checker could not tell.
             let dtype = match result {
                 Ty::Tensor { elem, .. } => match &**elem {
-                    Ty::Prim(Prim::F32) => DataType::Float32,
-                    Ty::Prim(Prim::I32) => DataType::Int32,
-                    Ty::Prim(Prim::I64) => DataType::Int64,
-                    _ => DataType::Float64,
+                    Ty::Prim(p) => DType::from_prim(*p).unwrap_or(DType::F64),
+                    _ => DType::F64,
                 },
-                _ if float => DataType::Float64,
-                _ => DataType::Int64,
+                _ if float => DType::F64,
+                _ => DType::I64,
             };
-            let array = cast(&(Arc::new(Float64Array::from(data)) as ArrayRef), &dtype)
-                .map_err(|e| RuntimeError::new(e.to_string()))?;
-            Ok(Value::Tensor(Arc::new(TensorVal::from_array(
-                shape, array,
-            )?)))
+            cast_f64_to(shape, data, dtype)
         }
         "stack" => {
-            // One contiguous f32 buffer for all the tensors, so a model can take them as a batch
-            // in a single call. Every tensor keeps its own shape; the new first dimension is the
-            // number of tensors.
             let Value::Vec(items) = &args[0] else {
                 return err("`stack` needs a list of tensors");
             };
@@ -420,22 +663,21 @@ pub(crate) fn call(
             let mut shape = Vec::with_capacity(head.shape.len() + 1);
             shape.push(items.len());
             shape.extend_from_slice(&head.shape);
-            let array = Arc::new(Float32Array::from(data)) as ArrayRef;
-            Ok(Value::Tensor(Arc::new(TensorVal::from_array(
-                shape, array,
-            )?)))
+            Ok(Value::Tensor(Arc::new(TensorVal::from_f32(shape, data))))
         }
         "reshape" => {
             let t = want_tensor(&args[0])?;
             let (shape, _) = target(result, path)?;
-            Ok(Value::Tensor(Arc::new(TensorVal::from_array(
+            Ok(Value::Tensor(Arc::new(TensorVal {
                 shape,
-                t.array.clone(),
-            )?)))
+                array: t.array.clone(),
+                half: t.half,
+            })))
         }
         "to_vec" => {
             let t = want_tensor(&args[0])?;
-            let float = matches!(t.dtype(), DataType::Float32 | DataType::Float64);
+            let float =
+                t.half.is_some() || matches!(t.dtype(), DataType::Float32 | DataType::Float64);
             let data = t.to_f64_vec();
             Ok(Value::vec(
                 data.into_iter()
@@ -449,82 +691,151 @@ pub(crate) fn call(
                     .collect(),
             ))
         }
+        "to_f16" | "to_bf16" | "to_f32" | "to_f64" => {
+            if args.len() != 1 {
+                return err(format!("{path}: expected 1 argument, found {}", args.len()));
+            }
+            let t = want_float_tensor(&args[0])?;
+            let out = match name {
+                "to_f16" => DType::F16,
+                "to_bf16" => DType::BF16,
+                "to_f32" => DType::F32,
+                _ => DType::F64,
+            };
+            let (shape, dtype) = target(result, path)?;
+            if dtype != out {
+                return err(format!(
+                    "{path}: result type is `{dtype:?}`, expected `{out:?}`"
+                ));
+            }
+            let acc = AccBuf::from_tensor(t, out.acc());
+            Ok(acc.into_value(shape, out))
+        }
         "add" | "sub" | "mul" | "div" => {
             let (a, b) = (want_float_tensor(&args[0])?, want_float_tensor(&args[1])?);
-            match name {
-                "add" => zip(path, a, b, |x, y| x + y),
-                "sub" => zip(path, a, b, |x, y| x - y),
-                "mul" => zip(path, a, b, |x, y| x * y),
-                _ => zip(path, a, b, |x, y| x / y),
-            }
+            zip(
+                path,
+                a,
+                b,
+                |x, y| match name {
+                    "add" => x + y,
+                    "sub" => x - y,
+                    "mul" => x * y,
+                    _ => x / y,
+                },
+                |x, y| match name {
+                    "add" => x + y,
+                    "sub" => x - y,
+                    "mul" => x * y,
+                    _ => x / y,
+                },
+            )
         }
         "scale" => {
             let a = want_float_tensor(&args[0])?;
-            let s = match &args[1] {
-                Value::Float(x) => *x,
-                Value::Int(i) => *i as f64,
-                other => {
-                    return err(format!(
-                        "`scale` needs a number, found {}",
-                        other.type_name()
-                    ));
-                }
-            };
-            // Round the factor to the tensor's precision first, as native code would.
-            let s = if matches!(a.dtype(), DataType::Float32) {
-                f64::from(s as f32)
+            let s = want_float_scalar(&args[1])?;
+            let dtype = DType::from_tensor(a)?;
+            // Round the factor to the accumulator's precision first, as native code would.
+            let (sf32, sf64) = if dtype == DType::F64 {
+                (0.0, s)
             } else {
-                s
+                (s as f32, 0.0)
             };
-            Ok(map(a, |x| x * s))
+            let acc = AccBuf::from_tensor(a, dtype.acc());
+            let out = match acc {
+                AccBuf::F32(v) => AccBuf::F32(v.into_iter().map(|x| x * sf32).collect()),
+                AccBuf::F64(v) => AccBuf::F64(v.into_iter().map(|x| x * sf64).collect()),
+            };
+            Ok(out.into_value(a.shape.clone(), dtype))
         }
-        "relu" => Ok(map(want_float_tensor(&args[0])?, |x| {
-            if x > 0.0 { x } else { 0.0 }
-        })),
-        "sigmoid" => Ok(map(
+        "relu" => map(
             want_float_tensor(&args[0])?,
-            crate::accum::stable_sigmoid,
-        )),
-        "ln" => Ok(map(want_float_tensor(&args[0])?, f64::ln)),
-        "exp" => Ok(map(want_float_tensor(&args[0])?, f64::exp)),
-        "asin" => Ok(map(want_float_tensor(&args[0])?, f64::asin)),
-        "acos" => Ok(map(want_float_tensor(&args[0])?, f64::acos)),
-        "atan" => Ok(map(want_float_tensor(&args[0])?, f64::atan)),
-        "sinh" => Ok(map(want_float_tensor(&args[0])?, f64::sinh)),
-        "cosh" => Ok(map(want_float_tensor(&args[0])?, f64::cosh)),
-        "tanh" => Ok(map(want_float_tensor(&args[0])?, f64::tanh)),
-        "cbrt" => Ok(map(want_float_tensor(&args[0])?, f64::cbrt)),
-        "sign" => Ok(map(want_float_tensor(&args[0])?, |x| {
-            if x == 0.0 { x } else { x.signum() }
-        })),
+            |x| if x > 0.0 { x } else { 0.0 },
+            |x| if x > 0.0 { x } else { 0.0 },
+        ),
+        "sigmoid" => map(
+            want_float_tensor(&args[0])?,
+            stable_sigmoid_f32,
+            stable_sigmoid,
+        ),
+        "ln" => map(want_float_tensor(&args[0])?, f32::ln, f64::ln),
+        "exp" => map(want_float_tensor(&args[0])?, f32::exp, f64::exp),
+        "asin" => map(want_float_tensor(&args[0])?, f32::asin, f64::asin),
+        "acos" => map(want_float_tensor(&args[0])?, f32::acos, f64::acos),
+        "atan" => map(want_float_tensor(&args[0])?, f32::atan, f64::atan),
+        "sinh" => map(want_float_tensor(&args[0])?, f32::sinh, f64::sinh),
+        "cosh" => map(want_float_tensor(&args[0])?, f32::cosh, f64::cosh),
+        "tanh" => map(want_float_tensor(&args[0])?, f32::tanh, f64::tanh),
+        "cbrt" => map(want_float_tensor(&args[0])?, f32::cbrt, f64::cbrt),
+        "sign" => map(
+            want_float_tensor(&args[0])?,
+            |x| if x == 0.0 { x } else { x.signum() },
+            |x| if x == 0.0 { x } else { x.signum() },
+        ),
         "softmax" => {
             let a = want_float_tensor(&args[0])?;
+            let dtype = DType::from_tensor(a)?;
             let width = *a.shape.last().unwrap_or(&1);
-            let mut data = a.to_f64_vec();
-            for row in data.chunks_mut(width.max(1)) {
-                let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let mut sum = 0.0;
-                for x in row.iter_mut() {
-                    *x = (*x - max).exp();
-                    sum += *x;
+            let acc = AccBuf::from_tensor(a, dtype.acc());
+            let out = match acc {
+                AccBuf::F32(mut data) => {
+                    for row in data.chunks_mut(width.max(1)) {
+                        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        let e: Vec<f32> = row.iter().map(|x| (*x - max).exp()).collect();
+                        let sum = pairwise_sum(&e);
+                        for (x, v) in row.iter_mut().zip(e) {
+                            *x = v / sum;
+                        }
+                    }
+                    AccBuf::F32(data)
                 }
-                row.iter_mut().for_each(|x| *x /= sum);
-            }
-            Ok(rebuild(a, a.shape.clone(), data))
+                AccBuf::F64(mut data) => {
+                    for row in data.chunks_mut(width.max(1)) {
+                        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        let e: Vec<f64> = row.iter().map(|x| (*x - max).exp()).collect();
+                        let sum = pairwise_sum(&e);
+                        for (x, v) in row.iter_mut().zip(e) {
+                            *x = v / sum;
+                        }
+                    }
+                    AccBuf::F64(data)
+                }
+            };
+            Ok(out.into_value(a.shape.clone(), dtype))
         }
         "sum" | "mean" => {
             let a = want_tensor(&args[0])?;
-            let data = a.to_f64_vec();
-            let total: f64 = pairwise_sum(&data);
-            let x = if name == "mean" {
-                total / data.len().max(1) as f64
+            let dtype = DType::from_tensor(a)?;
+            let x = if dtype == DType::F64 {
+                let data = a.to_f64_vec();
+                let total = pairwise_sum(&data);
+                let v = if name == "mean" {
+                    total / data.len().max(1) as f64
+                } else {
+                    total
+                };
+                Value::Float(v)
             } else {
-                total
+                let data = a.to_f32_vec();
+                let total = pairwise_sum(&data);
+                let v = if name == "mean" {
+                    total / data.len().max(1) as f32
+                } else {
+                    total
+                };
+                // The accumulated f32 value is rounded once at the output store.
+                let rounded = match dtype {
+                    DType::F16 => f32::from(f16::from_f32(v)),
+                    DType::BF16 => f32::from(bf16::from_f32(v)),
+                    _ => v,
+                };
+                Value::Float(f64::from(rounded))
             };
-            if matches!(a.dtype(), DataType::Float32 | DataType::Float64) {
-                Ok(scalar(a, x))
+            if dtype.is_float() {
+                Ok(x)
             } else {
-                Ok(Value::Int(x as i64))
+                let Value::Float(v) = x else { unreachable!() };
+                Ok(Value::Int(v as i64))
             }
         }
         "argmax" => {
@@ -545,8 +856,22 @@ pub(crate) fn call(
                     a.shape, b.shape
                 ));
             }
-            let (x, y) = (a.to_f64_vec(), b.to_f64_vec());
-            Ok(scalar(a, crate::accum::pairwise_dot(&x, &y)))
+            let dtype = promote(path, a, b)?;
+            let acc = dtype.acc();
+            let (x, y) = (AccBuf::from_tensor(a, acc), AccBuf::from_tensor(b, acc));
+            let scalar = match (x, y) {
+                (AccBuf::F32(x), AccBuf::F32(y)) => f64::from(pairwise_dot(&x, &y)),
+                (AccBuf::F64(x), AccBuf::F64(y)) => pairwise_dot(&x, &y),
+                _ => unreachable!(),
+            };
+            let v = scalar as f32;
+            let rounded = match dtype {
+                DType::F16 => f32::from(f16::from_f32(v)),
+                DType::BF16 => f32::from(bf16::from_f32(v)),
+                DType::F32 => v,
+                _ => return Ok(Value::Float(scalar)),
+            };
+            Ok(Value::Float(f64::from(rounded)))
         }
         "matmul" => {
             let (a, b) = (want_float_tensor(&args[0])?, want_float_tensor(&args[1])?);
@@ -570,6 +895,7 @@ pub(crate) fn call(
             if k != k2 {
                 return err(format!("`matmul` inner dimensions differ: {k} and {k2}"));
             }
+            let dtype = promote(path, a, b)?;
             if quantization != telvax_hir::Quantization::None
                 && matches!(a.dtype(), DataType::Float32)
                 && matches!(b.dtype(), DataType::Float32)
@@ -587,29 +913,60 @@ pub(crate) fn call(
                 let shape = if vector { vec![m] } else { vec![m, n] };
                 return Ok(Value::Tensor(Arc::new(TensorVal::from_f32(shape, out))));
             }
-            let (x, y) = (a.to_f64_vec(), b.to_f64_vec());
-            // Pairwise sum over the reduction dimension in ascending index order (RFC 0050, #635).
-            let mut out = vec![0.0; m * n];
-            for i in 0..m {
-                for j in 0..n {
-                    out[i * n + j] = pairwise_dot_strided(&x, i * k, 1, &y, j, n, k);
+            let acc = dtype.acc();
+            let (x, y) = (AccBuf::from_tensor(a, acc), AccBuf::from_tensor(b, acc));
+            let out_shape = if vector { vec![m] } else { vec![m, n] };
+            let out = match (x, y) {
+                (AccBuf::F32(x), AccBuf::F32(y)) => {
+                    let mut out = vec![0.0f32; m * n];
+                    for i in 0..m {
+                        for j in 0..n {
+                            out[i * n + j] = pairwise_dot_strided(&x, i * k, 1, &y, j, n, k);
+                        }
+                    }
+                    AccBuf::F32(out)
                 }
-            }
-            Ok(rebuild(a, if vector { vec![m] } else { vec![m, n] }, out))
+                (AccBuf::F64(x), AccBuf::F64(y)) => {
+                    let mut out = vec![0.0f64; m * n];
+                    for i in 0..m {
+                        for j in 0..n {
+                            out[i * n + j] = pairwise_dot_strided(&x, i * k, 1, &y, j, n, k);
+                        }
+                    }
+                    AccBuf::F64(out)
+                }
+                _ => unreachable!(),
+            };
+            Ok(out.into_value(out_shape, dtype))
         }
         "transpose" => {
             let a = want_float_tensor(&args[0])?;
             let [m, n] = a.shape[..] else {
                 return err("`transpose` needs a rank-2 tensor");
             };
-            let x = a.to_f64_vec();
-            let mut out = vec![0.0; x.len()];
-            for i in 0..m {
-                for j in 0..n {
-                    out[j * m + i] = x[i * n + j];
+            let dtype = DType::from_tensor(a)?;
+            let acc = AccBuf::from_tensor(a, dtype.acc());
+            let out = match acc {
+                AccBuf::F32(x) => {
+                    let mut out = vec![0.0f32; x.len()];
+                    for i in 0..m {
+                        for j in 0..n {
+                            out[j * m + i] = x[i * n + j];
+                        }
+                    }
+                    AccBuf::F32(out)
                 }
-            }
-            Ok(rebuild(a, vec![n, m], out))
+                AccBuf::F64(x) => {
+                    let mut out = vec![0.0f64; x.len()];
+                    for i in 0..m {
+                        for j in 0..n {
+                            out[j * m + i] = x[i * n + j];
+                        }
+                    }
+                    AccBuf::F64(out)
+                }
+            };
+            Ok(out.into_value(vec![n, m], dtype))
         }
         other => err(format!(
             "std function `std::tensor::{other}` is not implemented by the runtime"
@@ -690,7 +1047,9 @@ fn on_gpu(path: &str, args: &[Value], quantization: telvax_hir::Quantization) ->
     use crate::gpu::{self, Elementwise};
     let name = path.rsplit("::").next()?;
     let f32_tensor = |v: &Value| match v {
-        Value::Tensor(t) if matches!(t.dtype(), DataType::Float32) => Some(t.clone()),
+        Value::Tensor(t) if t.half.is_none() && matches!(t.dtype(), DataType::Float32) => {
+            Some(t.clone())
+        }
         _ => None,
     };
     let a = f32_tensor(args.first()?)?;
@@ -757,11 +1116,12 @@ fn on_gpu(path: &str, args: &[Value], quantization: telvax_hir::Quantization) ->
                 [m, k] => (m, k),
                 _ => return None,
             };
-            let (k2, n, vector) = match b.shape[..] {
-                [k2, n] => (k2, n, false),
-                [k2] => (k2, 1, true),
+            let (k2, n) = match b.shape[..] {
+                [k2, n] => (k2, n),
+                [k2] => (k2, 1),
                 _ => return None,
             };
+            let vector = b.shape.len() == 1;
             if k != k2 {
                 return Some(err(format!(
                     "`matmul` inner dimensions differ: {k} and {k2}"

@@ -1605,10 +1605,10 @@ fn f(a: Tensor[f32, 4], b: Tensor[f32, 5]):
     );
     assert_err(
         r#"
-fn f(a: Tensor[f32, 4], b: Tensor[Float, 4]):
+fn f(a: Tensor[f16, 4], b: Tensor[i32, 4]):
     std.tensor.add(a, b)
 "#,
-        "element types differ",
+        "cannot combine Tensor[f16, ..] and Tensor[i32, ..]; convert both to f32 first",
     );
     assert_err(
         r#"
