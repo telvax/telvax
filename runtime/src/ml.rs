@@ -1161,6 +1161,9 @@ fn grow_forest(args: &[Value]) -> Result<Value, RuntimeError> {
 pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     let f = name.strip_prefix("std::ml::").unwrap_or(name);
     match f {
+        "fit_logistic_sgd" | "fit_logistic_sgd_batches" | "predict_logistic_sgd" => {
+            return crate::sgd::call(interp, f, args);
+        }
         "lbfgs_direction" => lbfgs_direction(args),
         "logistic_objective" => logistic_objective(args),
         "fit_logistic" => fit_logistic(args),

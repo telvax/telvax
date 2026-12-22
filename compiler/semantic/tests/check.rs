@@ -5705,6 +5705,31 @@ fn ml_fit_logistic_is_typed() {
 }
 
 #[test]
+fn ml_fit_logistic_sgd_is_typed() {
+    assert_clean(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N]) -> Float:\n    let m = std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096, 0.0001)\n    let wt: Tensor[f64, D] = std.tensor.from_vec(m.weights())\n    std.tensor.sum(wt) + m.bias()\n",
+    );
+    assert_clean(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N], z: Tensor[f64, M, D]) -> Tensor[f64, M]:\n    let m = std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096, 0.0001)\n    std.ml.predict_logistic_sgd(m, z)\n",
+    );
+    assert_clean(
+        "type Row:\n    y: Float\n\nfn f(t: Table[Row]) -> Float:\n    std.ml.fit_logistic_sgd_batches(t, \"y\", 20, 0.01, 4096, 0.0001).bias()\n",
+    );
+    assert_err(
+        "fn f(x: Tensor[f32, N, D], y: Tensor[f64, N]) -> Float:\n    std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096, 0.0001).bias()\n",
+        "needs a Tensor[f64, N, D]",
+    );
+    assert_err(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N]) -> Float:\n    std.ml.fit_logistic_sgd(x, y, 20, 0.01, 0.5, 0.0001).bias()\n",
+        "argument 5 must be an integer",
+    );
+    assert_err(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N]) -> Float:\n    std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096)\n",
+        "expected 6 argument(s), found 5",
+    );
+}
+
+#[test]
 fn rfc0034_onnx_model_has_a_save_method() {
     assert_clean(
         r#"

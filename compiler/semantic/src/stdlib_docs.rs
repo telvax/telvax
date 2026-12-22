@@ -1701,6 +1701,21 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.",
     ),
     f(
+        "std::ml::fit_logistic_sgd",
+        "std.ml.fit_logistic_sgd(x: Tensor[f64, N, D], y: Tensor[f64, N], epochs: Int, learning_rate: Float, batch_size: Int, l2: Float) -> LogisticSGDModel",
+        "Fits L2-regularized logistic regression by deterministic sequential mini-batch SGD over an f64 tensor, with no shuffle, no padding and an unpadded final batch divisor. Stable sigmoid, simultaneous weight/bias update, and pairwise f64 accumulation over contiguous blocks of 128 values (RFC 0050, #634 and #635): reduction dimensions are summed block by block left-to-right and the block totals are combined pairwise, independent of CPU, BLAS and thread count. `epochs >= 0`, `learning_rate > 0`, `batch_size >= 1`, `l2 >= 0`, `D >= 1`, and `y` must contain only 0.0 and 1.0; errors name the kernel and the offending argument. Kernel memory is one `batch_size` f64 error vector plus `D` gradient and weight values, independent of `N`.",
+    ),
+    f(
+        "std::ml::fit_logistic_sgd_batches",
+        "std.ml.fit_logistic_sgd_batches(batches: Table, y_column: Text, epochs: Int, learning_rate: Float, batch_size: Int, l2: Float) -> LogisticSGDModel",
+        "The Arrow columnar entry point of the native streaming SGD kernel: all numeric columns except `y_column` are the f64 features in schema order, consumed in deterministic sequential batches of `batch_size` rows with the same update rule and accumulation contract as `std.ml.fit_logistic_sgd`. Column buffers are read directly; kernel memory is bounded by one batch, not by the number of rows.",
+    ),
+    f(
+        "std::ml::predict_logistic_sgd",
+        "std.ml.predict_logistic_sgd(model: LogisticSGDModel, x: Tensor[f64, N, D]) -> Tensor[f64, N]",
+        "Probabilities `sigmoid(x @ weights + bias)` from a fitted `LogisticSGDModel`, using the same stable sigmoid and pairwise f64 accumulation contract as training.",
+    ),
+    f(
         "std::ml::fit_logistic",
         "std.ml.fit_logistic(x: Sparse, y: List[Int], classes: Int, c: Float, iterations: Int) -> List[Float]",
         "Fits a multinomial logistic head with the same L-BFGS and line search as `learn.linear.fit_logistic`, from zeros and with a tolerance of 1e-6, entirely in native code: the objective, the direction and the optimiser loop all run without the interpreter. `y` holds class numbers from 0 to `classes - 1`, `c` is above 0 and `iterations` is at least 0. The result has the layout of `logistic_objective`: `features * classes` weights, then `classes` intercepts; the arithmetic is that of the interpreted path moved into Rust, so the numbers do not change. A bad label, a wrong number of rows, a non-positive `c` or a negative iteration count is an error that names the kernel and the argument.",
@@ -2518,6 +2533,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "Made by `std.ml.GBDT.fit` / `fit_valid`: a fitted histogram gradient booster with its bin edges, trees, classes and feature importances. `std.model.save` writes the whole model.",
     ),
     (
+        "std::ml::LogisticSGDModel",
+        "Made by `std.ml.fit_logistic_sgd` / `fit_logistic_sgd_batches`: f64 weights and bias fitted by the native streaming logistic SGD kernel. `weights()` returns the `List[Float]` of `D` weights and `bias()` returns the intercept.",
+    ),
+    (
         "std::onnx::OnnxModel",
         "Made by `std.onnx.load(path)`: a model run by ONNX Runtime. Available in every build except `telvax-lite`.",
     ),
@@ -2852,6 +2871,78 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The bytes read as UTF-8 text, or the position of the first byte that is not valid.",
     ),
     (
+        "Bytes",
+        "to_list",
+        "() -> List[Int]",
+        "The bytes as a list of integers from 0 to 255.",
+    ),
+    (
+        "Scaler",
+        "apply",
+        "(values: List[Float]) -> List[Float]",
+        "Standardizes values with the mean and population std fitted on the training rows.",
+    ),
+    (
+        "Scaler",
+        "inverse",
+        "(values: List[Float]) -> List[Float]",
+        "Reverses `apply`, recovering the original values.",
+    ),
+    (
+        "Scaler",
+        "mean",
+        "() -> Float",
+        "The fitted mean of the training values.",
+    ),
+    (
+        "Scaler",
+        "std",
+        "() -> Float",
+        "The fitted population standard deviation of the training values.",
+    ),
+    (
+        "LabelEncoder",
+        "encode",
+        "(value: Text) -> Int?",
+        "The integer code of a label seen when fitting, or `None` for an unseen label.",
+    ),
+    (
+        "LabelEncoder",
+        "decode",
+        "(code: Int) -> Text?",
+        "The label of a code, or `None` when the code is out of range.",
+    ),
+    (
+        "LabelEncoder",
+        "classes",
+        "() -> List[Text]",
+        "The fitted classes in sorted order.",
+    ),
+    (
+        "Features",
+        "transform",
+        "(row: Map[Text, Float]) -> List[Float]",
+        "Produces the feature vector of one row using the fitted statistics and encodings.",
+    ),
+    (
+        "Features",
+        "names",
+        "() -> List[Text]",
+        "The feature names in the order of the produced vector.",
+    ),
+    (
+        "Features",
+        "width",
+        "() -> Int",
+        "The number of features in the produced vector.",
+    ),
+    (
+        "Features",
+        "target",
+        "() -> Text",
+        "The name of the target column, if one was given when fitting.",
+    ),
+    (
         "Tape",
         "bind",
         "(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]",
@@ -2916,6 +3007,18 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "classes",
         "() -> List[Text]",
         "The classes in sorted order, for classification.",
+    ),
+    (
+        "LogisticSGDModel",
+        "weights",
+        "() -> List[Float]",
+        "The fitted f64 weight vector in feature order; use `std.tensor.from_vec` for a `Tensor[f64, D]`.",
+    ),
+    (
+        "LogisticSGDModel",
+        "bias",
+        "() -> Float",
+        "The fitted intercept; regularization is not applied to it.",
     ),
     (
         "OnnxModel",
