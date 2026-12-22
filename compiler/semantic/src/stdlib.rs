@@ -4858,6 +4858,47 @@ fn model_from_bytes(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+/// `std.model.load_safetensors` / `load_sharded` return a `Result[Map[Text, Tensor], Text]`.
+fn model_tensor_map(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(
+        Ty::Map(Box::new(s()), Box::new(Ty::Unknown)),
+        s(),
+    ))
+}
+
+/// `std.transformer.Config::from_file(path)`.
+fn config_from_file(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Config"), s()))
+}
+
+fn config_int(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn config_float(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn config_bool(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::Bool))
+}
+
+fn config_int_opt(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::I64))))
+}
+
+fn config_texts(_: &[Ty]) -> Result<Ty, String> {
+    Ok(vec_of(s()))
+}
+
+fn config_value(_: &[Ty]) -> Result<Ty, String> {
+    Ok(named("Value"))
+}
+
 fn model_describe(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -6019,6 +6060,9 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         "std::model::from_bytes",
         sig_expected(model_from_bytes, model_load_result),
     ),
+    ("std::model::load_safetensors", sig(model_tensor_map)),
+    ("std::model::load_sharded", sig(model_tensor_map)),
+    ("std::transformer::Config::from_file", sig(config_from_file)),
     ("std::model::describe", sig(model_describe)),
     ("std::table::from_rows", sig(from_rows)),
     (
@@ -6149,6 +6193,20 @@ const FUNCTIONS: &[(&str, Sig)] = &[
 ];
 
 const METHODS: &[(&str, &str, Sig)] = &[
+    ("Config", "architectures", sig(config_texts)),
+    ("Config", "hidden_size", sig(config_int)),
+    ("Config", "num_hidden_layers", sig(config_int)),
+    ("Config", "num_attention_heads", sig(config_int)),
+    ("Config", "num_key_value_heads", sig(config_int)),
+    ("Config", "intermediate_size", sig(config_int)),
+    ("Config", "head_dim", sig(config_int)),
+    ("Config", "rope_theta", sig(config_float)),
+    ("Config", "rope_scaling", sig(config_value)),
+    ("Config", "vocab_size", sig(config_int)),
+    ("Config", "max_position_embeddings", sig(config_int_opt)),
+    ("Config", "rms_norm_eps", sig(config_float)),
+    ("Config", "tie_word_embeddings", sig(config_bool)),
+    ("Config", "eos_token_id", sig(config_int_opt)),
     ("Response", "status", sig(response_status)),
     ("Response", "header", sig(response_header)),
     ("Response", "set_cookie", sig(response_set_cookie)),
@@ -6327,6 +6385,7 @@ const TYPES: &[&str] = &[
     "std::random::Generator",
     "std::time::Duration",
     "std::sparse::Sparse",
+    "std::transformer::Config",
     "std::onnx::OnnxModel",
     "std::onnx::OnnxValue",
     "std::tokenize::Tokenizer",

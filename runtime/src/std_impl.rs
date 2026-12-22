@@ -1658,6 +1658,33 @@ pub(crate) fn call_function(
                 Err(e) => Value::Err(Box::new(Value::str(e))),
             })
         }
+        "std::model::load_safetensors" => {
+            let path = want_str(&args[0])?;
+            Ok(match crate::safetensors_hf::load_safetensors(&path) {
+                Ok(tensors) => {
+                    Value::Ok(Box::new(crate::safetensors_hf::tensor_map_value(&tensors)))
+                }
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::model::load_sharded" => {
+            let dir = want_str(&args[0])?;
+            Ok(match crate::safetensors_hf::load_sharded(&dir) {
+                Ok(tensors) => {
+                    Value::Ok(Box::new(crate::safetensors_hf::tensor_map_value(&tensors)))
+                }
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::transformer::Config::from_file" => {
+            let path = want_str(&args[0])?;
+            Ok(match crate::transformer::Config::from_file(&path) {
+                Ok(c) => Value::Ok(Box::new(Value::Native(Native::TransformerConfig(
+                    Arc::new(c),
+                )))),
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
         "std::json::parse" => {
             let Ty::Result(target, _) = result else {
                 return err("`std.json.parse` needs its result type");
@@ -3877,6 +3904,9 @@ pub(crate) fn call_method(
             Ok(model_save_value(&args[0], &path))
         }
         Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
+        Value::Native(Native::TransformerConfig(c)) => {
+            crate::transformer::config_method(c, name, &args)
+        }
         Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
         Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
         Value::Native(Native::Duration(s)) => match name {

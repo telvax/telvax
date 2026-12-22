@@ -2737,6 +2737,11 @@ impl Checker {
     }
 
     fn resolve_tensor(&mut self, t: &ast::Type) -> Ty {
+        // A bare `Tensor` stands for a tensor of any dtype and rank, for maps of heterogeneous
+        // weights such as `Map[Text, Tensor]` from `std.model.load_safetensors`.
+        if t.args.is_empty() {
+            return Ty::Unknown;
+        }
         let (elem, shape) = match t.args.as_slice() {
             [ast::TypeArg::Type(e), ast::TypeArg::Shape(s)] => (e, s),
             _ => {

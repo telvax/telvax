@@ -29,6 +29,7 @@ mod onnx;
 mod plot;
 pub mod profile;
 pub mod rich;
+mod safetensors_hf;
 #[cfg(feature = "live")]
 mod services;
 mod sgd;
@@ -39,6 +40,7 @@ mod std_impl;
 mod table;
 mod tensor;
 pub mod trace;
+mod transformer;
 mod value;
 mod vecstore;
 
