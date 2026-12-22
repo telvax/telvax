@@ -4868,6 +4868,138 @@ fn model_tensor_map(args: &[Ty]) -> Result<Ty, String> {
     ))
 }
 
+fn named_accepts(args: &[Ty], i: usize, name: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Unknown | Ty::Never => Ok(()),
+        t if *t == named(name) => Ok(()),
+        Ty::Option(inner) if **inner == named(name) || **inner == Ty::Unknown => Ok(()),
+        other => Err(format!(
+            "argument {} must be `{name}`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn transformer_load(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() == 2 {
+        want(args, 1, &Ty::Prim(Prim::Bool))?;
+    }
+    Ok(result_of(named("CausalLM"), s()))
+}
+
+fn kv_cache_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want(args, 0, &named("Config"))?;
+    want_int(args, 1)?;
+    want_int(args, 2)?;
+    want(args, 3, &s())?;
+    Ok(named("KVCache"))
+}
+
+fn transformer_forward(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &named("CausalLM"))?;
+    want(
+        args,
+        1,
+        &Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::I64)),
+            shape: vec![Dim::Named("B".into()), Dim::Named("T".into())],
+        },
+    )?;
+    if args.len() >= 3 {
+        named_accepts(args, 2, "KVCache")?;
+    }
+    if args.len() >= 4 {
+        match &args[3] {
+            Ty::Unknown | Ty::Never => {}
+            Ty::Option(inner) => match &**inner {
+                Ty::Unknown => {}
+                Ty::Tensor { elem, .. } if matches!(&**elem, Ty::Prim(Prim::Bool)) => {}
+                other => return Err(format!("argument 4 must be a Bool Tensor, found `{other}`")),
+            },
+            other => {
+                return Err(format!(
+                    "argument 4 must be a Bool Tensor or None, found `{other}`"
+                ));
+            }
+        }
+    }
+    Ok(Ty::Tuple(vec![
+        Ty::Unknown,
+        Ty::Option(Box::new(named("KVCache"))),
+    ]))
+}
+
+fn transformer_generate(args: &[Ty]) -> Result<Ty, String> {
+    if !(4..=9).contains(&args.len()) {
+        return Err(format!("expected 4 to 9 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &named("CausalLM"))?;
+    want(args, 1, &named("Tokenizer"))?;
+    want(args, 2, &s())?;
+    want_int(args, 3)?;
+    for i in 4..=5 {
+        if let Some(a) = args.get(i)
+            && !matches!(a, Ty::Unknown | Ty::Never | Ty::Option(_))
+        {
+            want_positive_float(
+                args,
+                i,
+                "std.transformer.generate",
+                if i == 4 { "temperature" } else { "top_p" },
+            )?;
+        }
+    }
+    for i in 6..=7 {
+        if let Some(a) = args.get(i) {
+            want_int(args, i)?;
+            let _ = a;
+        }
+    }
+    if let Some(a) = args.get(8) {
+        named_accepts(args, 8, "KVCache")?;
+        let _ = a;
+    }
+    Ok(s())
+}
+
+fn config_get(_: &[Ty]) -> Result<Ty, String> {
+    Ok(named("Config"))
+}
+
+fn model_params(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Map(Box::new(s()), Box::new(Ty::Unknown)))
+}
+
+fn tf_cache_append(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_int(args, 0)?;
+    Ok(Ty::Unit)
+}
+
+fn tf_cache_slice(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    want_int(args, 2)?;
+    Ok(Ty::Tuple(vec![Ty::Unknown, Ty::Unknown]))
+}
+
+fn tf_cache_len(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn tf_cache_clear(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Unit)
+}
+
 /// `std.transformer.Config::from_file(path)`.
 fn config_from_file(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
@@ -6062,6 +6194,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     ("std::model::load_safetensors", sig(model_tensor_map)),
     ("std::model::load_sharded", sig(model_tensor_map)),
+    ("std::transformer::load", sig(transformer_load)),
+    ("std::transformer::KVCache::new", sig(kv_cache_new)),
+    ("std::transformer::forward", sig(transformer_forward)),
+    ("std::transformer::generate", sig(transformer_generate)),
     ("std::transformer::Config::from_file", sig(config_from_file)),
     ("std::model::describe", sig(model_describe)),
     ("std::table::from_rows", sig(from_rows)),
@@ -6193,6 +6329,12 @@ const FUNCTIONS: &[(&str, Sig)] = &[
 ];
 
 const METHODS: &[(&str, &str, Sig)] = &[
+    ("CausalLM", "config", sig(config_get)),
+    ("CausalLM", "params", sig(model_params)),
+    ("KVCache", "append", sig(tf_cache_append)),
+    ("KVCache", "slice", sig(tf_cache_slice)),
+    ("KVCache", "len", sig(tf_cache_len)),
+    ("KVCache", "clear", sig(tf_cache_clear)),
     ("Config", "architectures", sig(config_texts)),
     ("Config", "hidden_size", sig(config_int)),
     ("Config", "num_hidden_layers", sig(config_int)),
@@ -6385,6 +6527,8 @@ const TYPES: &[&str] = &[
     "std::random::Generator",
     "std::time::Duration",
     "std::sparse::Sparse",
+    "std::transformer::CausalLM",
+    "std::transformer::KVCache",
     "std::transformer::Config",
     "std::onnx::OnnxModel",
     "std::onnx::OnnxValue",

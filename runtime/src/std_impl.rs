@@ -1676,6 +1676,39 @@ pub(crate) fn call_function(
                 Err(e) => Value::Err(Box::new(Value::str(e))),
             })
         }
+        "std::transformer::load" => {
+            let dir = want_str(&args[0])?;
+            let strict = match args.get(1) {
+                Some(v) => want_bool(v)?,
+                None => false,
+            };
+            Ok(match crate::transformer::load_from_dir(&dir, strict) {
+                Ok(m) => Value::Ok(Box::new(Value::Native(Native::CausalLM(Arc::new(m))))),
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::transformer::KVCache::new" => {
+            let config = match &args[0] {
+                Value::Native(Native::TransformerConfig(c)) => Arc::clone(c),
+                other => {
+                    return err(format!(
+                        "KVCache.new: config must be a Config, found {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let batch = want_usize(&args[1])? as usize;
+            let max_len = want_usize(&args[2])? as usize;
+            let dtype = want_str(&args[3])?;
+            Ok(
+                match crate::transformer::KVCache::new((*config).clone(), batch, max_len, &dtype) {
+                    Ok(c) => Value::Native(Native::KVCache(Arc::new(c))),
+                    Err(e) => return err(e),
+                },
+            )
+        }
+        "std::transformer::forward" => crate::transformer::forward(&args),
+        "std::transformer::generate" => crate::transformer::generate(&args),
         "std::transformer::Config::from_file" => {
             let path = want_str(&args[0])?;
             Ok(match crate::transformer::Config::from_file(&path) {
@@ -3904,6 +3937,8 @@ pub(crate) fn call_method(
             Ok(model_save_value(&args[0], &path))
         }
         Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
+        Value::Native(Native::CausalLM(m)) => crate::transformer::model_method(m, name, &args),
+        Value::Native(Native::KVCache(c)) => crate::transformer::cache_method(c, name, &args),
         Value::Native(Native::TransformerConfig(c)) => {
             crate::transformer::config_method(c, name, &args)
         }

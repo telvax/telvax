@@ -255,3 +255,56 @@ unmeasured dispatch optimisation. Revisit with a workload where dispatch dominat
 backend cannot lower the hot function; that measurement, not a hunch, would justify a second code
 path.
 
+
+## RFC 0052 (Hugging Face loading and native decoder-only Transformer, #626 / #627)
+
+### Implemented and tested on CPU tiny-model fixtures
+
+* `std.model.load_safetensors` / `std.model.load_sharded` (`runtime/src/safetensors_hf.rs`) read
+  `F32`, `F16`, `BF16`, `F64`, `I64`, `I32` and `BOOL` from Hugging Face safetensors without
+  requiring `__metadata__`. Header length is capped at 104857600 bytes, duplicate JSON keys are
+  rejected, offsets are bounds/overlap checked against shape and dtype byte length, and shared
+  tensors share one `Arc<TensorVal>` buffer (identical `data_offsets` or `__location__` aliases).
+  `load_sharded` resolves `model.safetensors.index.json`, rejects absolute paths and `..`, loads
+  each shard once, and verifies `metadata.total_size` by summing all loaded tensor byte sizes
+  (including tied alias entries, matching PyTorch's convention). Named errors cover unsupported
+  dtype, malformed/truncated header, offsets, shape mismatch, missing shard, path traversal and
+  total-size mismatch.
+* `std.transformer.Config::from_file` (`runtime/src/transformer.rs`) reads Qwen2/Llama
+  `config.json`, validates geometry (`num_key_value_heads` divisibility, `head_dim`,
+  `rope_scaling.rope_type` in `default`/`linear`/`llama3`) and exposes accessors as `Config`
+  methods. Bare `Tensor` is accepted in type annotations as an opaque tensor type so
+  `Result[Map[Text, Tensor], Text]` type-checks.
+* `std.transformer.load(dir, strict?)` maps all HF parameter keys onto `CausalLM` (weights stay in
+  their file dtype), resolves `tie_word_embeddings` without duplicating bytes, reports missing
+  keys and shape mismatches by name, and checks for `tokenizer.json` / `tokenizer.model`.
+  `CausalLM.config()` and `CausalLM.params()` expose the config and named parameter tensors.
+* `std.transformer.forward`, `std.transformer.KVCache.new` and `std.transformer.generate`
+  implement RMSNorm, rotate-half RoPE (`default`, `linear`, `llama3` scaling), grouped-query
+  attention with `true`-means-blocked causal mask, SwiGLU FFN, shifted cross-entropy check via
+  `std.nn.cross_entropy`, `KVCache` (`append`/`slice`/`len`/`clear`) and greedy default or seeded
+  `std.tensor.sample` (`temperature`, `top_p`, `top_k`). Compute is `f32` (or `f64` if any
+  operand is `f64`) with RFC 0050 pairwise-128 accumulation at op boundaries.
+* `telvax infer` and `telvax chat` run the same `generate` path on CPU; `telvax doctor` reports
+  HF loader/tokenizer availability. No Python or PyTorch is used at runtime.
+* Verification: `runtime/tests/safetensors_hf.rs` (4 tests: all dtypes, metadata, aliases, named
+  errors, sharded indexes, config parsing/validation) and `runtime/tests/transformer.rs`
+  (5 tests: forward parity vs an independent NumPy-style reference at `1e-5` F32 and `8e-3`
+  BF16 for all three RoPE modes, sharded/tied loading and named errors, KV-cached incremental
+  decoding vs full forward, greedy/seeded/EOS generation, shifted cross-entropy). Reference docs
+  regenerated with `UPDATE_REFERENCE=1 cargo test -p telvax_hir --test reference`.
+
+### Explicitly deferred
+
+* Real Qwen 2.5 3B / Llama 3.2 3B checkpoints, `wikitext-2` perplexity within 1% of HF, 3B
+  layer-by-layer logit parity and 3B `infer`/`chat` latency: require GPU hardware and are tracked
+  in RFC 0049 / #621, RFC 0054 and #630. No 3B weights are downloaded or bundled.
+* CUDA/cuBLASLt execution (RFC 0049 / #621), native MLIR/LLVM lowering for these `std.transformer`
+  entry points (currently interpreter only), and NEON/AVX2 tiled half GEMM.
+* Autodiff adjoints / `std.autograd.watch` and LoRA wrapping of `CausalLM.params()` (RFC 0051
+  #623, RFC 0053 #628): the differentiability smoke test in RFC 0052 acceptance test 8 cannot run
+  until `std.transformer.forward` records `std.nn.Tape` nodes; `std.nn.cross_entropy` also does
+  not yet implement `ignore_index = -100` (RFC 0051).
+* RoPE `yarn`, `dynamic` and `longrope` scaling, sliding-window attention, chat template (Jinja
+  subset) and `tokenizer.model` SentencePiece loading inside `std.transformer.generate` (the
+  runtime checks for the file, and `std.tokenize.sentencepiece` constructs such a tokenizer).

@@ -341,6 +341,11 @@ fn resolve_alias(
     } else if let Some(t) = shard.tensors.get(name) {
         candidates.push(t);
     }
+    if candidates.is_empty() && name == "lm_head.weight" {
+        if let Some(t) = shard.tensors.get("model.embed_tokens.weight") {
+            candidates.push(t);
+        }
+    }
     if candidates.is_empty() {
         candidates = shard
             .tensors

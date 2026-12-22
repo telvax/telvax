@@ -40,7 +40,7 @@ mod std_impl;
 mod table;
 mod tensor;
 pub mod trace;
-mod transformer;
+pub mod transformer;
 mod value;
 mod vecstore;
 

@@ -74,7 +74,8 @@ impl Capability {
             | "std::model::load_sharded"
             | "std::model::describe"
             | "std::vecstore::load"
-            | "std::transformer::Config::from_file" => Capability::FsRead,
+            | "std::transformer::Config::from_file"
+            | "std::transformer::load" => Capability::FsRead,
             "std::fs::write"
             | "std::fs::write_bytes"
             | "std::fs::create_dir"
