@@ -4308,6 +4308,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "telvax_cuda_standin_common"
+version = "1.0.0"
+dependencies = [
+ "half",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "telvax_dap"
 version = "1.0.0"
 dependencies = [
@@ -4332,6 +4341,22 @@ version = "1.0.0"
 dependencies = [
  "telvax_ast",
  "telvax_parser",
+]
+
+[[package]]
+name = "telvax_fake_cublasLt"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "telvax_cuda_standin_common",
+]
+
+[[package]]
+name = "telvax_fake_cuda"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "telvax_cuda_standin_common",
 ]
 
 [[package]]
@@ -4475,6 +4500,7 @@ dependencies = [
  "getrandom 0.4.4",
  "half",
  "image",
+ "libloading 0.9.1",
  "memmap2",
  "ort",
  "parquet",

@@ -1482,7 +1482,6 @@ fn run(a: Int) -> Int:
     assert!(matches!(want, telvax_runtime::Value::Int(25)));
 }
 
-
 #[test]
 fn native_buffers_are_released_when_a_function_returns() {
     use telvax_runtime::native_alloc as na;
@@ -1499,14 +1498,37 @@ fn busy(n: i32) -> i32:
         i += 1
     i
 "#;
-    let before = (na::allocations(), na::releases(), na::live_buffers(), na::live_bytes());
-    assert_eq!(jit(src, "busy", &[JitValue::Int(2000)]), JitValue::Int(2000));
-    let after = (na::allocations(), na::releases(), na::live_buffers(), na::live_bytes());
-    assert!(after.0 - before.0 >= 4000, "the loop must allocate: {before:?} -> {after:?}");
-    assert_eq!(after.1 - before.1, after.0 - before.0, "every buffer must be freed");
-    assert_eq!((after.2, after.3), (before.2, before.3), "no native memory may leak");
+    let before = (
+        na::allocations(),
+        na::releases(),
+        na::live_buffers(),
+        na::live_bytes(),
+    );
+    assert_eq!(
+        jit(src, "busy", &[JitValue::Int(2000)]),
+        JitValue::Int(2000)
+    );
+    let after = (
+        na::allocations(),
+        na::releases(),
+        na::live_buffers(),
+        na::live_bytes(),
+    );
+    assert!(
+        after.0 - before.0 >= 4000,
+        "the loop must allocate: {before:?} -> {after:?}"
+    );
+    assert_eq!(
+        after.1 - before.1,
+        after.0 - before.0,
+        "every buffer must be freed"
+    );
+    assert_eq!(
+        (after.2, after.3),
+        (before.2, before.3),
+        "no native memory may leak"
+    );
 }
-
 
 #[test]
 fn native_enum_and_match() {

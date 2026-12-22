@@ -85,6 +85,12 @@ pub fn report() -> String {
         "  HF safetensors / tokenizer  {}",
         yes_no(cfg!(any(feature = "onnx", feature = "onnx-dynamic")))
     ));
+    #[cfg(feature = "cuda")]
+    for l in telvax_runtime::cuda::doctor_lines() {
+        line(format!("  {l}"));
+    }
+    #[cfg(not(feature = "cuda"))]
+    line("  CUDA (--device cuda)        no (rebuild with `--features cuda`)".into());
     line(String::new());
     line("environment:".into());
     line(format!(

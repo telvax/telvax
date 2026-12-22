@@ -19,6 +19,9 @@ workspace = true
 default = ["tables", "live", "onnx-dynamic"]
 # Run tensor operations on the GPU (Metal, Vulkan or DirectX through wgpu).
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+# Dynamic CUDA Driver API / cuBLASLt launcher (RFC 0049, #621). Independent of `ort/cuda`;
+# needs no CUDA toolkit at build time and no NVIDIA driver to compile.
+cuda = ["dep:libloading"]
 # Arrow tables with CSV / Parquet ingestion and SQL (DataFusion). Off for the Wasm playground.
 # Real Ollama / OpenAI / pgvector backends (`telvax serve --live`).
 live = ["dep:ureq", "dep:postgres"]
@@ -73,6 +76,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 wgpu = { version = "31", default-features = false, features = ["wgsl", "metal", "vulkan", "vulkan-portability", "dx12"], optional = true }
 pollster = { version = "1.0.1", optional = true }
 bytemuck = { version = "1.25.2", optional = true }
+libloading = { version = "0.9", optional = true }
 
 [dev-dependencies]
 telvax_parser = { path = "../compiler/parser" }
