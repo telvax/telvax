@@ -278,13 +278,31 @@ pub fn save(dir: &str, state: &State, force: bool) -> Result<(), String> {
                 &adapters,
             )?;
             let cfg = state.adapter_config.clone().unwrap_or_else(|| {
+                let rank = adapters
+                    .keys()
+                    .find(|k| k.ends_with(".lora_A.weight"))
+                    .and_then(|k| adapters[k].shape.first().copied())
+                    .unwrap_or(16);
+                let targets: Vec<Json> = adapters
+                    .keys()
+                    .filter_map(|k| {
+                        k.strip_prefix("base_model.model.")
+                            .and_then(|k| k.split_once(".lora_").map(|(a, _)| a))
+                            .and_then(|a| a.rsplit('.').next())
+                            .map(|name| name.to_string())
+                    })
+                    .collect::<std::collections::BTreeSet<String>>()
+                    .into_iter()
+                    .map(Json::String)
+                    .collect();
                 json_obj([
                     (
                         "base_model_name_or_path".into(),
                         Json::String(String::new()),
                     ),
                     ("bias".into(), Json::String("none".into())),
-                    ("r".into(), Json::from(16)),
+                    ("r".into(), Json::from(rank)),
+                    ("target_modules".into(), Json::Array(targets)),
                     ("task_type".into(), Json::String("CAUSAL_LM".into())),
                 ])
             });
@@ -832,4 +850,11 @@ pub(crate) fn method(s: &Arc<State>, name: &str, args: &[Value]) -> Result<Value
         },
         other => err(format!("State has no method `{other}`")),
     }
+}
+
+/// SHA-256 of a file, as lowercase hex (used by `telvax eval` and benchmark manifests).
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes =
+        fs::read(path).map_err(|e| format!("{CKPT}: cannot read `{}`: {e}", path.display()))?;
+    Ok(sha256_hex(&bytes))
 }

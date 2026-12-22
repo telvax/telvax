@@ -407,3 +407,46 @@ path.
 * The RFC's `0.08 * mean(|W|)` NF4 MAE bound holds on tiny-fixture weights (uniform ~0.2);
   canonical NF4 on standard normal `N(0,1)` block-64 has an intrinsic MAE/mean(|W|) ratio of
   ~0.091, so the test asserts `<= 0.10` there while keeping the exact canonical codebook.
+
+## RFC 0054 (resumable checkpoints, evaluation and 3B benchmark spec, #629)
+
+### Implemented and tested on CPU tiny-model fixtures
+
+* `std.checkpoint` (`runtime/src/checkpoint.rs`): `State::new`, `save`, `load` and `step`/`epoch`/
+  `seed`/`params`/`meta`/`optimizer`/`schedule`/`rng` accessors. Snapshots include parameters in
+  their exact dtype/shape, FP32 AdamW slots (`m`, `v`, `master`, `step`), cosine schedule state
+  and the 4×`u64` xoshiro256** RNG state. Writes `checkpoint.json` (version 1, 2-space indent,
+  sorted keys) with per-shard byte sizes and SHA-256, 2 GiB safetensors shards in sorted key
+  order, optional PEFT `adapter_model.safetensors` / `adapter_config.json`, and atomic
+  `<dir>.tmp-<pid>` + fsync + rename. Load verifies format, version, checksums, duplicate/missing
+  keys, optimizer slots against parameter names, RNG algorithm and scheduler/optimizer `base_lr`.
+* `std.eval` (`runtime/src/eval.rs`): `perplexity` (and `perplexity_lora`), `exact_match`
+  (whitespace-collapse + lowercase normalization) and `latency` (`p50_ms`, `p95_ms`, `ttft_ms`,
+  `tokens_per_s`, `warmup`, `runs`), with named errors for non-finite logits or no supervised tokens.
+* CLI `telvax finetune` (`cli/src/finetune.rs`) and `telvax eval` (`cli/src/eval.rs`): native
+  LoRA/QLoRA SFT (adapter + checkpoint + `train_report.json`) and deterministic eval JSON reports
+  with command, `model_sha256` and `data_sha256`. No Python/PyTorch at runtime.
+* `benchmarks/llm-3b/`: four-arm specification (`manifest.json`), manual GPU runner (`run.sh`,
+  refuses < 24 GiB VRAM and samples `nvidia-smi` every 100 ms), `py_peft_reference.py`,
+  `validate_results.py`, `README.md` and `results/.gitkeep`.
+* Verification (`CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=1`):
+  - `cargo test -p telvax_runtime --test checkpoint_eval`: **4 passed** — `State` save/load manifest
+    and SHA-256 verification, modal accessors; bit-identical resume parity after 6 AdamW steps vs
+    save at step 2 + load + 2 steps on both F32 and BF16 bases (FP32 master weights, seeded
+    dropout/shuffle); integrity/error tests for version 2, corrupt shard checksum, missing `m:<p>`
+    slot, `pcg64` RNG, `base_lr` mismatch, older-step overwrite without `force`, missing
+    `checkpoint.json` and clean atomic failure; perplexity vs explicit NLL, deterministic greedy
+    and seeded `exact_match`, `LatencyReport` math on canned timings and `.tvx` library/CLI parity.
+  - `cargo test -p telvax_cli --test llm_cpu`: **1 passed** — CLI `finetune`/`eval` plus four-arm
+    CPU benchmark dry run on the tiny fixture; `manifest.json` with SHA-256 and results JSON pass
+    `benchmarks/llm-3b/validate_results.py`.
+  - `cargo test -p telvax_cli --test tools`: **33 passed** (no CLI regressions).
+  - `cargo test -p telvax_hir --test reference`: **5 passed**; `cargo fmt --all --check` clean on
+    changed files (4 pre-existing nightly rustfmt diffs in untouched files).
+
+### Explicitly deferred to the GPU validation host
+
+Real 3B four-arm training/evaluation, separated public dataset checksums, held-out perplexity and
+quality improvement vs base, PyTorch+PEFT quality parity, peak VRAM, GPU latency/tokens/s, FLOPs
+measurements and CUDA checkpoint resume (RFC 0049 / #621, #622, #630). `benchmarks/llm-3b/results/`
+contains no 3B results.

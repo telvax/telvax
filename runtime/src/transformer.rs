@@ -1383,7 +1383,7 @@ fn optional_bool_tensor(t: Option<&Value>) -> Result<Option<Vec<bool>>, RuntimeE
 }
 
 /// `std.transformer.forward(model, input_ids, cache?, attention_mask?) -> (logits, KVCache?)`.
-pub(crate) fn forward(args: &[Value]) -> Result<Value, RuntimeError> {
+pub fn forward(args: &[Value]) -> Result<Value, RuntimeError> {
     if !(2..=4).contains(&args.len()) {
         return err(format!(
             "{FORWARD}: expected 2 to 4 arguments, found {}",
