@@ -896,6 +896,12 @@ pub(crate) fn call_function(
     if path.starts_with("std::ml::") {
         return crate::ml::call(interp, path, &args);
     }
+    if path.starts_with("std::autograd::") {
+        return crate::autograd::call(interp, path, &args, result);
+    }
+    if path.starts_with("std::optim::") {
+        return crate::optim::call(interp, path, &args, result);
+    }
     if path.starts_with("std::nn::") {
         if path.ends_with("::SGD::new") || path.ends_with("::Adam::new") {
             return crate::nn::new_opt(path, &args);
@@ -917,7 +923,9 @@ pub(crate) fn call_function(
         return crate::vecstore::call(interp, path, &args, result);
     }
     if path.starts_with("std::tensor::") {
-        return crate::tensor::call(path, &args, result, interp.quantization(), interp.device());
+        let out = crate::tensor::call(path, &args, result, interp.quantization(), interp.device())?;
+        crate::autograd::record(&interp.autograd, path, &args, &out)?;
+        return Ok(out);
     }
     if path.starts_with("std::table::") {
         return crate::table::call(interp, path, &args, result);
@@ -3979,6 +3987,18 @@ pub(crate) fn call_method(
         Value::Native(Native::NnTape(_))
         | Value::Native(Native::NnOptimizer(_))
         | Value::Native(Native::NnGrad(_)) => crate::nn::method(receiver, name, &args),
+        Value::Native(Native::AutoTape(_))
+        | Value::Native(Native::AutoVar(_))
+        | Value::Native(Native::AutoGrad(_)) => crate::autograd::method(
+            interp.expect("autograd methods need an interpreter"),
+            receiver,
+            name,
+            &args,
+        ),
+        Value::Native(Native::Opt(_))
+        | Value::Native(Native::Schedule(_))
+        | Value::Native(Native::Accumulator(_))
+        | Value::Native(Native::StepReport(_)) => crate::optim::method(receiver, name, &args),
         Value::Native(Native::Gbdt(_)) => return crate::gbdt::method(receiver, name, &args),
         Value::Native(Native::LogisticSGDModel(_)) => {
             return crate::sgd::method(receiver, name, &args);

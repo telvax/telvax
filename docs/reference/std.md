@@ -2843,7 +2843,7 @@ Softmax cross entropy from logits and class indices, recorded for autodiff.
 #### `std.nn.backward`
 
 ```text
-std.nn.backward(tape: Tape, loss: Tensor[f32, 1]) -> Grads
+std.nn.backward(tape: Tape, loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads
 ```
 
 Runs the reverse pass and stores one gradient per parameter name. The loss must have been computed on this tape.
@@ -2883,7 +2883,7 @@ Adam with bias correction. Moments are kept in the optimizer, so a fresh tape do
 #### `std.nn.step`
 
 ```text
-std.nn.step(optimizer: SGD | Adam, tape: Tape) -> None
+std.nn.step(optimizer: SGD | Adam, tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport
 ```
 
 Applies the gradients of the last `backward` to the parameters of `tape`. `optimizer.step(tape)` is the same call.
@@ -4001,6 +4001,110 @@ std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]
 
 A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. Available in every build except `telvax-lite`; tokenizers is pure Rust.
 
+#### `std.autograd.Tape.new`
+
+```text
+std.autograd.Tape.new() -> Tape
+```
+
+A fresh dynamic, multi-call recording. Create one per forward pass (or per training step); it becomes the active tape for differentiable `std.tensor` operations.
+
+#### `std.autograd.watch`
+
+```text
+std.autograd.watch(name: Text, value: Tensor[d, ...], trainable: Bool = true, no_decay: Bool = false) -> Var
+```
+
+Registers a long-lived parameter once, outside any forward pass. Any active tape that sees an operation on this value records its adjoint; gradients and optimizer slots are keyed by `name`. A duplicate name is an error.
+
+#### `std.autograd.freeze`
+
+```text
+std.autograd.freeze(var: Var) -> None
+```
+
+Marks a variable non-trainable: it gets a zero gradient and the optimizer does not change it. `var.freeze()` is the same call.
+
+#### `std.autograd.detach`
+
+```text
+std.autograd.detach(x: Tensor[d, ...]) -> Tensor[d, ...]
+```
+
+Returns a tensor sharing the data but not the recording identity, so operations on the result are not traced.
+
+#### `std.autograd.no_grad`
+
+```text
+std.autograd.no_grad(tape: Tape, fn: () -> R) -> R
+```
+
+Runs `fn` without recording differentiable operations; the previous scope is restored even if `fn` fails.
+
+#### `std.autograd.retain_graph`
+
+```text
+std.autograd.retain_graph(tape: Tape) -> None
+```
+
+Keeps the recorded graph after `backward` so more backward passes can walk it.
+
+#### `std.autograd.clear`
+
+```text
+std.autograd.clear(tape: Tape) -> None
+```
+
+Drops the nodes and accumulated gradients of a tape while keeping the current values of watched variables.
+
+#### `std.autograd.backward`
+
+```text
+std.autograd.backward(tape: Tape, loss: Tensor[d, ...] | Float, retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads
+```
+
+Runs reverse-mode autodiff from `loss`. With `accumulate = false` gradients are replaced; with `true`, `scale * g` is added to the persistent buffer. By default the tape is consumed; `retain_graph` keeps it for another pass.
+
+#### `std.autograd.grad`
+
+```text
+std.autograd.grad(grads: Grads, var: Var) -> Result[Tensor[grad_d, ...], Text]
+```
+
+The gradient of a watched variable, with the shape and dtype taken from the annotated result. `grad_d` is `f32` for `f16`/`bf16`/`f32` parameters and `Float` (`f64`) for `f64` parameters.
+
+#### `std.autograd.checkpoint`
+
+```text
+std.autograd.checkpoint(tape: Tape, segment: (Tape) -> R) -> R
+```
+
+Runs `segment` on a temporary local tape, recording only its captured inputs and the closure. During `backward` the segment is recomputed and adjoints flow through the local tape, reducing peak activation memory.
+
+#### `std.autograd.mse`
+
+```text
+std.autograd.mse(prediction: Tensor[d, ...], target: Tensor[d, ...]) -> Tensor[f32, 1]
+```
+
+Mean squared error, recorded on the active tape.
+
+#### `std.autograd.bce`
+
+```text
+std.autograd.bce(probability: Tensor[d, ...], target: Tensor[d, ...]) -> Tensor[f32, 1]
+```
+
+Binary cross entropy from probabilities, clamped for numerical stability and recorded on the active tape.
+
+#### `std.autograd.cross_entropy`
+
+```text
+std.autograd.cross_entropy(logits: Tensor[f32, N, C], labels: Tensor[f32, N], ignore_index: Int = -100) -> Tensor[f32, 1]
+```
+
+Softmax cross entropy with an ignored class index excluded from both numerator and denominator.
+
 ## Types
 
 ### `std.http.Request`
@@ -4160,6 +4264,38 @@ Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything l
 | `width() -> Int` | The number of features in the produced vector. |
 | `target() -> Text` | The name of the target column, if one was given when fitting. |
 
+### `std.autograd.Tape`
+
+Made by `std.autograd.Tape.new()`: a dynamic multi-call reverse-mode recording over differentiable `std.tensor` operations.
+
+| Method | What it does |
+|---|---|
+| `bind(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]` | Registers a parameter under `name` and returns it unchanged. The same call as `std.nn.bind(tape, name, value)`. |
+| `backward(loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads` | Runs the reverse pass from `loss` and returns the gradients. The function form `std.autograd.backward` takes the tape as its first argument. |
+| `retain_graph() -> None` | Keeps the graph after `backward` for another reverse pass. |
+| `clear() -> None` | Drops nodes and gradients while keeping the current parameter values. |
+| `checkpoint(segment: (Tape) -> R) -> R` | Records only the inputs and closure of `segment`, recomputing it during `backward`. |
+| `param(name: Text) -> Tensor[f32, ..]` | The current value of a parameter, after the last optimizer step. The function form `std.nn.param` also checks the annotated shape. |
+
+### `std.autograd.Var`
+
+Made by `std.autograd.watch`: a long-lived parameter handle read with `value()` and queried with `requires_grad()`.
+
+| Method | What it does |
+|---|---|
+| `value() -> Tensor` | The current value of the watched variable. |
+| `requires_grad() -> Bool` | Whether the variable is trainable. |
+| `freeze() -> None` | Freezes the variable, so its gradient is zero. |
+| `name() -> Text` | The name given to `std.autograd.watch`. |
+
+### `std.autograd.Grads`
+
+Made by `std.autograd.backward`: gradients of the watched variables, read with `std.autograd.grad` or `get(name)`.
+
+| Method | What it does |
+|---|---|
+| `get(name: Text) -> Tensor[f32, ..]` | The gradient of a parameter by name. The function forms `std.nn.grad` and `std.autograd.grad` also check the annotated shape. |
+
 ### `std.nn.Tape`
 
 Made by `std.nn.Tape.new()`: the operations of one training step, the named parameters and their gradients. Create a new tape each iteration of the training loop.
@@ -4167,7 +4303,10 @@ Made by `std.nn.Tape.new()`: the operations of one training step, the named para
 | Method | What it does |
 |---|---|
 | `bind(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]` | Registers a parameter under `name` and returns it unchanged. The same call as `std.nn.bind(tape, name, value)`. |
-| `backward(loss: Tensor[f32, 1]) -> Grads` | Runs the reverse pass from `loss` and returns the gradients of the parameters. |
+| `backward(loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads` | Runs the reverse pass from `loss` and returns the gradients. The function form `std.autograd.backward` takes the tape as its first argument. |
+| `retain_graph() -> None` | Keeps the graph after `backward` for another reverse pass. |
+| `clear() -> None` | Drops nodes and gradients while keeping the current parameter values. |
+| `checkpoint(segment: (Tape) -> R) -> R` | Records only the inputs and closure of `segment`, recomputing it during `backward`. |
 | `param(name: Text) -> Tensor[f32, ..]` | The current value of a parameter, after the last optimizer step. The function form `std.nn.param` also checks the annotated shape. |
 
 ### `std.nn.Grads`
@@ -4176,7 +4315,7 @@ Made by `backward`: a gradient for each parameter of the tape, read by name with
 
 | Method | What it does |
 |---|---|
-| `get(name: Text) -> Tensor[f32, ..]` | The gradient of a parameter by name. The function form `std.nn.grad` also checks the annotated shape. |
+| `get(name: Text) -> Tensor[f32, ..]` | The gradient of a parameter by name. The function forms `std.nn.grad` and `std.autograd.grad` also check the annotated shape. |
 
 ### `std.nn.SGD`
 

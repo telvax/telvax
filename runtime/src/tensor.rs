@@ -42,7 +42,7 @@ pub(crate) enum DType {
 }
 
 impl DType {
-    fn from_prim(p: Prim) -> Option<Self> {
+    pub(crate) fn from_prim(p: Prim) -> Option<Self> {
         Some(match p {
             Prim::F16 => Self::F16,
             Prim::BF16 => Self::BF16,
@@ -54,7 +54,7 @@ impl DType {
         })
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::F16 => "f16",
             Self::BF16 => "bf16",
@@ -65,7 +65,7 @@ impl DType {
         }
     }
 
-    fn from_tensor(t: &TensorVal) -> Result<Self, RuntimeError> {
+    pub(crate) fn from_tensor(t: &TensorVal) -> Result<Self, RuntimeError> {
         if let Some(h) = t.half {
             return Ok(match h {
                 HalfKind::F16 => Self::F16,
@@ -81,12 +81,12 @@ impl DType {
         }
     }
 
-    fn is_float(self) -> bool {
+    pub(crate) fn is_float(self) -> bool {
         matches!(self, Self::F16 | Self::BF16 | Self::F32 | Self::F64)
     }
 
     /// `f64` when any input is `f64`, otherwise `f32` (RFC 0048 section 2).
-    fn acc(self) -> DType {
+    pub(crate) fn acc(self) -> DType {
         if self == Self::F64 {
             Self::F64
         } else {
@@ -95,7 +95,7 @@ impl DType {
     }
 }
 
-fn shape_str(shape: &[usize]) -> String {
+pub(crate) fn shape_str(shape: &[usize]) -> String {
     format!(
         "[{}]",
         shape
@@ -106,7 +106,7 @@ fn shape_str(shape: &[usize]) -> String {
     )
 }
 
-fn tensor_desc(t: &TensorVal) -> String {
+pub(crate) fn tensor_desc(t: &TensorVal) -> String {
     match DType::from_tensor(t) {
         Ok(d) => format!("Tensor[{}, {}]", d.name(), shape_str(&t.shape)),
         Err(_) => format!("Tensor[{}, {}]", t.dtype(), shape_str(&t.shape)),
@@ -114,7 +114,7 @@ fn tensor_desc(t: &TensorVal) -> String {
 }
 
 /// Result element type of an elementwise binary op (RFC 0048 section 2).
-fn promote(path: &str, a: &TensorVal, b: &TensorVal) -> Result<DType, RuntimeError> {
+pub(crate) fn promote(path: &str, a: &TensorVal, b: &TensorVal) -> Result<DType, RuntimeError> {
     let (da, db) = (DType::from_tensor(a)?, DType::from_tensor(b)?);
     let bad = || {
         RuntimeError::new(format!(
@@ -135,7 +135,11 @@ fn promote(path: &str, a: &TensorVal, b: &TensorVal) -> Result<DType, RuntimeErr
 }
 
 /// NumPy-style right-aligned broadcasting; `axis` in the error is the aligned axis index.
-fn broadcast_shape(path: &str, a: &[usize], b: &[usize]) -> Result<Vec<usize>, RuntimeError> {
+pub(crate) fn broadcast_shape(
+    path: &str,
+    a: &[usize],
+    b: &[usize],
+) -> Result<Vec<usize>, RuntimeError> {
     let rank = a.len().max(b.len());
     let (pa, pb) = (rank - a.len(), rank - b.len());
     let mut out = Vec::with_capacity(rank);
@@ -158,7 +162,11 @@ fn broadcast_shape(path: &str, a: &[usize], b: &[usize]) -> Result<Vec<usize>, R
     Ok(out)
 }
 
-fn batch_broadcast_shape(path: &str, a: &[usize], b: &[usize]) -> Result<Vec<usize>, RuntimeError> {
+pub(crate) fn batch_broadcast_shape(
+    path: &str,
+    a: &[usize],
+    b: &[usize],
+) -> Result<Vec<usize>, RuntimeError> {
     let rank = a.len().max(b.len());
     let (pa, pb) = (rank - a.len(), rank - b.len());
     let mut out = Vec::with_capacity(rank);
@@ -181,7 +189,7 @@ fn batch_broadcast_shape(path: &str, a: &[usize], b: &[usize]) -> Result<Vec<usi
     Ok(out)
 }
 
-fn strides(shape: &[usize]) -> Vec<usize> {
+pub(crate) fn strides(shape: &[usize]) -> Vec<usize> {
     let mut s = vec![1; shape.len()];
     let mut acc = 1;
     for i in (0..shape.len()).rev() {
@@ -193,7 +201,7 @@ fn strides(shape: &[usize]) -> Vec<usize> {
 
 /// Strides for reading `src` as if it had shape `target` (size-1 and missing leading axes -> 0).
 /// Element strides for a matrix operand's batch dims, broadcast to `batch`.
-fn batch_strides(shape: &[usize], batch: &[usize]) -> Vec<usize> {
+pub(crate) fn batch_strides(shape: &[usize], batch: &[usize]) -> Vec<usize> {
     let n = shape.len() - 2;
     let pad = batch.len() - n;
     let s = strides(shape);
@@ -204,7 +212,7 @@ fn batch_strides(shape: &[usize], batch: &[usize]) -> Vec<usize> {
     out
 }
 
-fn broadcast_strides(target: &[usize], src: &[usize]) -> Vec<usize> {
+pub(crate) fn broadcast_strides(target: &[usize], src: &[usize]) -> Vec<usize> {
     let pad = target.len() - src.len();
     let s = strides(src);
     let mut out = vec![0; target.len()];
@@ -214,7 +222,7 @@ fn broadcast_strides(target: &[usize], src: &[usize]) -> Vec<usize> {
     out
 }
 
-fn coords(i: usize, shape: &[usize]) -> Vec<usize> {
+pub(crate) fn coords(i: usize, shape: &[usize]) -> Vec<usize> {
     let mut idx = i;
     let mut c = vec![0; shape.len()];
     for d in (0..shape.len()).rev() {
@@ -224,15 +232,15 @@ fn coords(i: usize, shape: &[usize]) -> Vec<usize> {
     c
 }
 
-fn flat_index(c: &[usize], st: &[usize]) -> usize {
+pub(crate) fn flat_index(c: &[usize], st: &[usize]) -> usize {
     c.iter().zip(st).map(|(v, s)| v * s).sum()
 }
 
-fn flat_at(i: usize, shape: &[usize], bstrides: &[usize]) -> usize {
+pub(crate) fn flat_at(i: usize, shape: &[usize], bstrides: &[usize]) -> usize {
     flat_index(&coords(i, shape), bstrides)
 }
 
-fn normalize_axis(path: &str, axis: i64, rank: usize) -> Result<usize, RuntimeError> {
+pub(crate) fn normalize_axis(path: &str, axis: i64, rank: usize) -> Result<usize, RuntimeError> {
     let a = if axis < 0 { axis + rank as i64 } else { axis };
     if a < 0 || a >= rank as i64 {
         return err(format!(
@@ -244,20 +252,20 @@ fn normalize_axis(path: &str, axis: i64, rank: usize) -> Result<usize, RuntimeEr
 
 /// Accumulator buffer: `f32` for `f16`/`bf16`/`f32`, `f64` if any input was `f64`.
 #[derive(Clone)]
-enum AccBuf {
+pub(crate) enum AccBuf {
     F32(Vec<f32>),
     F64(Vec<f64>),
 }
 
 impl AccBuf {
-    fn from_tensor(t: &TensorVal, acc: DType) -> Self {
+    pub(crate) fn from_tensor(t: &TensorVal, acc: DType) -> Self {
         match acc {
             DType::F64 => Self::F64(t.to_f64_vec()),
             _ => Self::F32(t.to_f32_vec()),
         }
     }
 
-    fn zeros(shape: &[usize], acc: DType) -> Self {
+    pub(crate) fn zeros(shape: &[usize], acc: DType) -> Self {
         let n: usize = shape.iter().product();
         match acc {
             DType::F64 => Self::F64(vec![0.0; n]),
@@ -265,7 +273,7 @@ impl AccBuf {
         }
     }
 
-    fn gather(self, target: &[usize], src: &[usize]) -> Self {
+    pub(crate) fn gather(self, target: &[usize], src: &[usize]) -> Self {
         let bs = broadcast_strides(target, src);
         let n: usize = target.iter().product();
         match self {
@@ -275,7 +283,7 @@ impl AccBuf {
     }
 
     /// Round the accumulated values once into the output element type.
-    fn into_value(self, shape: Vec<usize>, out: DType) -> Value {
+    pub(crate) fn into_value(self, shape: Vec<usize>, out: DType) -> Value {
         let t = match (self, out) {
             (Self::F32(v), DType::F16) => TensorVal::from_f16(shape, v),
             (Self::F32(v), DType::BF16) => TensorVal::from_bf16(shape, v),
@@ -298,14 +306,14 @@ impl AccBuf {
         Value::Tensor(Arc::new(t))
     }
 
-    fn map(self, f32_fn: impl Fn(f32) -> f32, f64_fn: impl Fn(f64) -> f64) -> Self {
+    pub(crate) fn map(self, f32_fn: impl Fn(f32) -> f32, f64_fn: impl Fn(f64) -> f64) -> Self {
         match self {
             Self::F32(v) => Self::F32(v.into_iter().map(f32_fn).collect()),
             Self::F64(v) => Self::F64(v.into_iter().map(f64_fn).collect()),
         }
     }
 
-    fn zip(
+    pub(crate) fn zip(
         self,
         other: Self,
         f32_fn: impl Fn(f32, f32) -> f32,
@@ -324,7 +332,7 @@ impl AccBuf {
 
     /// Reduce along `axis` (or all axes when `None`). The reducer receives the reduction
     /// length and a getter returning `(flat_input_index, value)` in ascending index order.
-    fn axis_reduce<T: Copy + 'static, R>(
+    pub(crate) fn axis_reduce<T: Copy + 'static, R>(
         &self,
         shape: &[usize],
         axis: Option<usize>,
@@ -377,7 +385,7 @@ impl AccBuf {
     }
 }
 
-trait AsSlice<T> {
+pub(crate) trait AsSlice<T> {
     fn as_slice(&self) -> &[T];
 }
 impl AsSlice<f32> for AccBuf {
@@ -727,7 +735,7 @@ fn target(ty: &Ty, what: &str) -> Result<(Vec<usize>, DType), RuntimeError> {
     Ok((dims, dtype))
 }
 
-fn cast_f64_to(shape: Vec<usize>, data: Vec<f64>, dtype: DType) -> Res {
+pub(crate) fn cast_f64_to(shape: Vec<usize>, data: Vec<f64>, dtype: DType) -> Res {
     let expected: usize = shape.iter().product();
     if expected != data.len() {
         return err(format!(
@@ -774,7 +782,11 @@ fn zip(
 }
 
 /// Gathers a boolean mask broadcast into `target`'s shape.
-fn gather_mask(path: &str, target: &[usize], mask: &TensorVal) -> Result<Vec<bool>, RuntimeError> {
+pub(crate) fn gather_mask(
+    path: &str,
+    target: &[usize],
+    mask: &TensorVal,
+) -> Result<Vec<bool>, RuntimeError> {
     if broadcast_shape(path, target, &mask.shape)? != target {
         return err(format!(
             "{path}: `mask` shape {} cannot broadcast to {}",
@@ -789,12 +801,12 @@ fn gather_mask(path: &str, target: &[usize], mask: &TensorVal) -> Result<Vec<boo
 }
 
 /// Broadcasts a reduced result back to `target`'s shape.
-fn expand_reduced(values: AccBuf, reduced_shape: &[usize], target: &[usize]) -> AccBuf {
+pub(crate) fn expand_reduced(values: AccBuf, reduced_shape: &[usize], target: &[usize]) -> AccBuf {
     values.gather(target, reduced_shape)
 }
 
 /// Abramowitz & Stegun 7.1.26 error function, accurate to ~1.5e-7 (well within f32 tolerances).
-fn erf_f64(x: f64) -> f64 {
+pub(crate) fn erf_f64(x: f64) -> f64 {
     let sign = if x < 0.0 { -1.0 } else { 1.0 };
     let x = x.abs();
     let t = 1.0 / (1.0 + 0.3275911 * x);
@@ -804,7 +816,7 @@ fn erf_f64(x: f64) -> f64 {
     sign * (1.0 - poly * (-x * x).exp())
 }
 
-fn erf_f32(x: f32) -> f32 {
+pub(crate) fn erf_f32(x: f32) -> f32 {
     erf_f64(f64::from(x)) as f32
 }
 
