@@ -518,7 +518,11 @@ fn size(v: &Value) -> (u64, u64) {
     match v {
         Value::LazyTable(t) => (
             t.count.lock().unwrap().unwrap_or(0) as u64,
-            t.rows.lock().unwrap().as_ref().map_or(0, |rows| rows.len() as u64),
+            t.rows
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, |rows| rows.len() as u64),
         ),
         Value::Table(t) => (
             t.batch.num_rows() as u64,

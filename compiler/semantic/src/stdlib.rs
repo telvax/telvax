@@ -4373,6 +4373,269 @@ fn au_cross_entropy(args: &[Ty]) -> Result<Ty, String> {
     Ok(f32_tensor(vec![Dim::Lit(1)]))
 }
 
+// ---- RFC 0053 / RFC 0054: LoRA, NF4, SFT data, checkpoints, eval ----
+
+fn generic_check(args: &[Ty], min: usize, max: usize) -> Result<Ty, String> {
+    if args.len() < min || args.len() > max {
+        return Err(format!(
+            "expected {min} to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    Ok(Ty::Unknown)
+}
+
+fn is_named_arg(args: &[Ty], i: usize, name: &str, what: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == name => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be `{what}`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn optional_named(args: &[Ty], i: usize, name: &str) -> Result<(), String> {
+    match args.get(i) {
+        None => Ok(()),
+        Some(Ty::Enum(e)) if e == "None" => Ok(()),
+        Some(Ty::Unknown) | Some(Ty::Never) => Ok(()),
+        Some(Ty::Named(n)) if n == name => Ok(()),
+        Some(Ty::Option(inner)) if matches!(**inner, Ty::Named(ref n) if n == name) => Ok(()),
+        Some(other) => Err(format!(
+            "argument {} must be `{name}?`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn optional_arg(args: &[Ty], i: usize) -> Result<(), String> {
+    match args.get(i) {
+        None | Some(Ty::Unknown) | Some(Ty::Never) => Ok(()),
+        Some(Ty::Enum(e)) if e == "None" => Ok(()),
+        Some(Ty::Option(_)) => Ok(()),
+        Some(Ty::Prim(_)) => Ok(()),
+        Some(Ty::IntVar(_)) | Some(Ty::FloatVar(_)) => Ok(()),
+        Some(other) => Err(format!("argument {} has unexpected type `{other}`", i + 1)),
+    }
+}
+
+fn r53_quantize_nf4(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 4)?;
+    let _ = want_tensor(args, 0)?;
+    optional_arg(args, 1)?;
+    if let Some(Ty::Prim(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never) = args.get(2) {
+    } else {
+        return Err("argument 3 must be an Int".into());
+    }
+    optional_arg(args, 3)?;
+    Ok(result_of(named("QuantizedTensor"), s()))
+}
+
+fn r53_dequantize_nf4(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "QuantizedTensor", "QuantizedTensor")?;
+    Ok(Ty::Unknown)
+}
+
+fn r53_quantized_matmul(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "QuantizedTensor", "QuantizedTensor")?;
+    Ok(Ty::Unknown)
+}
+
+fn r53_quantize_model_nf4(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 4)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    optional_arg(args, 1)?;
+    Ok(result_of(named("CausalLM"), s()))
+}
+
+fn r53_options_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 5)?;
+    want_int(args, 0)?;
+    Ok(named("Options"))
+}
+
+fn r53_wrap(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 2, 3)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "Options", "Options")?;
+    Ok(result_of(named("LoRAModel"), s()))
+}
+
+fn r53_lora_params(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(Ty::Map(Box::new(s()), Box::new(Ty::Unknown)))
+}
+
+fn r53_lora_set_eval(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(Ty::Unit)
+}
+
+fn r53_lora_unit_result(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn r53_lora_dir_result(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    want(args, 1, &s())?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn r53_merged_model(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(result_of(named("CausalLM"), s()))
+}
+
+fn r53_sft_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    is_named_arg(args, 1, "Batch", "Batch")?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn r53_trainer_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 2, 5)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    is_named_arg(args, 1, "AdamW", "AdamW")?;
+    optional_named(args, 2, "Schedule")?;
+    Ok(named("LoraTrainer"))
+}
+
+fn r53_train_step(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 3, 4)?;
+    is_named_arg(args, 0, "LoraTrainer", "LoraTrainer")?;
+    is_named_arg(args, 1, "LoRAModel", "LoRAModel")?;
+    is_named_arg(args, 2, "Batch", "Batch")?;
+    Ok(result_of(option_of(Ty::Prim(Prim::F64)), s()))
+}
+
+fn r53_adamw_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 7)?;
+    Ok(named("AdamW"))
+}
+
+fn r53_cosine_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 4)?;
+    want_int(args, 0)?;
+    Ok(named("Schedule"))
+}
+
+fn r53_accumulate(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_int(args, 0)?;
+    Ok(named("Accumulator"))
+}
+
+fn r53_load_jsonl(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Dataset"), s()))
+}
+
+fn r53_load_parquet(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(named("Dataset"), s()))
+}
+
+fn r53_encode_sft(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 3, 4)?;
+    is_named_arg(args, 0, "Dataset", "Dataset")?;
+    is_named_arg(args, 1, "Tokenizer", "Tokenizer")?;
+    want_int(args, 2)?;
+    Ok(result_of(named("EncodedDataset"), s()))
+}
+
+fn r53_batches(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 3, 5)?;
+    is_named_arg(args, 0, "EncodedDataset", "EncodedDataset")?;
+    want_int(args, 1)?;
+    want_int(args, 2)?;
+    Ok(result_of(vec_of(named("Batch")), s()))
+}
+
+fn r54_state_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 8)?;
+    optional_named(args, 1, "AdamW")?;
+    optional_named(args, 2, "Schedule")?;
+    optional_named(args, 3, "Generator")?;
+    Ok(named("State"))
+}
+
+fn r54_save(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 2, 3)?;
+    want(args, 0, &s())?;
+    is_named_arg(args, 1, "State", "State")?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn r54_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("State"), s()))
+}
+
+fn r54_perplexity(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "EncodedDataset", "EncodedDataset")?;
+    want_int(args, 2)?;
+    Ok(result_of(Ty::Prim(Prim::F64), s()))
+}
+
+fn r54_exact_match(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 4, 6)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "Tokenizer", "Tokenizer")?;
+    Ok(result_of(Ty::Prim(Prim::F64), s()))
+}
+
+fn r54_latency(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 4, 6)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "Tokenizer", "Tokenizer")?;
+    Ok(result_of(named("LatencyReport"), s()))
+}
+
+/// Const-generic zero-argument/check-arity method signature for the native opaque types.
+fn fixed<const N: usize, const R: u8>(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, N)?;
+    Ok(match R {
+        0 => Ty::Unit,
+        1 => Ty::Prim(Prim::I64),
+        2 => Ty::Prim(Prim::F64),
+        3 => Ty::bool(),
+        4 => Ty::Unknown,
+        5 => vec_of(Ty::Prim(Prim::I64)),
+        6 => s(),
+        7 => result_of(Ty::Unit, s()),
+        8 => Ty::Map(Box::new(s()), Box::new(Ty::Unknown)),
+        9 => result_of(named("CausalLM"), s()),
+        10 => result_of(named("AdamW"), s()),
+        11 => result_of(named("Schedule"), s()),
+        12 => result_of(named("Generator"), s()),
+        13 => Ty::Map(Box::new(s()), Box::new(s())),
+        15 => vec_of(Ty::Unknown),
+        16 => f32_tensor(vec![Dim::Lit(1)]),
+        17 => named("Value"),
+        18 => result_of(option_of(Ty::Prim(Prim::F64)), s()),
+        19 => named("Generator"),
+        _ => Ty::Unknown,
+    })
+}
+
 // ---- tables ------------------------------------------------------------------------------
 
 fn want_table(args: &[Ty], i: usize) -> Result<Option<String>, String> {
@@ -6490,6 +6753,42 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::transformer::generate", sig(transformer_generate)),
     ("std::transformer::Config::from_file", sig(config_from_file)),
     ("std::model::describe", sig(model_describe)),
+    ("std::quantization::quantize_nf4", sig(r53_quantize_nf4)),
+    ("std::quantization::dequantize_nf4", sig(r53_dequantize_nf4)),
+    (
+        "std::quantization::quantized_matmul",
+        sig(r53_quantized_matmul),
+    ),
+    (
+        "std::quantization::quantize_model_nf4",
+        sig(r53_quantize_model_nf4),
+    ),
+    ("std::lora::Options::new", sig(r53_options_new)),
+    ("std::lora::wrap", sig(r53_wrap)),
+    ("std::lora::params", sig(r53_lora_params)),
+    ("std::lora::set_eval", sig(r53_lora_set_eval)),
+    ("std::lora::merge", sig(r53_lora_unit_result)),
+    ("std::lora::unmerge", sig(r53_lora_unit_result)),
+    ("std::lora::merged_model", sig(r53_merged_model)),
+    ("std::lora::save_adapter", sig(r53_lora_dir_result)),
+    ("std::lora::load_adapter", sig(r53_lora_dir_result)),
+    ("std::lora::save_merged", sig(r53_lora_dir_result)),
+    ("std::lora::sft_loss", sig(r53_sft_loss)),
+    ("std::lora::Trainer::new", sig(r53_trainer_new)),
+    ("std::lora::train_step", sig(r53_train_step)),
+    ("std::optim::AdamW::new", sig(r53_adamw_new)),
+    ("std::optim::CosineSchedule::new", sig(r53_cosine_new)),
+    ("std::optim::accumulate", sig(r53_accumulate)),
+    ("std::data::load_jsonl", sig(r53_load_jsonl)),
+    ("std::data::load_parquet", sig(r53_load_parquet)),
+    ("std::data::encode_sft", sig(r53_encode_sft)),
+    ("std::data::batches", sig(r53_batches)),
+    ("std::checkpoint::State::new", sig(r54_state_new)),
+    ("std::checkpoint::save", sig(r54_save)),
+    ("std::checkpoint::load", sig(r54_load)),
+    ("std::eval::perplexity", sig(r54_perplexity)),
+    ("std::eval::exact_match", sig(r54_exact_match)),
+    ("std::eval::latency", sig(r54_latency)),
     ("std::table::from_rows", sig(from_rows)),
     (
         "std::table::from_json",
@@ -6619,6 +6918,57 @@ const FUNCTIONS: &[(&str, Sig)] = &[
 ];
 
 const METHODS: &[(&str, &str, Sig)] = &[
+    ("Options", "scale", sig(fixed::<0, 2>)),
+    ("Options", "r", sig(fixed::<0, 1>)),
+    ("Options", "alpha", sig(fixed::<0, 2>)),
+    ("Options", "dropout", sig(fixed::<0, 2>)),
+    ("LoRAModel", "set_eval", sig(fixed::<1, 0>)),
+    ("LoRAModel", "merge", sig(fixed::<0, 7>)),
+    ("LoRAModel", "unmerge", sig(fixed::<0, 7>)),
+    ("LoRAModel", "merged_model", sig(fixed::<0, 9>)),
+    ("LoRAModel", "save_adapter", sig(fixed::<1, 7>)),
+    ("LoRAModel", "load_adapter", sig(fixed::<1, 7>)),
+    ("LoRAModel", "save_merged", sig(fixed::<1, 7>)),
+    ("LoRAModel", "forward", sig(fixed::<1, 4>)),
+    ("LoRAModel", "logits", sig(fixed::<1, 4>)),
+    ("LoRAModel", "sft_loss", sig(fixed::<1, 16>)),
+    ("LoraTrainer", "step", sig(fixed::<0, 1>)),
+    ("LoraTrainer", "lr", sig(fixed::<0, 2>)),
+    ("LoraTrainer", "optimizer", sig(fixed::<0, 10>)),
+    ("LoraTrainer", "rng", sig(fixed::<0, 19>)),
+    ("LoraTrainer", "rng_state", sig(fixed::<0, 5>)),
+    ("AdamW", "step", sig(fixed::<0, 1>)),
+    ("Schedule", "lr", sig(fixed::<0, 2>)),
+    ("Schedule", "step", sig(fixed::<0, 1>)),
+    ("QuantizedTensor", "dequantize", sig(fixed::<0, 4>)),
+    ("QuantizedTensor", "shape", sig(fixed::<0, 5>)),
+    ("QuantizedTensor", "compute_dtype", sig(fixed::<0, 6>)),
+    ("QuantizedTensor", "block_size", sig(fixed::<0, 1>)),
+    ("QuantizedTensor", "double_quant", sig(fixed::<0, 3>)),
+    ("Dataset", "len", sig(fixed::<0, 1>)),
+    ("Dataset", "records", sig(fixed::<0, 15>)),
+    ("EncodedDataset", "len", sig(fixed::<0, 1>)),
+    ("EncodedDataset", "samples", sig(fixed::<0, 15>)),
+    ("EncodedDataset", "eos_token_id", sig(fixed::<0, 1>)),
+    ("EncodedDataset", "pad_token_id", sig(fixed::<0, 1>)),
+    ("Batch", "input_ids", sig(fixed::<0, 4>)),
+    ("Batch", "labels", sig(fixed::<0, 4>)),
+    ("Batch", "attention_mask", sig(fixed::<0, 4>)),
+    ("State", "step", sig(fixed::<0, 1>)),
+    ("State", "epoch", sig(fixed::<0, 1>)),
+    ("State", "seed", sig(fixed::<0, 1>)),
+    ("State", "params", sig(fixed::<0, 8>)),
+    ("State", "meta", sig(fixed::<0, 13>)),
+    ("State", "optimizer", sig(fixed::<0, 10>)),
+    ("State", "schedule", sig(fixed::<0, 11>)),
+    ("State", "rng", sig(fixed::<0, 12>)),
+    ("LatencyReport", "p50_ms", sig(fixed::<0, 2>)),
+    ("LatencyReport", "p95_ms", sig(fixed::<0, 2>)),
+    ("LatencyReport", "ttft_ms", sig(fixed::<0, 2>)),
+    ("LatencyReport", "tokens_per_s", sig(fixed::<0, 2>)),
+    ("LatencyReport", "warmup", sig(fixed::<0, 1>)),
+    ("LatencyReport", "runs", sig(fixed::<0, 1>)),
+    ("LatencyReport", "to_json", sig(fixed::<0, 17>)),
     ("CausalLM", "config", sig(config_get)),
     ("CausalLM", "params", sig(model_params)),
     ("KVCache", "append", sig(tf_cache_append)),
@@ -6828,6 +7178,18 @@ const TYPES: &[&str] = &[
     "std::random::Generator",
     "std::time::Duration",
     "std::sparse::Sparse",
+    "std::lora::Options",
+    "std::lora::LoRAModel",
+    "std::lora::LoraTrainer",
+    "std::quantization::QuantizedTensor",
+    "std::optim::AdamW",
+    "std::optim::Schedule",
+    "std::optim::Accumulator",
+    "std::data::Dataset",
+    "std::data::EncodedDataset",
+    "std::data::Batch",
+    "std::checkpoint::State",
+    "std::eval::LatencyReport",
     "std::transformer::CausalLM",
     "std::transformer::KVCache",
     "std::transformer::Config",

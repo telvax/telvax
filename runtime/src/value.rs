@@ -1341,18 +1341,36 @@ pub enum Native {
     AutoVar(Arc<crate::autograd::VarCell>),
     /// Grads returned by `std.autograd.backward`.
     AutoGrad(Arc<crate::autograd::Grads>),
-    /// `std.optim` optimizer handle.
-    Opt(Arc<crate::optim::Optimizer>),
-    /// `std.optim` learning-rate schedule.
-    Schedule(Arc<crate::optim::Schedule>),
+    /// `std.optim.AdamW`: optimizer with FP32 slots.
+    Opt(Arc<std::sync::RwLock<crate::optim::AdamW>>),
+    /// `std.optim.CosineSchedule`: learning-rate schedule.
+    Schedule(Arc<std::sync::RwLock<crate::optim::CosineSchedule>>),
     /// `std.optim.Accumulator`: gradient accumulation state.
-    Accumulator(Arc<crate::optim::Accumulator>),
+    Accumulator(Arc<std::sync::RwLock<crate::optim::GradientAccumulator>>),
     /// `std.optim.StepReport`: what one optimizer step did.
     StepReport(Arc<crate::optim::StepReport>),
     /// `std.ml.GBDT`: a fitted histogram gradient booster.
     Gbdt(Arc<crate::gbdt::GbdtVal>),
     /// `std.ml.LogisticSGDModel`: weights and bias fitted by streaming logistic SGD (RFC 0050).
     LogisticSGDModel(Arc<crate::sgd::LogisticSGDModelVal>),
+    /// `std.quantization.QuantizedTensor`: blockwise NF4 codes and absmax (RFC 0053).
+    QuantizedTensor(Arc<crate::quantization::QuantizedTensor>),
+    /// `std.lora.Options`: rank, alpha, dropout and targets (RFC 0053).
+    LoraOptions(Arc<crate::lora::LoraOptions>),
+    /// `std.lora.LoRAModel`: a causal LM with trainable low-rank adapters (RFC 0053).
+    LoRAModel(Arc<std::sync::RwLock<crate::lora::LoRAModel>>),
+    /// `std.lora.LoraTrainer`: optimizer slots, schedule and RNG for a training run.
+    LoraTrainer(Arc<std::sync::RwLock<crate::lora::LoraTrainer>>),
+    /// `std.data.Dataset`.
+    Dataset(Arc<crate::data::Dataset>),
+    /// `std.data.EncodedDataset`.
+    EncodedDataset(Arc<crate::data::EncodedDataset>),
+    /// `std.data.Batch`.
+    Batch(Arc<crate::data::Batch>),
+    /// `std.checkpoint.State`.
+    CheckpointState(Arc<crate::checkpoint::State>),
+    /// `std.eval.LatencyReport`.
+    LatencyReport(Arc<crate::eval::LatencyReport>),
     /// The answer to a request of `std.http.client`.
     HttpResponse(Arc<HttpResponseVal>),
     /// A file of a form (`req.uploads()`).
@@ -1419,6 +1437,16 @@ impl GeneratorVal {
     /// A number in `[0, 1)` with 53 random bits.
     pub fn float(&self) -> f64 {
         (self.next_u64() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
+    }
+
+    /// The 4×`u64` xoshiro256** internal state, for resumable checkpoints (RFC 0054).
+    pub fn state(&self) -> [u64; 4] {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Restores a generator from a saved xoshiro256** state.
+    pub fn from_state(state: [u64; 4]) -> Self {
+        Self(Mutex::new(state))
     }
 }
 

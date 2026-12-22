@@ -1726,6 +1726,105 @@ pub(crate) fn call_function(
                 Err(e) => Value::Err(Box::new(Value::str(e))),
             })
         }
+        // ---- RFC 0053 (LoRA / QLoRA / SFT data) and RFC 0054 (checkpoints / eval) ----
+        "std::quantization::quantize_nf4" => crate::quantization::quantize_nf4_value(&args),
+        "std::quantization::dequantize_nf4" => crate::quantization::dequantize_nf4_value(&args),
+        "std::quantization::quantized_matmul" => crate::quantization::quantized_matmul_value(&args),
+        "std::quantization::quantize_model_nf4" => {
+            let Value::Native(Native::CausalLM(m)) = &args[0] else {
+                return err("std.quantization.quantize_model_nf4: expected CausalLM");
+            };
+            let dtype = match args.get(1) {
+                None => "bf16".to_string(),
+                Some(Value::Str(s)) => s.to_string(),
+                _ => return err("std.quantization.quantize_model_nf4: compute_dtype must be Text"),
+            };
+            let block = match args.get(2) {
+                None => 64,
+                Some(Value::Int(n)) if *n > 0 => *n as usize,
+                _ => {
+                    return err(
+                        "std.quantization.quantize_model_nf4: block_size must be positive Int",
+                    );
+                }
+            };
+            let dq = match args.get(3) {
+                None => true,
+                Some(Value::Bool(b)) => *b,
+                _ => return err("std.quantization.quantize_model_nf4: double_quant must be Bool"),
+            };
+            Ok(
+                match crate::transformer::quantize_model_nf4(m, &dtype, block, dq) {
+                    Ok(q) => Value::Ok(Box::new(Value::Native(Native::CausalLM(Arc::new(q))))),
+                    Err(e) => Value::Err(Box::new(Value::str(e))),
+                },
+            )
+        }
+        "std::lora::Options::new" => crate::lora::options_new(&args),
+        "std::lora::wrap" => Ok(match crate::lora::wrap_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::params" => crate::lora::params_value(&args),
+        "std::lora::set_eval" => crate::lora::set_eval_value(&args),
+        "std::lora::merge" => Ok(match crate::lora::merge_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::unmerge" => Ok(match crate::lora::unmerge_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::merged_model" => Ok(match crate::lora::merged_model_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::save_adapter" | "std::lora::load_adapter" | "std::lora::save_merged" => {
+            let dir = want_str(&args[1])?;
+            let m = crate::lora::want_lora(&args[0])?;
+            let res = match path {
+                "std::lora::save_adapter" => {
+                    crate::lora::save_adapter(&m.read().unwrap_or_else(|e| e.into_inner()), &dir)
+                        .map(|_| Value::Unit)
+                }
+                "std::lora::load_adapter" => crate::lora::load_adapter(
+                    &mut m.write().unwrap_or_else(|e| e.into_inner()),
+                    &dir,
+                )
+                .map(|_| Value::Unit),
+                _ => crate::lora::save_merged(&m.read().unwrap_or_else(|e| e.into_inner()), &dir)
+                    .map(|_| Value::Unit),
+            };
+            Ok(match res {
+                Ok(v) => Value::Ok(Box::new(v)),
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::lora::sft_loss" => crate::lora::sft_loss_value(&args),
+        "std::lora::Trainer::new" => crate::lora::trainer_new(&args),
+        "std::lora::train_step" => Ok(match crate::lora::train_step_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::optim::AdamW::new" => crate::optim::adamw_new(&args),
+        "std::optim::CosineSchedule::new" => crate::optim::cosine_schedule_new(&args),
+        "std::optim::accumulate" => crate::optim::accumulate_new(&args),
+        "std::data::load_jsonl" => crate::data::load_jsonl_value(&args),
+        "std::data::load_parquet" => crate::data::load_parquet_value(&args),
+        "std::data::encode_sft" => crate::data::encode_sft_value(&args),
+        "std::data::batches" => crate::data::batches_value(&args),
+        "std::checkpoint::State::new" => crate::checkpoint::state_new(&args),
+        "std::checkpoint::save" => Ok(match crate::checkpoint::save_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::checkpoint::load" => Ok(match crate::checkpoint::load_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::eval::perplexity" => crate::eval::perplexity_value(&args),
+        "std::eval::exact_match" => crate::eval::exact_match_value(&args),
+        "std::eval::latency" => crate::eval::latency_value(&args),
         "std::json::parse" => {
             let Ty::Result(target, _) = result else {
                 return err("`std.json.parse` needs its result type");
@@ -3950,6 +4049,21 @@ pub(crate) fn call_method(
         Value::Native(Native::TransformerConfig(c)) => {
             crate::transformer::config_method(c, name, &args)
         }
+        Value::Native(Native::QuantizedTensor(q)) => crate::quantization::method(q, name, &args),
+        Value::Native(Native::LoraOptions(o)) => match name {
+            "scale" => Ok(Value::Float(o.scale())),
+            "r" => Ok(Value::Int(o.r as i64)),
+            "alpha" => Ok(Value::Float(o.alpha)),
+            "dropout" => Ok(Value::Float(o.dropout)),
+            other => err(format!("Options has no method `{other}`")),
+        },
+        Value::Native(Native::LoRAModel(m)) => crate::lora::method(m, name, &args),
+        Value::Native(Native::LoraTrainer(t)) => crate::lora::trainer_method(t, name, &args),
+        Value::Native(Native::Dataset(d)) => crate::data::method(d, name, &args),
+        Value::Native(Native::EncodedDataset(d)) => crate::data::encoded_method(d, name, &args),
+        Value::Native(Native::Batch(b)) => crate::data::batch_method(b, name, &args),
+        Value::Native(Native::CheckpointState(st)) => crate::checkpoint::method(st, name, &args),
+        Value::Native(Native::LatencyReport(r)) => crate::eval::report_method(r, name, &args),
         Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
         Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
         Value::Native(Native::Duration(s)) => match name {
