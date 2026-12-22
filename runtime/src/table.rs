@@ -32,7 +32,9 @@ use telvax_hir::table_ops::{JoinKind, Side};
 use telvax_hir::{Prim, Ty};
 
 use crate::interp::{Interp, RuntimeError};
-use crate::value::{LazySource, LazyTableVal, LazyTransform, StructVal, TableVal, TensorVal, Value};
+use crate::value::{
+    LazySource, LazyTableVal, LazyTransform, StructVal, TableVal, TensorVal, Value,
+};
 
 type Res = Result<Value, RuntimeError>;
 
@@ -759,10 +761,7 @@ fn stream_lazy(
                             break;
                         }
                         other => {
-                            return err(format!(
-                                "filter predicate returned {}",
-                                other.type_name()
-                            ));
+                            return err(format!("filter predicate returned {}", other.type_name()));
                         }
                     },
                     LazyTransform::Map(f) => {
@@ -785,10 +784,7 @@ fn stream_lazy(
 }
 
 /// The rows a lazy table produces, cached in the value after the first forcing point.
-pub(crate) fn lazy_rows(
-    interp: &Interp,
-    lazy: &LazyTableVal,
-) -> Result<Vec<Value>, RuntimeError> {
+pub(crate) fn lazy_rows(interp: &Interp, lazy: &LazyTableVal) -> Result<Vec<Value>, RuntimeError> {
     if let Some(rows) = lazy.rows.lock().unwrap().as_ref() {
         return Ok(rows.clone());
     }
@@ -2303,7 +2299,6 @@ fn lazy_open(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Res {
         rows: Arc::new(std::sync::Mutex::new(None)),
         count: Arc::new(std::sync::Mutex::new(None)),
     })))
-
 }
 
 /// A typed column reduction. `sum` returns the field's integer or float type; `mean` always a
@@ -2511,12 +2506,17 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 flight_unavailable()
             }
         }
-        "write_ipc" => write_ipc(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
-        "write_csv" => write_csv(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
+        "write_ipc" => {
+            write_ipc(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
+        }
+        "write_csv" => {
+            write_csv(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
+        }
         "write_parquet" => {
             #[cfg(feature = "tables")]
             {
-                write_parquet(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
+                write_parquet(&*want_table(interp, &args[0])?, &want_str(&args[1])?)
+                    .map(|()| Value::Unit)
             }
             #[cfg(not(feature = "tables"))]
             {
@@ -2528,13 +2528,22 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             {
                 let schema = schema_name(result, path)?;
                 let t = want_table(interp, &args[0])?;
+                let query = want_str(&args[1])?;
+                let fields = fields_of(interp, &schema)?;
+                // RFC 0047 columnar lowering for the typed feature pipeline subset; any other
+                // query continues through DataFusion unchanged.
+                if let Some(out) =
+                    crate::feature_sql::try_feature_pipeline(&t.batch, &query, &fields)?
+                {
+                    return table(schema.clone(), out);
+                }
                 let others = args[2..]
                     .iter()
                     .map(|a| want_table(interp, a))
                     .collect::<Result<Vec<_>, _>>()?;
                 let others: Vec<&RecordBatch> = others.iter().map(|t| &t.batch).collect();
-                let out = run_sql(&t.batch, &want_str(&args[1])?, &others)?;
-                table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
+                let out = run_sql(&t.batch, &query, &others)?;
+                table(schema.clone(), conform(&out, fields)?)
             }
             #[cfg(not(feature = "tables"))]
             {
@@ -2596,9 +2605,9 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
         }
         "map" => {
             if let Value::LazyTable(t) = &args[0] {
-                return Ok(Value::LazyTable(Arc::new(t.with_transform(
-                    LazyTransform::Map(args[1].clone()),
-                ))));
+                return Ok(Value::LazyTable(Arc::new(
+                    t.with_transform(LazyTransform::Map(args[1].clone())),
+                )));
             }
             let t = want_table(interp, &args[0])?;
             let schema = schema_name(result, path)?;
@@ -2610,9 +2619,9 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
         }
         "filter" => {
             if let Value::LazyTable(t) = &args[0] {
-                return Ok(Value::LazyTable(Arc::new(t.with_transform(
-                    LazyTransform::Filter(args[1].clone()),
-                ))));
+                return Ok(Value::LazyTable(Arc::new(
+                    t.with_transform(LazyTransform::Filter(args[1].clone())),
+                )));
             }
             let t = want_table(interp, &args[0])?;
             let mut keep = Vec::with_capacity(t.rows());
@@ -2640,9 +2649,9 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                         ));
                     }
                 };
-                return Ok(Value::LazyTable(Arc::new(t.with_transform(
-                    LazyTransform::Take(n),
-                ))));
+                return Ok(Value::LazyTable(Arc::new(
+                    t.with_transform(LazyTransform::Take(n)),
+                )));
             }
             let t = want_table(interp, &args[0])?;
             // The count form is the lazy path too; an eager table keeps the first `n` rows.

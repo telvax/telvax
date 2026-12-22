@@ -48,6 +48,7 @@ memmap2 = "0.9"
 datafusion = { version = "55.2.0", default-features = false, features = ["parquet", "sql", "math_expressions", "string_expressions", "datetime_expressions"], optional = true }
 parquet = { version = "59", default-features = false, features = ["arrow"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
+sqlparser = { version = "0.62", default-features = false, features = ["std"] }
 arrow-flight = { version = "59", default-features = false, features = ["tls-ring", "tls-webpki-roots"], optional = true }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-31", "tls-rustls"], optional = true }
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
