@@ -5850,3 +5850,23 @@ fn rfc0040_unsupported_time_operators_name_both_types() {
         "a float day count is not an Int: {errs:?}"
     );
 }
+
+#[test]
+fn from_floats_accepts_float_buffers_and_rejects_other_types() {
+    assert_clean(
+        "fn f(xs: List[Float], m: List[List[Float]], t: Tensor[f64, 4]) -> Text:\n    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(xs)))\n    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(m)))\n    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(t)))\n    \"\"",
+    );
+    assert_err(
+        "fn f(xs: List[Int]) -> Bytes:\n    std.bytes.from_floats(xs)\n",
+        "argument 1 must be a Float",
+    );
+    assert_err(
+        "fn f(x: Text) -> Bytes:\n    std.bytes.from_floats(x)\n",
+        "argument 1 must be a Float",
+    );
+    assert_clean("fn f(x: Float) -> Float:\n    std.math.round_to(x, 9)\n");
+    assert_err(
+        "fn f(x: Float) -> Float:\n    std.math.round_to(x, \"9\")\n",
+        "argument 2 must be an integer",
+    );
+}

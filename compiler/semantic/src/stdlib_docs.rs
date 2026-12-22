@@ -495,6 +495,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The nearest whole number, as a `Float`. Halves round away from zero.",
     ),
     f(
+        "std::math::round_to",
+        "std.math.round_to(x: Float, decimals: Int) -> Float",
+        "Rounds `x` to `decimals` decimal places with ties to even (NumPy's `np.round`), keeping `-0.0` and non-finite values. Use it before `std.bytes.from_floats` when hashing predictions rounded to 9 decimals.",
+    ),
+    f(
         "std::math::to_float",
         "std.math.to_float(x) -> Float",
         "A number as a `Float`.",
@@ -1597,6 +1602,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::bytes::from_text",
         "std.bytes.from_text(text: Text) -> Bytes",
         "The UTF-8 bytes of a text. `to_text` is the way back.",
+    ),
+    f(
+        "std::bytes::from_floats",
+        "std.bytes.from_floats(values: List[Float] | Tensor[f64, ..] | Tensor[f32, ..]) -> Bytes",
+        "The little-endian IEEE-754 float64 bytes of a Float, List[Float], nested List[List[Float]] or f64/f32 Tensor, flattened in row-major order with no per-element boxing: `-0.0`, infinities and NaN keep their bit patterns. Nulls and non-float values are errors. Use `std.math.round_to` for NumPy-style 1e-9 rounding of predictions before hashing.",
     ),
     f(
         "std::encoding::hex",
