@@ -30,6 +30,7 @@ pub mod rich;
 #[cfg(feature = "live")]
 mod services;
 mod show;
+mod sort_native;
 mod sparse;
 mod std_impl;
 mod table;

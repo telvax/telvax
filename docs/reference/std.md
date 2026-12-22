@@ -823,7 +823,7 @@ Groups the items by `f(item)`: each key maps to the items that produced it, in o
 std.iter.sort_by(items: List[T], before: (T, T) -> Bool)
 ```
 
-Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is stable, and ties keep the original order.
+Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is stable, and ties keep the original order. Simple comparisons (field paths compared with `<`, `<=`, `>`, `>=`) run through a native Rust comparator with keys extracted once per item; other predicates fall back to the interpreted comparator.
 
 #### `std.iter.sort_by_key`
 
@@ -831,7 +831,7 @@ Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is st
 std.iter.sort_by_key(items: List[T], f: (T) -> K)
 ```
 
-Sorts in place by `f(item)`, with the natural order of numbers, text, booleans and enum variants. The sort is stable.
+Sorts in place by `f(item)`, with the natural order of numbers (including `Float`), text, booleans and enum variants; nullable keys sort last. Floats use `-0.0 == 0.0` with NaN last. The sort is stable, with ties broken by input index, and simple key functions (field access, arithmetic, `int`) are evaluated natively without an interpreter callback per item.
 
 #### `std.iter.index_of`
 

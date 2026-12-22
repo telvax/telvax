@@ -376,6 +376,27 @@ fn iter_sort_by(args: &[Ty]) -> Result<Ty, String> {
     }
 }
 
+/// Keys of `sort_by_key` are ordered by `value_cmp` and may include `Float`, `Option` and
+/// structured values, unlike `Map` keys which must be hashable.
+fn sort_key_type(t: &Ty, what: &str) -> Result<(), String> {
+    fn sortable(t: &Ty) -> bool {
+        match t {
+            Ty::Prim(_) | Ty::Enum(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
+            Ty::Option(inner) => sortable(inner),
+            Ty::Tuple(parts) => parts.iter().all(sortable),
+            Ty::Struct(_) | Ty::Named(_) => true,
+            _ => false,
+        }
+    }
+    if sortable(t) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the key of `{what}` must be a comparable value, found `{t}`"
+        ))
+    }
+}
+
 fn iter_sort_by_key(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let item = elem(args, 0)?;
@@ -387,7 +408,7 @@ fn iter_sort_by_key(args: &[Ty]) -> Result<Ty, String> {
                     p[0]
                 ));
             }
-            map_key_type(r, "sort_by_key")?;
+            sort_key_type(r, "sort_by_key")?;
             Ok(Ty::Unit)
         }
         Ty::Unknown => Ok(Ty::Unit),

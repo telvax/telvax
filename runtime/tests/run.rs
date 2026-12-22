@@ -4649,6 +4649,197 @@ fn bad_base64(text: Text) -> Text:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `sort_by` and `sort_by_key` use a native comparator fast path for simple closures and accept
+/// `Float` keys with stable ties, `-0.0 == 0.0` and nulls last; complex comparators use the
+/// interpreted path with the same result.
+#[test]
+fn native_sort_fast_path_matches_interpreted_sort() {
+    let src = r#"
+type Item:
+    p: Float
+    name: Text
+    k: Text?
+
+fn sort_float_key(xs: List[Item]) -> Text:
+    xs.sort_by_key(x => x.p)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_int_scaled(xs: List[Item]) -> Text:
+    xs.sort_by_key(x => int(x.p * 1000000000.0))
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_float_by(xs: List[Item]) -> Text:
+    xs.sort_by((a, b) => a.p < b.p)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_float_by_desc(xs: List[Item]) -> Text:
+    xs.sort_by((a, b) => b.p < a.p)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_interpreted(xs: List[Item]) -> Text:
+    xs.sort_by((a, b) => std.math.floor(a.p * 10.0) < std.math.floor(b.p * 10.0))
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_nullable_key(xs: List[Item]) -> Text:
+    xs.sort_by_key(x => x.k)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_signed_zeros(xs: List[Float]) -> Text:
+    xs.sort_by_key(x => x)
+    f"{xs}"
+"#;
+    let i = load(src);
+    let items = |rows: Vec<(&str, f64, Option<&str>)>| -> Value {
+        Value::vec(
+            rows.into_iter()
+                .map(|(name, p, k)| {
+                    Value::Struct(Arc::new(telvax_runtime::StructVal {
+                        name: "Item".into(),
+                        fields: vec![
+                            ("p".into(), Value::Float(p)),
+                            ("name".into(), Value::str(name)),
+                            (
+                                "k".into(),
+                                match k {
+                                    Some(s) => Value::some(Value::str(s)),
+                                    None => Value::none(),
+                                },
+                            ),
+                        ],
+                    }))
+                })
+                .collect(),
+        )
+    };
+    let sample = items(vec![
+        ("c", 0.3, Some("x")),
+        ("a", 0.1, None),
+        ("d", 0.3, Some("a")),
+        ("b", 0.2, Some("b")),
+        ("e", 0.4, None),
+    ]);
+    let call = |f: &str, arg: Value| -> String { text(i.call(f, vec![arg]).unwrap()) };
+    let expected = "[\"a\", \"b\", \"c\", \"d\", \"e\"]";
+    assert_eq!(
+        call(
+            "sort_float_key",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_int_scaled",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_float_by",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_interpreted",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_float_by_desc",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        "[\"e\", \"c\", \"d\", \"b\", \"a\"]"
+    );
+    assert_eq!(
+        call(
+            "sort_nullable_key",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        "[\"d\", \"b\", \"c\", \"a\", \"e\"]"
+    );
+    assert_eq!(
+        call(
+            "sort_signed_zeros",
+            Value::vec(vec![
+                Value::Float(0.0),
+                Value::Float(-0.0),
+                Value::Float(-1.0),
+                Value::Float(1.0),
+            ])
+        ),
+        "[-1.0, 0.0, -0.0, 1.0]"
+    );
+    let _ = sample;
+}
+
+/// A large `Float` sort through the native fast path must stay linearithmic.
+#[test]
+fn sort_by_key_floats_handles_19827_rows_quickly() {
+    let src = r#"
+type Pair:
+    p: Float
+    y: Int
+
+fn run(n: Int) -> Text:
+    var xs: List[Pair] = []
+    for i in range(0, n):
+        let p = float((i * 7919) % n) / float(n)
+        xs.push(Pair(p: p, y: i % 2))
+    xs.sort_by_key(x => x.p)
+    f"{xs.len()} {xs[0].p}"
+"#;
+    let i = load(src);
+    let t = std::time::Instant::now();
+    let out = text(i.call("run", vec![Value::Int(19827)]).unwrap());
+    assert_eq!(out, "19827 0.0");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(5),
+        "sort took {:?}",
+        t.elapsed()
+    );
+}
+
 /// `std.bytes.from_floats` exposes little-endian f64 bytes to `std.crypto.sha256` with no
 /// intermediate `Value` boxing, matching NumPy's `<f8` buffer bytes and 1e-9 rounding.
 #[test]

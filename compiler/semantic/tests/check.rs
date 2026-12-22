@@ -5870,3 +5870,14 @@ fn from_floats_accepts_float_buffers_and_rejects_other_types() {
         "argument 2 must be an integer",
     );
 }
+
+#[test]
+fn sort_by_key_accepts_float_and_nullable_keys() {
+    assert_clean(
+        "type Pair:\n    p: Float\n    k: Text?\nfn f(xs: List[Pair]):\n    xs.sort_by_key(x => x.p)\n    xs.sort_by_key(x => x.k)\n    xs.sort_by((a, b) => a.p < b.p)\n",
+    );
+    assert_err(
+        "fn f(xs: List[List[Int]]):\n    xs.sort_by_key(x => x)\n",
+        "the key of `sort_by_key`",
+    );
+}
