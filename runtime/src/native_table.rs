@@ -490,21 +490,24 @@ fn native_group_by(
                     let v = cast(&col, &DataType::Float64)
                         .map_err(|e| RuntimeError::new(format!("grouping: {e}")))?;
                     let v = v.as_any().downcast_ref::<Float64Array>().expect("dtype");
-                    let mut acc: Vec<Option<f64>> = vec![None; groups];
+                    let mut vals: Vec<Vec<f64>> = vec![Vec::new(); groups];
                     let mut n = vec![0u64; groups];
                     for (g, x) in group_of.iter().zip(v.iter()) {
                         let Some(x) = x else { continue };
                         n[*g] += 1;
-                        acc[*g] = Some(match (acc[*g], func) {
-                            (None, _) => x,
-                            (Some(a), "min") => a.min(x),
-                            (Some(a), "max") => a.max(x),
-                            (Some(a), _) => a + x,
-                        });
+                        vals[*g].push(x);
                     }
-                    let values = acc.iter().zip(&n).map(|(a, n)| match (a, func) {
-                        (Some(a), "mean") => Some(a / *n as f64),
-                        (a, _) => *a,
+                    let values = vals.iter().zip(&n).map(|(v, n)| {
+                        if v.is_empty() {
+                            None
+                        } else if func == "min" {
+                            Some(v.iter().copied().fold(f64::INFINITY, f64::min))
+                        } else if func == "max" {
+                            Some(v.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                        } else {
+                            let total = crate::accum::pairwise_sum(v);
+                            Some(if func == "mean" { total / *n as f64 } else { total })
+                        }
                     });
                     Arc::new(Float64Array::from_iter(values))
                 } else {

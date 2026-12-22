@@ -11,6 +11,7 @@ use arrow::compute::cast;
 use arrow::datatypes::DataType;
 use telvax_hir::{Dim, Prim, Ty};
 
+use crate::accum::{pairwise_dot_strided, pairwise_sum};
 use crate::interp::RuntimeError;
 use crate::value::{TensorVal, Value};
 
@@ -425,9 +426,7 @@ pub(crate) fn call(
         "relu" => Ok(map(want_float_tensor(&args[0])?, |x| {
             if x > 0.0 { x } else { 0.0 }
         })),
-        "sigmoid" => Ok(map(want_float_tensor(&args[0])?, |x| {
-            1.0 / (1.0 + (-x).exp())
-        })),
+        "sigmoid" => Ok(map(want_float_tensor(&args[0])?, crate::accum::stable_sigmoid)),
         "ln" => Ok(map(want_float_tensor(&args[0])?, f64::ln)),
         "exp" => Ok(map(want_float_tensor(&args[0])?, f64::exp)),
         "asin" => Ok(map(want_float_tensor(&args[0])?, f64::asin)),
@@ -458,7 +457,7 @@ pub(crate) fn call(
         "sum" | "mean" => {
             let a = want_tensor(&args[0])?;
             let data = a.to_f64_vec();
-            let total: f64 = data.iter().sum();
+            let total: f64 = pairwise_sum(&data);
             let x = if name == "mean" {
                 total / data.len().max(1) as f64
             } else {
@@ -489,7 +488,7 @@ pub(crate) fn call(
                 ));
             }
             let (x, y) = (a.to_f64_vec(), b.to_f64_vec());
-            Ok(scalar(a, x.iter().zip(&y).map(|(p, q)| p * q).sum()))
+            Ok(scalar(a, crate::accum::pairwise_dot(&x, &y)))
         }
         "matmul" => {
             let (a, b) = (want_float_tensor(&args[0])?, want_float_tensor(&args[1])?);
@@ -531,13 +530,11 @@ pub(crate) fn call(
                 return Ok(Value::Tensor(Arc::new(TensorVal::from_f32(shape, out))));
             }
             let (x, y) = (a.to_f64_vec(), b.to_f64_vec());
+            // Pairwise sum over the reduction dimension in ascending index order (RFC 0050, #635).
             let mut out = vec![0.0; m * n];
             for i in 0..m {
-                for p in 0..k {
-                    let lhs = x[i * k + p];
-                    for j in 0..n {
-                        out[i * n + j] += lhs * y[p * n + j];
-                    }
+                for j in 0..n {
+                    out[i * n + j] = pairwise_dot_strided(&x, i * k, 1, &y, j, n, k);
                 }
             }
             Ok(rebuild(a, if vector { vec![m] } else { vec![m, n] }, out))
