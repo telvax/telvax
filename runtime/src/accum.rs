@@ -124,6 +124,9 @@ mod tests {
     fn strided_dot_matches_pairwise_dot() {
         let a: Vec<f64> = (0..300).map(|i| (i as f64) * 0.01).collect();
         let b: Vec<f64> = (0..300).map(|i| 1.0 - (i as f64) * 0.003).collect();
-        assert_eq!(pairwise_dot(&a, &b), pairwise_dot_strided(&a, 0, 1, &b, 0, 1, 300));
+        assert_eq!(
+            pairwise_dot(&a, &b),
+            pairwise_dot_strided(&a, 0, 1, &b, 0, 1, 300)
+        );
     }
 }
