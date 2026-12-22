@@ -1636,3 +1636,41 @@ pub(crate) fn trainer_method(
         other => return err(format!("LoraTrainer has no method `{other}`")),
     })
 }
+
+/// Returns a plain `CausalLM` for evaluation/generation with adapters applied, dequantizing an
+/// NF4 base to the compute dtype first so `merge` can fold the LoRA delta.
+pub fn merged_eval_model(model: &LoRAModel) -> Result<CausalLM, String> {
+    if !model.base.is_nf4() {
+        return merged_model(model);
+    }
+    let mut base = model.base.clone();
+    let dtype = base.compute_dtype.clone().unwrap_or_else(|| "bf16".into());
+    let nf4 = base.nf4.clone();
+    for (key, q) in &nf4 {
+        let vals: Vec<f32> = q
+            .dequantize_f32()
+            .into_iter()
+            .map(|x| quant_f32(x, &dtype))
+            .collect();
+        let t = match dtype.as_str() {
+            "f16" => TensorVal::from_f16(q.shape.clone(), vals),
+            _ => TensorVal::from_bf16(q.shape.clone(), vals),
+        };
+        base = with_replaced_weight(&base, key, Arc::new(t))?;
+    }
+    base.nf4.clear();
+    base.compute_dtype = None;
+    let mut copy = model.clone();
+    copy.base = base;
+    copy.merged = false;
+    copy.merge_delta.clear();
+    merge(&mut copy)?;
+    Ok(copy.base)
+}
+
+fn quant_f32(x: f32, dtype: &str) -> f32 {
+    match dtype {
+        "f16" => half::f16::from_f32(x).to_f32(),
+        _ => half::bf16::from_f32(x).to_f32(),
+    }
+}

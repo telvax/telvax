@@ -1,0 +1,57 @@
+{
+  "format": "telvax-llm-3b-benchmark",
+  "version": 1,
+  "status": "specification-only-no-3b-results",
+  "hardware_prerequisite": {
+    "device": "NVIDIA GPU",
+    "min_vram_gib": 24,
+    "reason": "LoRA BF16 on ~3B needs >= 24 GB; QLoRA NF4 needs >= 16 GB; CUDA launcher tracked in RFC 0049 / #621"
+  },
+  "model": {
+    "candidates": [
+      "Qwen/Qwen2.5-3B",
+      "meta-llama/Llama-3.2-3B"
+    ],
+    "url": null,
+    "sha256": null,
+    "note": "Weights are never bundled; fill url/sha256 on the GPU validation host."
+  },
+  "tokenizer": { "sha256": null },
+  "splits": {
+    "train": { "path": null, "sha256": null, "records": null },
+    "eval": { "path": null, "sha256": null, "records": null },
+    "disjoint": true
+  },
+  "shared": {
+    "seed": 0,
+    "max_seq_len": 512,
+    "batch_size": 4,
+    "grad_accum": 4,
+    "epochs": 2,
+    "lr": 0.0002,
+    "optimizer": "AdamW(beta1=0.9, beta2=0.95, eps=1e-8, weight_decay=0.0)",
+    "schedule": "CosineSchedule(min_lr=0, warmup_steps=total_steps/10)"
+  },
+  "arms": [
+    { "name": "base", "kind": "eval_only", "quantize": null, "lora": null },
+    { "name": "lora-bf16", "kind": "telvax", "quantize": "bf16", "lora": { "r": 16, "alpha": 32, "dropout": 0.05, "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"] } },
+    { "name": "qlora-nf4", "kind": "telvax", "quantize": "nf4", "lora": { "r": 16, "alpha": 32, "dropout": 0.05, "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"] } },
+    { "name": "pytorch-peft-reference", "kind": "pytorch-peft-bnb", "quantize": "nf4", "lora": { "r": 16, "alpha": 32, "dropout": 0.05 } }
+  ],
+  "metrics": [
+    "held_out_perplexity", "exact_match", "qualitative_samples",
+    "latency_p50_ms", "latency_p95_ms", "ttft_ms", "tokens_per_s",
+    "peak_vram_mib", "training_wall_time_s", "flops_per_token"
+  ],
+  "flops_per_token_formula": {
+    "training_step": "6 * active_params",
+    "generation": "2 * active_params"
+  },
+  "acceptance": {
+    "base_vs_lora": "measurable held-out perplexity and quality improvement",
+    "adapter_reload": "reproduces trained logits and metrics",
+    "checkpoint_resume": "bit-identical on the same hardware/dtype/seed/Telvax version",
+    "peft_parity": "within 1% relative held-out perplexity and 0.01 absolute accuracy"
+  },
+  "results": []
+}

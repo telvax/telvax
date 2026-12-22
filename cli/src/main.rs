@@ -1,6 +1,8 @@
 mod bundle;
 mod check;
 mod doctor;
+mod eval;
+mod finetune;
 mod infer;
 mod migrate;
 mod native;
@@ -35,6 +37,13 @@ usage:
                                                             local HF Qwen2/Llama decoding (CPU)
   telvax chat <dir> [--max-new-tokens N] [--temperature F] [--top-p F] [--top-k K] [--seed N]
                                                             interactive local decoding over `infer`
+  telvax finetune --base <dir> --data <jsonl> [--lora r=16,alpha=32,dropout=0.05]
+                  [--quantize nf4] [--targets q_proj,v_proj] [--epochs 2] [--lr 2e-4]
+                  [--batch-size 4] [--grad-accum 4] [--max-seq-len 512] [--seed 0] [--out <dir>]
+                                                            native LoRA/QLoRA SFT on CPU
+  telvax eval --base <dir> [--adapter <dir>] --data <eval.jsonl> [--batch-size 4]
+              [--seed 0] [--warmup 1] [--runs 3] [--quantize nf4] [--out <report.json>]
+                                                            deterministic LLM evaluation
   telvax doctor                                             what this build can do and how it is set up
   telvax self update [version] | self uninstall             update or remove what the install script installed
   telvax repl [file.tvx...] [--allow list] [--max-depth N]  type definitions, variables and expressions and see the result
@@ -133,6 +142,14 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         ["chat", rest @ ..] => {
             let args: Vec<&str> = rest.iter().copied().collect();
             infer::chat(&args).map_err(CliError::Failed)
+        }
+        ["finetune", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            finetune::run(&args).map_err(CliError::Failed)
+        }
+        ["eval", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            eval::run(&args).map_err(CliError::Failed)
         }
         ["doctor"] => {
             print!("{}", doctor::report());

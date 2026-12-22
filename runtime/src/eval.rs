@@ -452,3 +452,45 @@ pub(crate) fn latency_value(args: &[Value]) -> Result<Value, RuntimeError> {
         Err(e) => Ok(Value::Err(Box::new(Value::str(e)))),
     }
 }
+
+/// Perplexity of a LoRA-wrapped model (with dropout disabled) over an encoded dataset.
+pub fn perplexity_lora(
+    model: &crate::lora::LoRAModel,
+    dataset: &EncodedDataset,
+    batch_size: usize,
+) -> Result<f64, String> {
+    let all = batches(dataset, batch_size, dataset.pad_token_id, false, 0)?;
+    let v = model.base.config.vocab_size;
+    let mut total_nll = 0.0_f64;
+    let mut total_tokens = 0usize;
+    for (bi, batch) in all.iter().enumerate() {
+        let ids = crate::data::tensor_i64(&batch.input_ids).map_err(|e| e.message)?;
+        let labels = crate::data::tensor_i64(&batch.labels).map_err(|e| e.message)?;
+        let (b, t) = (batch.input_ids.shape[0], batch.input_ids.shape[1]);
+        let logits = model
+            .logits(&ids, b, t)
+            .map_err(|e| e.message)?
+            .to_f32_vec();
+        if logits.iter().any(|x| !x.is_finite()) {
+            return Err(format!(
+                "{EVAL}.perplexity: non-finite logits in batch {bi}"
+            ));
+        }
+        let count = labels
+            .chunks_exact(t)
+            .flat_map(|row| row.iter().skip(1))
+            .filter(|&&x| x >= 0)
+            .count();
+        if count == 0 {
+            continue;
+        }
+        total_nll += masked_nll(&logits, &labels, b, t, v)? * count as f64;
+        total_tokens += count;
+    }
+    if total_tokens == 0 {
+        return Err(format!(
+            "{EVAL}.perplexity: no supervised tokens in dataset"
+        ));
+    }
+    Ok((total_nll / total_tokens as f64).exp())
+}
