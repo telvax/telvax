@@ -1329,6 +1329,20 @@ pub enum Native {
     NnOptimizer(Arc<crate::nn::NnOptimizer>),
     /// Grads returned by `backward`, keyed by parameter name.
     NnGrad(Arc<crate::nn::NnGrad>),
+    /// `std.autograd.Tape`: dynamic multi-call reverse-mode graph.
+    AutoTape(Arc<crate::autograd::Tape>),
+    /// `std.autograd.Var`: watched parameter handle.
+    AutoVar(Arc<crate::autograd::VarCell>),
+    /// Grads returned by `std.autograd.backward`.
+    AutoGrad(Arc<crate::autograd::Grads>),
+    /// `std.optim` optimizer handle.
+    Opt(Arc<crate::optim::Optimizer>),
+    /// `std.optim` learning-rate schedule.
+    Schedule(Arc<crate::optim::Schedule>),
+    /// `std.optim.Accumulator`: gradient accumulation state.
+    Accumulator(Arc<crate::optim::Accumulator>),
+    /// `std.optim.StepReport`: what one optimizer step did.
+    StepReport(Arc<crate::optim::StepReport>),
     /// `std.ml.GBDT`: a fitted histogram gradient booster.
     Gbdt(Arc<crate::gbdt::GbdtVal>),
     /// `std.ml.LogisticSGDModel`: weights and bias fitted by streaming logistic SGD (RFC 0050).

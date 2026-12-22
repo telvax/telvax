@@ -3479,6 +3479,41 @@ pub(crate) fn tensor_precise_result(
                 shape: dims,
             })
         }
+        "concat" => {
+            let ExprKind::Array(items) = &checked.first()?.kind else {
+                return None;
+            };
+            let axis = lit_int(checked.get(1)?)?;
+            let Ty::Vec(item) = &tys[0] else { return None };
+            let Ty::Tensor { elem, shape } = &**item else {
+                return None;
+            };
+            let shapes: Vec<Vec<Dim>> = items
+                .iter()
+                .map(|e| match &e.ty {
+                    Ty::Tensor { shape, .. } => Some(shape.clone()),
+                    Ty::Unknown => None,
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let rank = shape.len() as i64;
+            let a = if axis < 0 { axis + rank } else { axis };
+            if a < 0 || a >= rank {
+                return None;
+            }
+            let mut out = shapes[0].clone();
+            for s in &shapes[1..] {
+                if let (Dim::Lit(x), Dim::Lit(y)) = (&out[a as usize], &s[a as usize]) {
+                    out[a as usize] = Dim::Lit(x + y);
+                } else {
+                    out[a as usize] = Dim::Named("N".into());
+                }
+            }
+            Some(Ty::Tensor {
+                elem: elem.clone(),
+                shape: out,
+            })
+        }
         "transpose" => {
             let Ty::Tensor { elem, shape } = tys.first()? else {
                 return None;
@@ -3507,8 +3542,9 @@ pub(crate) fn tensor_precise_result(
             })
         }
         "concat" => {
-            let Ty::Vec(item) = tys.first()? else {
-                return None;
+            let item = match tys.first()? {
+                Ty::Vec(item) => item,
+                _ => return None,
             };
             let Ty::Tensor { elem, shape } = &**item else {
                 return None;
@@ -3999,10 +4035,8 @@ fn nn_cross_entropy(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn nn_backward(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 2)?;
-    want_tape(args, 0)?;
-    nn_f32_tensor(args, 1)?;
-    Ok(named("Grads"))
+    au_args_range(args, 2, 5)?;
+    au_backward_common(args, 0)
 }
 
 fn nn_grad(args: &[Ty]) -> Result<Ty, String> {
@@ -4066,12 +4100,6 @@ fn nn_method_bind(args: &[Ty]) -> Result<Ty, String> {
     Ok(args[1].clone())
 }
 
-fn nn_method_backward(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    nn_f32_tensor(args, 0)?;
-    Ok(named("Grads"))
-}
-
 fn nn_method_param(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -4090,14 +4118,259 @@ fn nn_method_step(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn nn_step(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 2)?;
-    match &args[0] {
-        Ty::Named(n) if n == "Optimizer" => {}
-        Ty::Unknown | Ty::Never => {}
-        other => return Err(format!("argument 1 must be an optimizer, found `{other}`")),
+    au_args_range(args, 2, 4)?;
+    au_opt(args, 0)?;
+    au_tape(args, 1)?;
+    for a in args.iter().skip(2) {
+        match a {
+            Ty::Prim(p) if p.is_numeric() => {}
+            Ty::Named(n) if n == "Accumulator" => {}
+            Ty::Option(_) | Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "optional argument must be a step index or Accumulator, found `{other}`"
+                ));
+            }
+        }
     }
-    want_tape(args, 1)?;
+    Ok(named("StepReport"))
+}
+
+// ---- std.autograd / std.optim (RFC 0051) ----------------------------------------------------------
+
+fn au_tape(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Tape" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Tape`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_var(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Var" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Var`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_grads(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Grads" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be `Grads`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_opt(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Optimizer" || n == "SGD" || n == "Adam" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be an optimizer, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_float_tensor(args: &[Ty], i: usize) -> Result<(), String> {
+    match want_tensor(args, i)? {
+        Some((Ty::Prim(p), _)) if p.is_float() => Ok(()),
+        Some((other, _)) => Err(format!(
+            "argument {} must be a floating tensor, found `{other}`",
+            i + 1
+        )),
+        None => Ok(()),
+    }
+}
+
+fn au_opt_bool(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!("argument {} must be Bool, found `{other}`", i + 1)),
+    }
+}
+
+fn au_opt_number(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_numeric() => Ok(()),
+        Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a number, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_args_range(args: &[Ty], low: usize, high: usize) -> Result<(), String> {
+    if args.len() < low || args.len() > high {
+        Err(format!(
+            "expected {low}..={high} argument(s), found {}",
+            args.len()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn au_tape_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(named("Tape"))
+}
+
+fn au_watch(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 4)?;
+    want(args, 0, &s())?;
+    au_float_tensor(args, 1)?;
+    for i in 2..args.len() {
+        au_opt_bool(args, i)?;
+    }
+    Ok(named("Var"))
+}
+
+fn au_freeze(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    au_var(args, 0)?;
     Ok(Ty::Unit)
+}
+
+fn au_no_grad(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_tape(args, 0)?;
+    match &args[1] {
+        Ty::Fn(ps, r) if ps.is_empty() => Ok((**r).clone()),
+        Ty::Fn(..) => Err("argument 2 must be a function with no parameters".into()),
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        other => Err(format!("argument 2 must be a function, found `{other}`")),
+    }
+}
+
+fn au_tape_unit(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    au_tape(args, 0)?;
+    Ok(Ty::Unit)
+}
+
+fn au_loss_value(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_float() => Ok(()),
+        Ty::FloatVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        _ => au_float_tensor(args, i),
+    }
+}
+
+fn au_backward_common(args: &[Ty], offset: usize) -> Result<Ty, String> {
+    au_tape(args, offset)?;
+    au_loss_value(args, offset + 1)?;
+    if let Some(a) = args.get(offset + 2) {
+        au_opt_bool(&[a.clone()], 0)?;
+    }
+    if let Some(a) = args.get(offset + 3) {
+        au_opt_bool(&[a.clone()], 0)?;
+    }
+    if let Some(a) = args.get(offset + 4) {
+        au_opt_number(&[a.clone()], 0)?;
+    }
+    Ok(named("Grads"))
+}
+
+fn au_backward(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 5)?;
+    au_backward_common(args, 0)
+}
+
+fn au_method_backward(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 1, 4)?;
+    au_loss_value(args, 0)?;
+    for (i, a) in args.iter().enumerate().skip(1) {
+        if i <= 2 {
+            match a {
+                Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never => {}
+                other => return Err(format!("argument {} must be Bool, found `{other}`", i + 1)),
+            }
+        } else {
+            au_opt_number(&[a.clone()], 0)
+                .map_err(|e| e.replace("argument 1", &format!("argument {}", i + 1)))?;
+        }
+    }
+    Ok(named("Grads"))
+}
+
+fn au_grad(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_grads(args, 0)?;
+    au_var(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn au_checkpoint(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_tape(args, 0)?;
+    match &args[1] {
+        Ty::Fn(ps, r) if ps.len() == 1 && named("Tape").accepts(&ps[0]) => Ok((**r).clone()),
+        Ty::Fn(..) => Err("argument 2 must be a function taking a `Tape`".into()),
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        other => Err(format!("argument 2 must be a function, found `{other}`")),
+    }
+}
+
+fn au_method_checkpoint(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match &args[0] {
+        Ty::Fn(ps, r) if ps.len() == 1 && named("Tape").accepts(&ps[0]) => Ok((**r).clone()),
+        Ty::Fn(..) => Err("argument 1 must be a function taking a `Tape`".into()),
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        other => Err(format!("argument 1 must be a function, found `{other}`")),
+    }
+}
+
+fn au_var_value(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Unknown)
+}
+
+fn au_no_args_bool(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn au_no_args_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(s())
+}
+
+fn au_expected_tensor(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    if matches!(expected, Ty::Unknown | Ty::Never) {
+        return Ok(Ty::Unknown);
+    }
+    expect_tensor(expected, "std.autograd")?;
+    Ok(expected.clone())
+}
+
+fn au_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_float_tensor(args, 0)?;
+    au_float_tensor(args, 1)?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn au_cross_entropy(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 3)?;
+    au_float_tensor(args, 0)?;
+    au_float_tensor(args, 1)?;
+    if let Some(a) = args.get(2) {
+        au_opt_number(&[a.clone()], 0)?;
+    }
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
 }
 
 // ---- tables ------------------------------------------------------------------------------
@@ -5682,6 +5955,23 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::Scaler::fit", sig(ml_scaler_fit)),
     ("std::ml::LabelEncoder::fit", sig(ml_encoder_fit)),
     ("std::ml::Features::fit", sig(ml_features_fit)),
+    // ---- std.autograd (RFC 0051, #623)
+    ("std::autograd::Tape::new", sig(au_tape_new)),
+    ("std::autograd::watch", sig(au_watch)),
+    ("std::autograd::freeze", sig(au_freeze)),
+    ("std::autograd::detach", sig(tensor_unary)),
+    ("std::autograd::no_grad", sig(au_no_grad)),
+    ("std::autograd::retain_graph", sig(au_tape_unit)),
+    ("std::autograd::clear", sig(au_tape_unit)),
+    ("std::autograd::backward", sig(au_backward)),
+    (
+        "std::autograd::grad",
+        sig_expected(au_grad, au_expected_tensor),
+    ),
+    ("std::autograd::checkpoint", sig(au_checkpoint)),
+    ("std::autograd::mse", sig(au_loss)),
+    ("std::autograd::bce", sig(au_loss)),
+    ("std::autograd::cross_entropy", sig(au_cross_entropy)),
     // ---- std.nn
     ("std::nn::Tape::new", sig(nn_tape_new)),
     ("std::nn::bind", sig(nn_bind)),
@@ -6178,12 +6468,23 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Features", "width", sig(sparse_int)),
     ("Features", "target", sig(no_args_text)),
     ("Tape", "bind", sig(nn_method_bind)),
-    ("Tape", "backward", sig(nn_method_backward)),
+    ("Tape", "backward", sig(au_method_backward)),
     (
         "Tape",
         "param",
         sig_expected(nn_method_param, nn_param_result),
     ),
+    ("Tape", "retain_graph", sig(au_tape_unit)),
+    ("Tape", "clear", sig(au_tape_unit)),
+    ("Tape", "checkpoint", sig(au_method_checkpoint)),
+    (
+        "Var",
+        "value",
+        sig_expected(au_var_value, au_expected_tensor),
+    ),
+    ("Var", "requires_grad", sig(au_no_args_bool)),
+    ("Var", "freeze", sig(au_freeze)),
+    ("Var", "name", sig(au_no_args_text)),
     ("Grads", "get", sig_expected(nn_grad_get, nn_grad_result)),
     ("Optimizer", "step", sig(nn_method_step)),
     ("GBDT", "predict", sig(gbdt_predict)),
@@ -6334,6 +6635,9 @@ const TYPES: &[&str] = &[
     "std::ml::Scaler",
     "std::ml::LabelEncoder",
     "std::ml::Features",
+    "std::autograd::Tape",
+    "std::autograd::Var",
+    "std::autograd::Grads",
     "std::nn::Tape",
     "std::nn::Grads",
     "std::nn::SGD",

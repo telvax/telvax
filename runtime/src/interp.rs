@@ -171,6 +171,8 @@ pub struct Interp {
     me: std::sync::OnceLock<std::sync::Weak<Interp>>,
     /// Background tasks running now.
     background: std::sync::atomic::AtomicUsize,
+    /// Per-interpreter autodiff variables and active tape scope (RFC 0051).
+    pub(crate) autograd: Arc<crate::autograd::AutogradState>,
 }
 
 /// How many `std.task.spawn` tasks may run at once.
@@ -497,6 +499,7 @@ impl Interp {
             profiling: std::sync::atomic::AtomicBool::new(false),
             me: std::sync::OnceLock::new(),
             background: std::sync::atomic::AtomicUsize::new(0),
+            autograd: crate::autograd::AutogradState::new(),
         };
         for g in &program.globals {
             let mut ctx = Ctx {
@@ -1265,7 +1268,7 @@ impl Interp {
     }
 
     /// Applies a closure or function value (used by std higher-order functions).
-    pub(crate) fn apply(&self, f: &Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
+    pub fn apply(&self, f: &Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
         self.apply_at(f, args.into(), 0).map_err(|c| match c {
             Ctrl::Fail(e) => e,
             Ctrl::Return(v) => RuntimeError::new(format!("stray return of {v}")),

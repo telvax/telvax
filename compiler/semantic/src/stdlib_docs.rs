@@ -2095,6 +2095,72 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) -> Result[Float, Text]",
         "A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.",
     ),
+    // ---- std.autograd (RFC 0051, #623)
+    f(
+        "std::autograd::Tape::new",
+        "std.autograd.Tape.new() -> Tape",
+        "A fresh dynamic, multi-call recording. Create one per forward pass (or per training step); it becomes the active tape for differentiable `std.tensor` operations.",
+    ),
+    f(
+        "std::autograd::watch",
+        "std.autograd.watch(name: Text, value: Tensor[d, ...], trainable: Bool = true, no_decay: Bool = false) -> Var",
+        "Registers a long-lived parameter once, outside any forward pass. Any active tape that sees an operation on this value records its adjoint; gradients and optimizer slots are keyed by `name`. A duplicate name is an error.",
+    ),
+    f(
+        "std::autograd::freeze",
+        "std.autograd.freeze(var: Var) -> None",
+        "Marks a variable non-trainable: it gets a zero gradient and the optimizer does not change it. `var.freeze()` is the same call.",
+    ),
+    f(
+        "std::autograd::detach",
+        "std.autograd.detach(x: Tensor[d, ...]) -> Tensor[d, ...]",
+        "Returns a tensor sharing the data but not the recording identity, so operations on the result are not traced.",
+    ),
+    f(
+        "std::autograd::no_grad",
+        "std.autograd.no_grad(tape: Tape, fn: () -> R) -> R",
+        "Runs `fn` without recording differentiable operations; the previous scope is restored even if `fn` fails.",
+    ),
+    f(
+        "std::autograd::retain_graph",
+        "std.autograd.retain_graph(tape: Tape) -> None",
+        "Keeps the recorded graph after `backward` so more backward passes can walk it.",
+    ),
+    f(
+        "std::autograd::clear",
+        "std.autograd.clear(tape: Tape) -> None",
+        "Drops the nodes and accumulated gradients of a tape while keeping the current values of watched variables.",
+    ),
+    f(
+        "std::autograd::backward",
+        "std.autograd.backward(tape: Tape, loss: Tensor[d, ...] | Float, retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads",
+        "Runs reverse-mode autodiff from `loss`. With `accumulate = false` gradients are replaced; with `true`, `scale * g` is added to the persistent buffer. By default the tape is consumed; `retain_graph` keeps it for another pass.",
+    ),
+    f(
+        "std::autograd::grad",
+        "std.autograd.grad(grads: Grads, var: Var) -> Result[Tensor[grad_d, ...], Text]",
+        "The gradient of a watched variable, with the shape and dtype taken from the annotated result. `grad_d` is `f32` for `f16`/`bf16`/`f32` parameters and `Float` (`f64`) for `f64` parameters.",
+    ),
+    f(
+        "std::autograd::checkpoint",
+        "std.autograd.checkpoint(tape: Tape, segment: (Tape) -> R) -> R",
+        "Runs `segment` on a temporary local tape, recording only its captured inputs and the closure. During `backward` the segment is recomputed and adjoints flow through the local tape, reducing peak activation memory.",
+    ),
+    f(
+        "std::autograd::mse",
+        "std.autograd.mse(prediction: Tensor[d, ...], target: Tensor[d, ...]) -> Tensor[f32, 1]",
+        "Mean squared error, recorded on the active tape.",
+    ),
+    f(
+        "std::autograd::bce",
+        "std.autograd.bce(probability: Tensor[d, ...], target: Tensor[d, ...]) -> Tensor[f32, 1]",
+        "Binary cross entropy from probabilities, clamped for numerical stability and recorded on the active tape.",
+    ),
+    f(
+        "std::autograd::cross_entropy",
+        "std.autograd.cross_entropy(logits: Tensor[f32, N, C], labels: Tensor[f32, N], ignore_index: Int = -100) -> Tensor[f32, 1]",
+        "Softmax cross entropy with an ignored class index excluded from both numerator and denominator.",
+    ),
     // ---- std.nn
     f(
         "std::nn::Tape::new",
@@ -2188,7 +2254,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::nn::backward",
-        "std.nn.backward(tape: Tape, loss: Tensor[f32, 1]) -> Grads",
+        "std.nn.backward(tape: Tape, loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads",
         "Runs the reverse pass and stores one gradient per parameter name. The loss must have been computed on this tape.",
     ),
     f(
@@ -2213,7 +2279,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::nn::step",
-        "std.nn.step(optimizer: SGD | Adam, tape: Tape) -> None",
+        "std.nn.step(optimizer: SGD | Adam, tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport",
         "Applies the gradients of the last `backward` to the parameters of `tape`. `optimizer.step(tape)` is the same call.",
     ),
     // ---- sparse
@@ -2587,6 +2653,18 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::ml::Features",
         "Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything learned from the training rows that turns a row into the input of a model. Because it is one value, the same scaling and encoding go wherever the model goes: an endpoint calls `transform` on its request, so a prediction cannot skip the preprocessing. `transform` gives the columns in the order of `names()`: the numeric ones, then one per class of each categorical one (`region=north`). A class not seen in training gives zeros, as scikit-learn's `OneHotEncoder(handle_unknown=\"ignore\")`.",
+    ),
+    (
+        "std::autograd::Tape",
+        "Made by `std.autograd.Tape.new()`: a dynamic multi-call reverse-mode recording over differentiable `std.tensor` operations.",
+    ),
+    (
+        "std::autograd::Var",
+        "Made by `std.autograd.watch`: a long-lived parameter handle read with `value()` and queried with `requires_grad()`.",
+    ),
+    (
+        "std::autograd::Grads",
+        "Made by `std.autograd.backward`: gradients of the watched variables, read with `std.autograd.grad` or `get(name)`.",
     ),
     (
         "std::nn::Tape",
@@ -3031,8 +3109,50 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
     (
         "Tape",
         "backward",
-        "(loss: Tensor[f32, 1]) -> Grads",
-        "Runs the reverse pass from `loss` and returns the gradients of the parameters.",
+        "(loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads",
+        "Runs the reverse pass from `loss` and returns the gradients. The function form `std.autograd.backward` takes the tape as its first argument.",
+    ),
+    (
+        "Tape",
+        "retain_graph",
+        "() -> None",
+        "Keeps the graph after `backward` for another reverse pass.",
+    ),
+    (
+        "Tape",
+        "clear",
+        "() -> None",
+        "Drops nodes and gradients while keeping the current parameter values.",
+    ),
+    (
+        "Tape",
+        "checkpoint",
+        "(segment: (Tape) -> R) -> R",
+        "Records only the inputs and closure of `segment`, recomputing it during `backward`.",
+    ),
+    (
+        "Var",
+        "value",
+        "() -> Tensor",
+        "The current value of the watched variable.",
+    ),
+    (
+        "Var",
+        "requires_grad",
+        "() -> Bool",
+        "Whether the variable is trainable.",
+    ),
+    (
+        "Var",
+        "freeze",
+        "() -> None",
+        "Freezes the variable, so its gradient is zero.",
+    ),
+    (
+        "Var",
+        "name",
+        "() -> Text",
+        "The name given to `std.autograd.watch`.",
     ),
     (
         "Tape",
@@ -3044,7 +3164,7 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "Grads",
         "get",
         "(name: Text) -> Tensor[f32, ..]",
-        "The gradient of a parameter by name. The function form `std.nn.grad` also checks the annotated shape.",
+        "The gradient of a parameter by name. The function forms `std.nn.grad` and `std.autograd.grad` also check the annotated shape.",
     ),
     (
         "Optimizer",

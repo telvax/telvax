@@ -6,6 +6,7 @@
 
 mod accum;
 pub mod alloc_count;
+mod autograd;
 mod bytes;
 mod caps;
 pub mod debug;
@@ -26,6 +27,7 @@ pub mod native_alloc;
 pub mod native_table;
 mod nn;
 mod onnx;
+mod optim;
 mod plot;
 pub mod profile;
 pub mod rich;
