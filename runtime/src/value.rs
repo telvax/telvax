@@ -873,6 +873,11 @@ impl VecVal {
         }
     }
 
+    /// Replaces the whole vector in one lock (used by the native sort fast path).
+    pub fn set_all(&self, items: Vec<Value>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = items;
+    }
+
     /// Inserts `v` at `i`, shifting the rest; `false` when `i` is past the end.
     pub fn insert_at(&self, i: usize, v: Value) -> bool {
         let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());

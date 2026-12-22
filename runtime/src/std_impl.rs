@@ -316,18 +316,38 @@ pub(crate) fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
     }
 }
 
-/// The order of the values a `Map` key or a `sort_by_key` can hold. Other kinds cannot be compared.
+/// Float key order: `-0.0 == 0.0`, NaN sorts last, all other pairs by IEEE total order.
+fn float_key_cmp(a: f64, b: f64) -> std::cmp::Ordering {
+    if a == 0.0 && b == 0.0 {
+        return std::cmp::Ordering::Equal;
+    }
+    a.total_cmp(&b)
+}
+
+/// The order of the values a `sort_by_key` or `min_by`/`max_by` can hold. Nulls (`Option::None`)
+/// sort last; other kinds cannot be compared.
 fn value_cmp(a: &Value, b: &Value) -> Result<std::cmp::Ordering, RuntimeError> {
+    use std::cmp::Ordering;
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
-        (Value::Float(x), Value::Float(y)) => Ok(x.total_cmp(y)),
-        (Value::Int(x), Value::Float(y)) => Ok((*x as f64).total_cmp(y)),
-        (Value::Float(x), Value::Int(y)) => Ok(x.total_cmp(&(*y as f64))),
+        (Value::Float(x), Value::Float(y)) => Ok(float_key_cmp(*x, *y)),
+        (Value::Int(x), Value::Float(y)) => Ok(float_key_cmp(*x as f64, *y)),
+        (Value::Float(x), Value::Int(y)) => Ok(float_key_cmp(*x, *y as f64)),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        (Value::Enum(a), Value::Enum(b)) if a.name == "Option" && b.name == "Option" => {
+            match (a.fields.first(), b.fields.first()) {
+                (None, None) => Ok(Ordering::Equal),
+                (None, Some(_)) => Ok(Ordering::Greater),
+                (Some(_), None) => Ok(Ordering::Less),
+                (Some(x), Some(y)) => value_cmp(x, y),
+            }
+        }
+        (Value::Enum(a), _) if a.name == "Option" && a.variant == "None" => Ok(Ordering::Greater),
+        (_, Value::Enum(b)) if b.name == "Option" && b.variant == "None" => Ok(Ordering::Less),
         (Value::Enum(x), Value::Enum(y)) if x.name == y.name => Ok(x.index.cmp(&y.index)),
         _ => err(format!(
-            "cannot compare {} against {}: the key must be a number, text, bool or enum",
+            "cannot compare {} against {}: the key must be a number, text, bool, option or enum",
             a.type_name(),
             b.type_name()
         )),
@@ -2590,13 +2610,37 @@ pub(crate) fn call_function(
             let Value::Vec(v) = &args[0] else {
                 return err("`sort_by` needs a List");
             };
+            if let Some(plan) = crate::sort_native::comparator_plan(&args[1]) {
+                // Native comparator fast path: extract each key once, then use Rust's stable sort.
+                let mut keyed = Vec::with_capacity(v.len());
+                for (i, item) in want_vec(&args[0])?.into_iter().enumerate() {
+                    keyed.push((crate::sort_native::eval_key(&plan.key, &item)?, item, i));
+                }
+                let mut failure = None;
+                keyed.sort_by(|a, b| {
+                    value_cmp(&a.0, &b.0)
+                        .map(|o| if plan.ascending { o } else { o.reverse() })
+                        .unwrap_or_else(|e| {
+                            failure.get_or_insert(e);
+                            std::cmp::Ordering::Equal
+                        })
+                        .then_with(|| a.2.cmp(&b.2))
+                });
+                if let Some(e) = failure {
+                    return Err(e);
+                }
+                v.set_all(keyed.into_iter().map(|(_, item, _)| item).collect());
+                return Ok(Value::Unit);
+            }
             let mut items = v.snapshot();
             // Insertion sort: a stable sort that can carry an error out of the closure.
             for i in 1..items.len() {
                 let mut j = i;
                 while j > 0 {
+                    // Ask whether `items[j]` comes before `items[j - 1]` so equal keys keep
+                    // their original order with a strict `<` comparator, as the docs promise.
                     let before = match interp
-                        .apply(&args[1], vec![items[j - 1].clone(), items[j].clone()])?
+                        .apply(&args[1], vec![items[j].clone(), items[j - 1].clone()])?
                     {
                         Value::Bool(b) => b,
                         other => {
@@ -2606,39 +2650,42 @@ pub(crate) fn call_function(
                             ));
                         }
                     };
-                    if before {
+                    if !before {
                         break;
                     }
                     items.swap(j - 1, j);
                     j -= 1;
                 }
             }
-            for (i, item) in items.into_iter().enumerate() {
-                v.set(i, item);
-            }
+            v.set_all(items);
             Ok(Value::Unit)
         }
         "std::iter::sort_by_key" => {
             let Value::Vec(v) = &args[0] else {
                 return err("`sort_by_key` needs a List");
             };
-            let mut keyed = Vec::new();
-            for item in want_vec(&args[0])? {
-                keyed.push((interp.apply(&args[1], vec![item.clone()])?, item));
+            let plan = crate::sort_native::key_plan(&args[1]);
+            let mut keyed = Vec::with_capacity(v.len());
+            for (i, item) in want_vec(&args[0])?.into_iter().enumerate() {
+                let key = match &plan {
+                    Some(p) => crate::sort_native::eval_key(&p.expr, &item)?,
+                    None => interp.apply(&args[1], vec![item.clone()])?,
+                };
+                keyed.push((key, item, i));
             }
             let mut failure = None;
             keyed.sort_by(|a, b| {
-                value_cmp(&a.0, &b.0).unwrap_or_else(|e| {
-                    failure.get_or_insert(e);
-                    std::cmp::Ordering::Equal
-                })
+                value_cmp(&a.0, &b.0)
+                    .unwrap_or_else(|e| {
+                        failure.get_or_insert(e);
+                        std::cmp::Ordering::Equal
+                    })
+                    .then_with(|| a.2.cmp(&b.2))
             });
             if let Some(e) = failure {
                 return Err(e);
             }
-            for (i, (_, item)) in keyed.into_iter().enumerate() {
-                v.set(i, item);
-            }
+            v.set_all(keyed.into_iter().map(|(_, item, _)| item).collect());
             Ok(Value::Unit)
         }
         "std::iter::index_of" => {
@@ -4914,5 +4961,35 @@ mod tests {
         .unwrap()
         .to_json();
         assert_eq!(e1, e2);
+    }
+    /// Float keys order finite values with `-0.0 == 0.0` and NaN last; Option keys sort nulls last.
+    #[test]
+    fn sort_key_order_handles_signed_zeros_nan_and_nulls() {
+        use std::cmp::Ordering;
+        assert_eq!(float_key_cmp(-0.0, 0.0), Ordering::Equal);
+        assert_eq!(float_key_cmp(0.0, -0.0), Ordering::Equal);
+        assert_eq!(float_key_cmp(-1.0, -0.0), Ordering::Less);
+        assert_eq!(float_key_cmp(f64::NAN, f64::INFINITY), Ordering::Greater);
+        assert_eq!(float_key_cmp(1.0, f64::NAN), Ordering::Less);
+        assert_eq!(
+            value_cmp(&Value::none(), &Value::Float(1.0)).unwrap(),
+            Ordering::Greater
+        );
+        assert_eq!(
+            value_cmp(&Value::Float(1.0), &Value::none()).unwrap(),
+            Ordering::Less
+        );
+        assert_eq!(
+            value_cmp(&Value::none(), &Value::none()).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            value_cmp(
+                &Value::some(Value::Float(1.0)),
+                &Value::some(Value::Float(2.0))
+            )
+            .unwrap(),
+            Ordering::Less
+        );
     }
 }
