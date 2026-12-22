@@ -308,3 +308,44 @@ path.
 * RoPE `yarn`, `dynamic` and `longrope` scaling, sliding-window attention, chat template (Jinja
   subset) and `tokenizer.model` SentencePiece loading inside `std.transformer.generate` (the
   runtime checks for the file, and `std.tokenize.sentencepiece` constructs such a tokenizer).
+
+## RFC 0053 (LoRA, QLoRA, NF4 and SFT data, #628)
+
+### Implemented and tested on CPU tiny-model fixtures
+
+* `std.lora` (`runtime/src/lora.rs`): `Options::new`, `wrap`, `params`, `set_eval`, `merge`,
+  `unmerge`, `merged_model`, `save_adapter`, `load_adapter`, `save_merged`, `sft_loss` plus a
+  native `LoraTrainer` (`AdamW`, `CosineSchedule`, gradient accumulation, clipping, seeded RNG).
+  `A` is seeded deterministically from `GeneratorVal`, `B` starts at zero, base weights stay
+  frozen, and the analytic backward produces gradients only for `A`/`B`. `merge`/`unmerge` track
+  the folded FP32 delta, and NF4 bases or double merges raise the RFC-named errors.
+* `std.quantization` (`runtime/src/quantization.rs`): canonical 16-entry NF4 codebook, block-64
+  absmax, affine uint8 double quantization, low-nibble-first packed codes,
+  `quantize_nf4` / `dequantize_nf4` / `quantized_matmul` (pairwise-128 `f32` accumulation), and
+  `quantize_model_nf4` on `CausalLM` (frozen linear projections only).
+* `std.data` (`runtime/src/data.rs`): JSONL and Parquet SFT readers, `encode_sft` with `-100`
+  prompt masking, deterministic seeded `batches` with right padding, and shifted CE with
+  `ignore_index = -100`.
+* PEFT-compatible `adapter_model.safetensors` / `adapter_config.json` export and HF-layout
+  `save_merged` (readable by `std.transformer.load` with zero missing keys).
+* Verification (`runtime/tests/lora_qlora_sft.rs`, 6 tests): explicit `W + (alpha/r) B A`
+  forward parity within `1e-5` and step-0 base-logit identity; merge/unmerge round trip on F32
+  and BF16 and named errors; PEFT keys/config and bit-identical adapter reload; NF4 codebook,
+  packing, double quantization, MAE/max-error bounds and `quantized_matmul` parity; JSONL vs
+  Parquet token ids, `-100` masking and manual masked-CE loss; end-to-end 20-step LoRA and
+  QLoRA tiny-model SFT (held-out loss `4.2002 -> 4.0164` LoRA, `4.2081 -> 4.0004` QLoRA;
+  ~0.15 s/step, ~49 MiB peak RSS on the 2-vCPU aarch64 CI host). `cargo test -p telvax_hir`
+  (178 check + reference tests) and `cargo fmt --all --check` on changed files passed.
+
+### Explicitly deferred
+
+* `telvax finetune` CLI, `std.checkpoint`/`std.eval` and `benchmarks/llm-3b/` are tracked in
+  RFC 0054 / #629.
+* Real 3B LoRA/QLoRA SFT, peak VRAM accounting, Python `peft` load check on a real HF checkpoint,
+  BF16-semantics comparison against PyTorch PEFT on the same seed, and device-resident NF4
+  dequantization kernels require CUDA hardware (RFC 0049 / #621, #622, #630). The CPU NF4
+  codebook is bitsandbytes-compatible by contract, but bit-parity with bnb `quant_state` on a
+  real QLoRA checkpoint remains to be checked on the GPU validation host.
+* The RFC's `0.08 * mean(|W|)` NF4 MAE bound holds on tiny-fixture weights (uniform ~0.2);
+  canonical NF4 on standard normal `N(0,1)` block-64 has an intrinsic MAE/mean(|W|) ratio of
+  ~0.091, so the test asserts `<= 0.10` there while keeping the exact canonical codebook.

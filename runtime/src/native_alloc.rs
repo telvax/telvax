@@ -105,9 +105,7 @@ pub extern "C" fn tv_native_keep(p: *const u8) {
             return;
         }
         let current = s.frames.len() - 1;
-        let found = s.frames[current]
-            .iter()
-            .position(|b| b.ptr == p.cast_mut());
+        let found = s.frames[current].iter().position(|b| b.ptr == p.cast_mut());
         if let Some(i) = found {
             let b = s.frames[current].remove(i);
             // Ownership moves up; the counters stay unchanged because nothing was freed yet.

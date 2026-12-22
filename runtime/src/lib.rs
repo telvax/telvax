@@ -9,9 +9,12 @@ pub mod alloc_count;
 mod autograd;
 mod bytes;
 mod caps;
+pub mod checkpoint;
+pub mod data;
 pub mod debug;
 #[cfg(feature = "gpu")]
 pub mod device_tensor;
+pub mod eval;
 #[cfg(feature = "tables")]
 mod feature_sql;
 #[cfg(feature = "flight")]
@@ -21,15 +24,17 @@ mod gbdt;
 pub mod gpu;
 mod image;
 mod interp;
+pub mod lora;
 mod ml;
 mod model;
 pub mod native_alloc;
 pub mod native_table;
 mod nn;
 mod onnx;
-mod optim;
+pub mod optim;
 mod plot;
 pub mod profile;
+pub mod quantization;
 pub mod rich;
 mod safetensors_hf;
 #[cfg(feature = "live")]
@@ -56,6 +61,7 @@ pub use interp::{
 pub use std_impl::{counters, embed_text, gauges, set_embedded_files, set_log, set_program_args};
 pub use table::{infer_schema, schema_source, set_lazy_byte_budget};
 pub use value::{
-    Db, EnumVal, EventSink, Forward, HalfKind, MapKey, MapVal, Native, NextFn, Query, RequestInfo,
-    ResponseVal, SetVal, StructVal, TableVal, TaskVal, TensorVal, UploadInfo, Value, VecVal,
+    Db, EnumVal, EventSink, Forward, GeneratorVal, HalfKind, MapKey, MapVal, Native, NextFn, Query,
+    RequestInfo, ResponseVal, SetVal, StructVal, TableVal, TaskVal, TensorVal, UploadInfo, Value,
+    VecVal,
 };

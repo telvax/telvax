@@ -613,3 +613,130 @@ pub(crate) fn tensor_map_value(tensors: &BTreeMap<String, Arc<TensorVal>>) -> Va
             .collect(),
     )
 }
+
+/// Serializes one `TensorVal` to little-endian bytes with its HF `dtype` and `shape`.
+pub fn tensor_bytes(t: &TensorVal) -> Result<(String, Vec<usize>, Vec<u8>), String> {
+    use crate::value::HalfKind;
+    use arrow::array::{
+        BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, UInt8Array,
+        UInt16Array,
+    };
+    let mut data: Vec<u8> = Vec::new();
+    let dtype = if let Some(h) = t.half {
+        let arr = t
+            .array
+            .as_any()
+            .downcast_ref::<UInt16Array>()
+            .ok_or_else(|| "half tensor does not have a UInt16 buffer".to_string())?;
+        for v in arr.values() {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        match h {
+            HalfKind::BF16 => "BF16",
+            HalfKind::F16 => "F16",
+        }
+    } else {
+        match t.dtype() {
+            &arrow::datatypes::DataType::Float32 => {
+                let a = t.array.as_any().downcast_ref::<Float32Array>().unwrap();
+                for v in a.values() {
+                    data.extend_from_slice(&v.to_le_bytes());
+                }
+                "F32"
+            }
+            &arrow::datatypes::DataType::Float64 => {
+                let a = t.array.as_any().downcast_ref::<Float64Array>().unwrap();
+                for v in a.values() {
+                    data.extend_from_slice(&v.to_le_bytes());
+                }
+                "F64"
+            }
+            &arrow::datatypes::DataType::Int64 => {
+                let a = t.array.as_any().downcast_ref::<Int64Array>().unwrap();
+                for v in a.values() {
+                    data.extend_from_slice(&v.to_le_bytes());
+                }
+                "I64"
+            }
+            &arrow::datatypes::DataType::Int32 => {
+                let a = t.array.as_any().downcast_ref::<Int32Array>().unwrap();
+                for v in a.values() {
+                    data.extend_from_slice(&v.to_le_bytes());
+                }
+                "I32"
+            }
+            &arrow::datatypes::DataType::Int16 => {
+                let a = t.array.as_any().downcast_ref::<Int16Array>().unwrap();
+                for v in a.values() {
+                    data.extend_from_slice(&v.to_le_bytes());
+                }
+                "I32"
+            }
+            &arrow::datatypes::DataType::UInt16 => {
+                let a = t.array.as_any().downcast_ref::<UInt16Array>().unwrap();
+                for v in a.values() {
+                    data.extend_from_slice(&v.to_le_bytes());
+                }
+                "F16"
+            }
+            &arrow::datatypes::DataType::UInt8 => {
+                let a = t.array.as_any().downcast_ref::<UInt8Array>().unwrap();
+                data.extend_from_slice(a.values());
+                "U8"
+            }
+            &arrow::datatypes::DataType::Boolean => {
+                let a = t.array.as_any().downcast_ref::<BooleanArray>().unwrap();
+                for i in 0..a.len() {
+                    data.push(u8::from(a.value(i)));
+                }
+                "BOOL"
+            }
+            other => return Err(format!("unsupported safetensors tensor dtype {other}")),
+        }
+    };
+    Ok((dtype.to_string(), t.shape.clone(), data))
+}
+
+/// Writes a standard Hugging Face safetensors file (sorted keys, 8-byte header length, padded
+/// JSON header, raw little-endian tensor data) and fsyncs it.
+pub fn write_safetensors(
+    path: &Path,
+    tensors: &BTreeMap<String, Arc<TensorVal>>,
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut header = serde_json::Map::new();
+    let mut body = Vec::new();
+    for (name, t) in tensors {
+        let (dtype, shape, bytes) = tensor_bytes(t)?;
+        let begin = body.len();
+        body.extend_from_slice(&bytes);
+        let mut entry = serde_json::Map::new();
+        entry.insert("dtype".into(), serde_json::Value::String(dtype));
+        entry.insert(
+            "shape".into(),
+            serde_json::Value::Array(
+                shape
+                    .iter()
+                    .map(|d| serde_json::Value::from(*d as u64))
+                    .collect(),
+            ),
+        );
+        entry.insert(
+            "data_offsets".into(),
+            serde_json::json!([begin, body.len()]),
+        );
+        header.insert(name.clone(), serde_json::Value::Object(entry));
+    }
+    let mut head = serde_json::Value::Object(header).to_string().into_bytes();
+    while (head.len() + 8) % 8 != 0 {
+        head.push(b' ');
+    }
+    let mut file = std::fs::File::create(path)
+        .map_err(|e| format!("cannot create `{}`: {e}", path.display()))?;
+    file.write_all(&(head.len() as u64).to_le_bytes())
+        .and_then(|_| file.write_all(&head))
+        .and_then(|_| file.write_all(&body))
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+    Ok(())
+}

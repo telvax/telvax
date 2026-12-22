@@ -14,6 +14,7 @@ use serde_json::Value as Json;
 
 use crate::RuntimeError;
 use crate::accum::{Acc, pairwise_dot_strided, pairwise_sum_by};
+use crate::quantization::{QuantizedTensor, round_compute};
 use crate::safetensors_hf::{self, HfDtype};
 use crate::value::{Native, TensorVal, Value};
 
@@ -249,6 +250,62 @@ impl Config {
         Ok(())
     }
 
+    /// Reconstruct a Hugging Face `config.json` from the validated fields.
+    pub fn to_hf_json(&self) -> String {
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "architectures".into(),
+            Json::Array(
+                self.architectures
+                    .iter()
+                    .map(|a| Json::String(a.clone()))
+                    .collect(),
+            ),
+        );
+        obj.insert("hidden_size".into(), Json::from(self.hidden_size));
+        obj.insert(
+            "num_hidden_layers".into(),
+            Json::from(self.num_hidden_layers),
+        );
+        obj.insert(
+            "num_attention_heads".into(),
+            Json::from(self.num_attention_heads),
+        );
+        obj.insert(
+            "num_key_value_heads".into(),
+            Json::from(self.num_key_value_heads),
+        );
+        obj.insert(
+            "intermediate_size".into(),
+            Json::from(self.intermediate_size),
+        );
+        obj.insert("head_dim".into(), Json::from(self.head_dim));
+        obj.insert("rope_theta".into(), Json::from(self.rope_theta));
+        obj.insert("rms_norm_eps".into(), Json::from(self.rms_norm_eps));
+        obj.insert("vocab_size".into(), Json::from(self.vocab_size));
+        obj.insert(
+            "tie_word_embeddings".into(),
+            Json::Bool(self.tie_word_embeddings),
+        );
+        if let Some(x) = self.max_position_embeddings {
+            obj.insert("max_position_embeddings".into(), Json::from(x));
+        }
+        if let Some(x) = self.eos_token_id {
+            obj.insert("eos_token_id".into(), Json::from(x));
+        }
+        if let Some(r) = &self.rope_scaling {
+            obj.insert(
+                "rope_scaling".into(),
+                serde_json::json!({
+                    "rope_type": r.rope_type, "factor": r.factor,
+                    "low_freq_factor": r.low_freq_factor, "high_freq_factor": r.high_freq_factor,
+                    "original_max_position_embeddings": r.original_max_position_embeddings,
+                }),
+            );
+        }
+        serde_json::to_string_pretty(&Json::Object(obj)).unwrap_or_else(|_| "{}".into())
+    }
+
     /// Inverse RoPE frequencies for `j = 0 .. head_dim/2`, with Qwen/Llama scaling.
     pub(crate) fn inv_freq(&self) -> Vec<f64> {
         let half = self.head_dim / 2;
@@ -352,6 +409,12 @@ pub struct CausalLM {
     pub blocks: Vec<Block>,
     pub norm: Arc<TensorVal>,
     pub head: Arc<TensorVal>,
+    /// NF4 quantized frozen linear weights, keyed by Hugging Face parameter name (RFC 0053).
+    pub nf4: BTreeMap<String, Arc<QuantizedTensor>>,
+    /// Compute dtype selected by `quantize_model_nf4` (`bf16` or `f16`).
+    pub compute_dtype: Option<String>,
+    /// Source model directory, used by `std.lora.save_merged` to copy the tokenizer.
+    pub dir: Option<String>,
 }
 
 /// Compute dtype: `f64` when any weight or the input is `f64`, otherwise `f32` (RFC 0048).
@@ -382,11 +445,57 @@ impl CausalLM {
                 f64 |= t(w) == HfDtype::F64;
             }
         }
+        if self.compute_dtype.is_some() {
+            return CalcDType::F32;
+        }
         if f64 { CalcDType::F64 } else { CalcDType::F32 }
     }
 
-    /// All named HF parameter tensors (aliases share their buffer).
-    pub(crate) fn params(&self) -> Value {
+    /// Whether any frozen base linear is stored as NF4 codes.
+    pub fn is_nf4(&self) -> bool {
+        !self.nf4.is_empty()
+    }
+
+    /// The frozen base linear tensor of a Hugging Face projection key.
+    pub fn linear_weight(&self, key: &str) -> Result<&Arc<TensorVal>, String> {
+        let (layer, suffix) = key
+            .strip_prefix("model.layers.")
+            .and_then(|rest| rest.split_once('.'))
+            .ok_or_else(|| format!("unknown linear projection `{key}`"))?;
+        let l: usize = layer
+            .parse()
+            .map_err(|_| format!("unknown linear projection `{key}`"))?;
+        let b = self
+            .blocks
+            .get(l)
+            .ok_or_else(|| format!("unknown linear projection `{key}`"))?;
+        Ok(match suffix {
+            "self_attn.q_proj.weight" => &b.q,
+            "self_attn.k_proj.weight" => &b.k,
+            "self_attn.v_proj.weight" => &b.v,
+            "self_attn.o_proj.weight" => &b.o,
+            "mlp.gate_proj.weight" => &b.gate,
+            "mlp.up_proj.weight" => &b.up,
+            "mlp.down_proj.weight" => &b.down,
+            _ => return Err(format!("unknown linear projection `{key}`")),
+        })
+    }
+
+    /// The `f32` values of a frozen base linear, using NF4 dequantization when present.
+    pub fn weight_f32(&self, key: &str) -> Result<Vec<f32>, String> {
+        if let Some(q) = self.nf4.get(key) {
+            let dtype = self.compute_dtype.as_deref().unwrap_or("bf16");
+            return Ok(q
+                .dequantize_f32()
+                .into_iter()
+                .map(|x| round_compute(x, dtype))
+                .collect());
+        }
+        Ok(self.linear_weight(key)?.to_f32_vec())
+    }
+
+    /// All named HF parameter tensors as a `BTreeMap` (for safetensors writers).
+    pub(crate) fn params_map(&self) -> BTreeMap<String, Arc<TensorVal>> {
         let mut out: BTreeMap<String, Arc<TensorVal>> = BTreeMap::new();
         out.insert("model.embed_tokens.weight".into(), Arc::clone(&self.embed));
         for (i, b) in self.blocks.iter().enumerate() {
@@ -411,7 +520,12 @@ impl CausalLM {
         if self.config.tie_word_embeddings {
             out.insert("lm_head.weight".into(), Arc::clone(&self.embed));
         }
-        safetensors_hf::tensor_map_value(&out)
+        out
+    }
+
+    /// All named HF parameter tensors (aliases share their buffer).
+    pub(crate) fn params(&self) -> Value {
+        safetensors_hf::tensor_map_value(&self.params_map())
     }
 }
 
@@ -516,6 +630,9 @@ pub(crate) fn load_model(
         blocks,
         norm: get("model.norm.weight"),
         head,
+        nf4: BTreeMap::new(),
+        compute_dtype: None,
+        dir: None,
     })
 }
 
@@ -537,7 +654,9 @@ pub fn load_from_dir(dir: &str, strict: bool) -> Result<CausalLM, String> {
     if !tokenizer.exists() && !spm.exists() {
         return Err(format!("{LOAD}: tokenizer.json not found in `{dir}`"));
     }
-    load_model(config, &tensors, strict)
+    let mut m = load_model(config, &tensors, strict)?;
+    m.dir = Some(dir.to_string());
+    Ok(m)
 }
 
 /// Per-layer cache buffer in the cache's element dtype.
@@ -789,7 +908,9 @@ pub(crate) fn model_method(
 
 // ---- Generic compute primitives (RFC 0048 / RFC 0050 accumulation contract) ----
 
-trait Scalar: Acc + DivAcc + SubAcc + Copy + Default + Send + Sync + 'static {
+pub(crate) trait Scalar:
+    Acc + DivAcc + SubAcc + Copy + Default + Send + Sync + 'static
+{
     fn neg_large() -> Self;
     fn sqrt(self) -> Self;
     fn exp(self) -> Self;
@@ -846,7 +967,7 @@ fn make_tensor(shape: &[usize], values: &[f64], dtype: CalcDType) -> TensorVal {
     }
 }
 
-fn rms_norm<T: Scalar>(x: &[T], w: &[T], c: usize, eps: f64) -> Vec<T> {
+pub(crate) fn rms_norm<T: Scalar>(x: &[T], w: &[T], c: usize, eps: f64) -> Vec<T> {
     let mut out = Vec::with_capacity(x.len());
     let n = T::from_f64(c as f64);
     let eps_t = T::from_f64(eps);
@@ -861,7 +982,7 @@ fn rms_norm<T: Scalar>(x: &[T], w: &[T], c: usize, eps: f64) -> Vec<T> {
     out
 }
 
-trait DivAcc: Acc {
+pub(crate) trait DivAcc: Acc {
     fn acc_div(self, rhs: Self) -> Self;
 }
 impl DivAcc for f32 {
@@ -876,7 +997,13 @@ impl DivAcc for f64 {
 }
 
 /// `x [rows, in_dim] @ W^T` where `W` is `[out_dim, in_dim]` (HF layout).
-fn linear<T: Scalar>(x: &[T], w: &[T], rows: usize, in_dim: usize, out_dim: usize) -> Vec<T> {
+pub(crate) fn linear<T: Scalar>(
+    x: &[T],
+    w: &[T],
+    rows: usize,
+    in_dim: usize,
+    out_dim: usize,
+) -> Vec<T> {
     let mut out = Vec::with_capacity(rows * out_dim);
     for r in 0..rows {
         let xb = r * in_dim;
@@ -888,7 +1015,7 @@ fn linear<T: Scalar>(x: &[T], w: &[T], rows: usize, in_dim: usize, out_dim: usiz
 }
 
 /// Rotate-half RoPE on `x` of shape `[B, T, H, D]`, positions `start .. start + T`.
-fn apply_rope<T: Scalar>(
+pub(crate) fn apply_rope<T: Scalar>(
     x: &mut [T],
     b: usize,
     t_len: usize,
@@ -917,7 +1044,7 @@ fn apply_rope<T: Scalar>(
     }
 }
 
-trait SubAcc: Acc {
+pub(crate) trait SubAcc: Acc {
     fn acc_sub(self, rhs: Self) -> Self;
 }
 impl SubAcc for f32 {
@@ -932,7 +1059,7 @@ impl SubAcc for f64 {
 }
 
 /// Grouped-query attention for one batch item and head. `k`/`v` are `[B, S, Hkv, D]`.
-fn attention_head<T: Scalar>(
+pub(crate) fn attention_head<T: Scalar>(
     q: &[T],
     k: &[T],
     v: &[T],
@@ -988,7 +1115,7 @@ fn attention_head<T: Scalar>(
     }
 }
 
-fn silu_mul<T: Scalar>(g: &[T], u: &[T]) -> Vec<T> {
+pub(crate) fn silu_mul<T: Scalar>(g: &[T], u: &[T]) -> Vec<T> {
     g.iter()
         .zip(u)
         .map(|(g, u)| {
@@ -1003,8 +1130,46 @@ fn silu_mul<T: Scalar>(g: &[T], u: &[T]) -> Vec<T> {
         .collect()
 }
 
-struct ForwardOutput<T> {
-    logits: Vec<T>,
+pub(crate) struct ForwardOutput<T> {
+    pub(crate) logits: Vec<T>,
+}
+
+/// Supplies the effective `[out_dim, in_dim]` weight (or linear output) of a named projection.
+pub(crate) type LinearHook<'a, T> =
+    dyn Fn(&str, &[T], usize, usize, usize) -> Result<Vec<T>, RuntimeError> + 'a;
+
+/// Default linear hook: frozen base weights, dequantized from NF4 when quantized.
+pub(crate) fn default_linear<T: Scalar>(
+    model: &CausalLM,
+    key: &str,
+    x: &[T],
+    rows: usize,
+    in_dim: usize,
+    out_dim: usize,
+) -> Result<Vec<T>, RuntimeError> {
+    let w: Vec<T> = if let Some(q) = model.nf4.get(key) {
+        let dtype = model.compute_dtype.as_deref().unwrap_or("bf16");
+        q.dequantize_f32()
+            .into_iter()
+            .map(|x| T::from_f64(f64::from(round_compute(x, dtype))))
+            .collect()
+    } else {
+        to_scalars::<T>(model.linear_weight(key).map_err(RuntimeError::new)?)
+    };
+    Ok(linear(x, &w, rows, in_dim, out_dim))
+}
+
+/// Runs the full decoder forward with a custom linear hook (used for LoRA adapters).
+pub(crate) fn forward_with_linear<T: Scalar>(
+    model: &CausalLM,
+    ids: &[i64],
+    b: usize,
+    t_len: usize,
+    cache: Option<Arc<KVCache>>,
+    attn_mask: Option<Vec<bool>>,
+    hook: &LinearHook<'_, T>,
+) -> Result<ForwardOutput<T>, RuntimeError> {
+    forward_impl(model, ids, b, t_len, cache, attn_mask, hook)
 }
 
 fn forward_impl<T: Scalar>(
@@ -1014,6 +1179,7 @@ fn forward_impl<T: Scalar>(
     t_len: usize,
     cache: Option<Arc<KVCache>>,
     attn_mask: Option<Vec<bool>>,
+    hook: &LinearHook<'_, T>,
 ) -> Result<ForwardOutput<T>, RuntimeError> {
     let c = &model.config;
     let (c_dim, h, hkv, d, i_dim, v) = (
@@ -1055,12 +1221,28 @@ fn forward_impl<T: Scalar>(
         let norm_w = to_scalars::<T>(&blk.input_norm);
         let hn = rms_norm(&x, &norm_w, c_dim, c.rms_norm_eps);
         let rows = b * t_len;
-        let q_w = to_scalars::<T>(&blk.q);
-        let k_w = to_scalars::<T>(&blk.k);
-        let v_w = to_scalars::<T>(&blk.v);
-        let mut q = linear(&hn, &q_w, rows, c_dim, h * d);
-        let mut k_new = linear(&hn, &k_w, rows, c_dim, hkv * d);
-        let v_new = linear(&hn, &v_w, rows, c_dim, hkv * d);
+        let pre = format!("model.layers.{layer}");
+        let mut q = hook(
+            &format!("{pre}.self_attn.q_proj.weight"),
+            &hn,
+            rows,
+            c_dim,
+            h * d,
+        )?;
+        let mut k_new = hook(
+            &format!("{pre}.self_attn.k_proj.weight"),
+            &hn,
+            rows,
+            c_dim,
+            hkv * d,
+        )?;
+        let v_new = hook(
+            &format!("{pre}.self_attn.v_proj.weight"),
+            &hn,
+            rows,
+            c_dim,
+            hkv * d,
+        )?;
         // [B, T, H, D] and [B, T, Hkv, D] (head-major within each token).
         for bi in 0..b {
             apply_rope(&mut q, bi, t_len, h, d, past_len, &inv_freq);
@@ -1097,20 +1279,40 @@ fn forward_impl<T: Scalar>(
                 );
             }
         }
-        let o_w = to_scalars::<T>(&blk.o);
-        let attn_out = linear(&attn, &o_w, rows, h * d, c_dim);
+        let attn_out = hook(
+            &format!("{pre}.self_attn.o_proj.weight"),
+            &attn,
+            rows,
+            h * d,
+            c_dim,
+        )?;
         for (a, o) in x.iter_mut().zip(&attn_out) {
             *a = a.acc_add(*o);
         }
         let post_w = to_scalars::<T>(&blk.post_norm);
         let h2 = rms_norm(&x, &post_w, c_dim, c.rms_norm_eps);
-        let gate_w = to_scalars::<T>(&blk.gate);
-        let up_w = to_scalars::<T>(&blk.up);
-        let down_w = to_scalars::<T>(&blk.down);
-        let g = linear(&h2, &gate_w, rows, c_dim, i_dim);
-        let u = linear(&h2, &up_w, rows, c_dim, i_dim);
+        let g = hook(
+            &format!("{pre}.mlp.gate_proj.weight"),
+            &h2,
+            rows,
+            c_dim,
+            i_dim,
+        )?;
+        let u = hook(
+            &format!("{pre}.mlp.up_proj.weight"),
+            &h2,
+            rows,
+            c_dim,
+            i_dim,
+        )?;
         let act = silu_mul(&g, &u);
-        let ffn = linear(&act, &down_w, rows, i_dim, c_dim);
+        let ffn = hook(
+            &format!("{pre}.mlp.down_proj.weight"),
+            &act,
+            rows,
+            i_dim,
+            c_dim,
+        )?;
         for (a, f) in x.iter_mut().zip(&ffn) {
             *a = a.acc_add(*f);
         }
@@ -1253,14 +1455,20 @@ pub(crate) fn forward(args: &[Value]) -> Result<Value, RuntimeError> {
     let dtype = model.dtype();
     let out_cache = cache.clone();
     let shape = vec![b, t_len, model.config.vocab_size];
+    let hook32 = |key: &str, x: &[f32], rows: usize, ind: usize, outd: usize| {
+        default_linear::<f32>(model, key, x, rows, ind, outd)
+    };
+    let hook64 = |key: &str, x: &[f64], rows: usize, ind: usize, outd: usize| {
+        default_linear::<f64>(model, key, x, rows, ind, outd)
+    };
     let logits_t = match dtype {
         CalcDType::F32 => TensorVal::from_f32(
             shape.clone(),
-            forward_impl::<f32>(model, &ids, b, t_len, cache, attn_mask)?.logits,
+            forward_impl::<f32>(model, &ids, b, t_len, cache, attn_mask, &hook32)?.logits,
         ),
         CalcDType::F64 => TensorVal::from_f64(
             shape.clone(),
-            forward_impl::<f64>(model, &ids, b, t_len, cache, attn_mask)?.logits,
+            forward_impl::<f64>(model, &ids, b, t_len, cache, attn_mask, &hook64)?.logits,
         ),
     };
     Ok(Value::Tuple(Arc::new(vec![
@@ -1523,4 +1731,39 @@ pub fn infer(
         )),
         Err(e) => Err(e.message),
     }
+}
+
+/// `std.quantization.quantize_model_nf4(model, compute_dtype?, block_size?, double_quant?)`.
+pub fn quantize_model_nf4(
+    model: &CausalLM,
+    compute_dtype: &str,
+    block_size: usize,
+    double_quant: bool,
+) -> Result<CausalLM, String> {
+    if compute_dtype != "bf16" && compute_dtype != "f16" {
+        return Err(format!(
+            "std.quantization.quantize_model_nf4: compute_dtype must be `bf16` or `f16`, found `{compute_dtype}`"
+        ));
+    }
+    let mut out = model.clone();
+    let mut nf4 = std::collections::BTreeMap::new();
+    for (i, _) in model.blocks.iter().enumerate() {
+        let p = format!("model.layers.{i}");
+        for key in [
+            format!("{p}.self_attn.q_proj.weight"),
+            format!("{p}.self_attn.k_proj.weight"),
+            format!("{p}.self_attn.v_proj.weight"),
+            format!("{p}.self_attn.o_proj.weight"),
+            format!("{p}.mlp.gate_proj.weight"),
+            format!("{p}.mlp.up_proj.weight"),
+            format!("{p}.mlp.down_proj.weight"),
+        ] {
+            let w = model.linear_weight(&key)?;
+            let q = crate::quantization::quantize_nf4(w, compute_dtype, block_size, double_quant)?;
+            nf4.insert(key, Arc::new(q));
+        }
+    }
+    out.nf4 = nf4;
+    out.compute_dtype = Some(compute_dtype.to_string());
+    Ok(out)
 }

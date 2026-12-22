@@ -4105,6 +4105,246 @@ std.autograd.cross_entropy(logits: Tensor[f32, N, C], labels: Tensor[f32, N], ig
 
 Softmax cross entropy with an ignored class index excluded from both numerator and denominator.
 
+#### `std.quantization.quantize_nf4`
+
+```text
+std.quantization.quantize_nf4(w: Tensor[d, ...], compute_dtype?: Text, block_size?: Int, double_quant?: Bool) -> Result[QuantizedTensor, Text]
+```
+
+Blockwise NF4 quantization (RFC 0053): 16-entry canonical codebook, block-64 absmax, affine uint8 double quantization and low-nibble-first packed codes. `compute_dtype` is `bf16` (default) or `f16`.
+
+#### `std.quantization.dequantize_nf4`
+
+```text
+std.quantization.dequantize_nf4(q: QuantizedTensor) -> Tensor[bf16|f16, ...]
+```
+
+Dequantizes `q` back into a tensor of its compute dtype (round-to-nearest-even).
+
+#### `std.quantization.quantized_matmul`
+
+```text
+std.quantization.quantized_matmul(q: QuantizedTensor, x: Tensor[d, ..., K]) -> Tensor[d, ..., Out]
+```
+
+Computes `x @ dequantized(q)^T` with `f32` pairwise-128 accumulation (RFC 0048/0050).
+
+#### `std.quantization.quantize_model_nf4`
+
+```text
+std.quantization.quantize_model_nf4(model: CausalLM, compute_dtype?: Text, block_size?: Int, double_quant?: Bool) -> Result[CausalLM, Text]
+```
+
+Replaces the frozen base linear projections of a `CausalLM` with NF4 handles, leaving embeddings, norms, `lm_head` and LoRA adapters untouched.
+
+#### `std.lora.Options.new`
+
+```text
+std.lora.Options.new(r: Int, alpha?: Float, dropout?: Float, targets?: List[Text], use_rslora?: Bool) -> Options
+```
+
+LoRA adapter options: rank `r`, scaling `alpha / r` (or `alpha / sqrt(r)` for rsLoRA), dropout, and Hugging Face target projection names.
+
+#### `std.lora.wrap`
+
+```text
+std.lora.wrap(model: CausalLM, opts: Options, seed?: Int) -> Result[LoRAModel, Text]
+```
+
+Wraps a causal LM with trainable low-rank `A`/`B` adapters on each target projection. `A` is seeded uniformly and `B` starts at zero, so the wrapped model matches the base at step 0; base weights stay frozen.
+
+#### `std.lora.params`
+
+```text
+std.lora.params(model: LoRAModel) -> Map[Text, Tensor]
+```
+
+The named `lora_A` / `lora_B` parameter tensors of the wrapped model in PEFT key order.
+
+#### `std.lora.set_eval`
+
+```text
+std.lora.set_eval(model: LoRAModel, eval: Bool) -> ()
+```
+
+Enables or disables LoRA dropout (`true` disables it).
+
+#### `std.lora.merge`
+
+```text
+std.lora.merge(model: LoRAModel) -> Result[(), Text]
+```
+
+Folds `scale * B @ A` into the base weights in place, tracking the delta for `unmerge`. Cannot merge an NF4-quantized base or merge twice.
+
+#### `std.lora.unmerge`
+
+```text
+std.lora.unmerge(model: LoRAModel) -> Result[(), Text]
+```
+
+Subtracts the folded delta and restores the original base weights.
+
+#### `std.lora.merged_model`
+
+```text
+std.lora.merged_model(model: LoRAModel) -> Result[CausalLM, Text]
+```
+
+Returns a plain `CausalLM` with the adapters folded into its weights.
+
+#### `std.lora.save_adapter`
+
+```text
+std.lora.save_adapter(model: LoRAModel, dir: Text) -> Result[(), Text]
+```
+
+Writes PEFT-compatible `adapter_model.safetensors` and `adapter_config.json` into `dir`.
+
+#### `std.lora.load_adapter`
+
+```text
+std.lora.load_adapter(model: LoRAModel, dir: Text) -> Result[(), Text]
+```
+
+Loads PEFT `lora_A` / `lora_B` tensors and validates `adapter_config.json` against the model and its `Options`.
+
+#### `std.lora.save_merged`
+
+```text
+std.lora.save_merged(model: LoRAModel, dir: Text) -> Result[(), Text]
+```
+
+Writes `model.safetensors`, `config.json` and the tokenizer in Hugging Face layout, readable by `std.transformer.load`.
+
+#### `std.lora.sft_loss`
+
+```text
+std.lora.sft_loss(model: LoRAModel, batch: Batch) -> Tensor[f32, 1]
+```
+
+Mean shifted cross-entropy of the wrapped model over a batch, ignoring `-100` prompt and padding labels.
+
+#### `std.lora.Trainer.new`
+
+```text
+std.lora.Trainer.new(model: LoRAModel, optimizer: AdamW, schedule?: Schedule, accum?: Int, seed?: Int) -> LoraTrainer
+```
+
+Creates a native training state holding FP32 AdamW slots, an optional cosine schedule, gradient accumulation and a seeded xoshiro256** generator.
+
+#### `std.lora.train_step`
+
+```text
+std.lora.train_step(trainer: LoraTrainer, model: LoRAModel, batch: Batch, max_grad_norm?: Float) -> Result[Float?, Text]
+```
+
+Runs one micro-batch through the LoRA backward pass, accumulates gradients, clips their norm and steps AdamW when ready, returning `Some(loss)` on an optimizer step.
+
+#### `std.optim.AdamW.new`
+
+```text
+std.optim.AdamW.new(lr: Float, beta1?: Float, beta2?: Float, eps?: Float, weight_decay?: Float, loss_scale?: Float, master_weights?: Bool) -> AdamW
+```
+
+AdamW optimizer with FP32 `m`, `v` and master-weight slots.
+
+#### `std.optim.CosineSchedule.new`
+
+```text
+std.optim.CosineSchedule.new(total_steps: Int, min_lr?: Float, warmup_steps?: Int, base_lr?: Float) -> Schedule
+```
+
+Cosine learning-rate schedule with linear warmup.
+
+#### `std.optim.accumulate`
+
+```text
+std.optim.accumulate(n: Int) -> Accumulator
+```
+
+An accumulator that averages gradients over `n` micro-batches before an optimizer step.
+
+#### `std.data.load_jsonl`
+
+```text
+std.data.load_jsonl(path: Text) -> Result[Dataset, Text]
+```
+
+Reads a JSONL SFT corpus with prompt and completion text fields.
+
+#### `std.data.load_parquet`
+
+```text
+std.data.load_parquet(path: Text, prompt_col: Text, completion_col: Text) -> Result[Dataset, Text]
+```
+
+Reads the prompt and completion string columns of a Parquet SFT corpus.
+
+#### `std.data.encode_sft`
+
+```text
+std.data.encode_sft(dataset: Dataset, tokenizer: Tokenizer, max_seq_len: Int, add_eos?: Bool) -> Result[EncodedDataset, Text]
+```
+
+Tokenizes prompts and completions into `input_ids` and `labels`, masking every prompt token with `-100` and optionally appending EOS.
+
+#### `std.data.batches`
+
+```text
+std.data.batches(encoded: EncodedDataset, batch_size: Int, pad_token_id: Int, shuffle?: Bool, seed?: Int) -> Result[List[Batch], Text]
+```
+
+Right-pads encoded samples with `pad_token_id`, sets `attention_mask` to `true` for real tokens and pads `labels` with `-100`. `shuffle` uses a seeded xoshiro256** generator.
+
+#### `std.checkpoint.State.new`
+
+```text
+std.checkpoint.State.new(params: Map[Text, Tensor], optimizer?: AdamW, schedule?: Schedule, rng?: Generator, step?: Int, epoch?: Int, seed?: Int, meta?: Map[Text, Text]) -> State
+```
+
+Pure snapshot of parameters, FP32 optimizer slots, schedule, 4×u64 RNG state, progress and metadata (RFC 0054).
+
+#### `std.checkpoint.save`
+
+```text
+std.checkpoint.save(dir: Text, state: State, force?: Bool) -> Result[(), Text]
+```
+
+Atomically writes a versioned checkpoint directory with 2 GiB safetensors shards, SHA-256 checksums, optional PEFT adapter files and `checkpoint.json`.
+
+#### `std.checkpoint.load`
+
+```text
+std.checkpoint.load(dir: Text) -> Result[State, Text]
+```
+
+Verifies manifest format, version, shard checksums, keys, optimizer slots, RNG algorithm and scheduler compatibility, then restores a `State`.
+
+#### `std.eval.perplexity`
+
+```text
+std.eval.perplexity(model: CausalLM, dataset: EncodedDataset, batch_size: Int) -> Result[Float, Text]
+```
+
+Exponentiated mean shifted NLL over supervised (`!= -100`) tokens with `f32` accumulation.
+
+#### `std.eval.exact_match`
+
+```text
+std.eval.exact_match(model: CausalLM, tokenizer: Tokenizer, prompts: List[Text], references: List[Text], generate_opts: Map[Text, Float], seed?: Int) -> Result[Float, Text]
+```
+
+Fraction of generations equal to references after whitespace collapse and lowercasing; deterministic with greedy decoding or a fixed seed.
+
+#### `std.eval.latency`
+
+```text
+std.eval.latency(model: CausalLM, tokenizer: Tokenizer, prompts: List[Text], generate_opts: Map[Text, Float], warmup?: Int, runs?: Int) -> Result[LatencyReport, Text]
+```
+
+Measures p50/p95 per-request latency, median TTFT and generated tokens/s over `warmup` + `runs` generations.
+
 ## Types
 
 ### `std.http.Request`
@@ -4557,6 +4797,138 @@ A search being built: the value of `search_collection`, `with_vector` and `limit
 ### `std.vecstore.VecStore`
 
 Made by `std.vecstore.new(dim, metric)` with the annotation `VecStore[D, Row]`, or read from a safetensors file by `std.vecstore.load`. `D` is a literal dimension (or a type parameter in a generic function) and `Row` is a struct whose fields are numbers, bools or texts. `insert` takes a `Tensor[f32, D]` and a `Row` and gives an id; `search` gives `(score, Row)` pairs in a deterministic order; `remove`, `len`, `dim` and `metric` read or change it; `save` writes it. Every method works in the interpreter and needs no remote service. The native backend diagnoses a vector store as unsupported.
+
+### `std.lora.Options`
+
+LoRA rank, alpha, dropout, target projections and rsLoRA flag made by `std.lora.Options::new`.
+
+| Method | What it does |
+|---|---|
+| `scale() -> Float` | The adapter scaling `alpha / r`, or `alpha / sqrt(r)` when `use_rslora` is set. |
+| `r() -> Int` | The adapter rank. |
+| `alpha() -> Float` | The LoRA scaling alpha. |
+| `dropout() -> Float` | The LoRA dropout probability. |
+
+### `std.lora.LoRAModel`
+
+A `CausalLM` wrapped with trainable low-rank adapters; its base weights are frozen.
+
+| Method | What it does |
+|---|---|
+| `set_eval(eval: Bool) -> ()` | Enables (`true`) or disables LoRA dropout. |
+| `merge() -> Result[(), Text]` | Folds the adapters into the frozen base weights in place. |
+| `unmerge() -> Result[(), Text]` | Restores the original base weights by subtracting the folded delta. |
+| `merged_model() -> Result[CausalLM, Text]` | Returns a plain `CausalLM` with the adapters folded in. |
+| `save_adapter(dir: Text) -> Result[(), Text]` | Writes PEFT `adapter_model.safetensors` and `adapter_config.json`. |
+| `load_adapter(dir: Text) -> Result[(), Text]` | Restores PEFT adapter weights, validating rank and targets. |
+| `save_merged(dir: Text) -> Result[(), Text]` | Writes a Hugging Face model directory readable by `std.transformer.load`. |
+| `forward(input_ids: Tensor[i64, B, T]) -> Tensor[f32, B, T, V]` | Logits of the wrapped model including the LoRA delta. |
+| `logits(input_ids: Tensor[i64, B, T]) -> Tensor[f32, B, T, V]` | Alias of `forward`. |
+| `sft_loss(batch: Batch) -> Tensor[f32, 1]` | Mean shifted cross-entropy with `-100` labels ignored. |
+
+### `std.lora.LoraTrainer`
+
+Native training state: AdamW slots, cosine schedule, gradient accumulator and RNG (RFC 0053/0054).
+
+| Method | What it does |
+|---|---|
+| `step() -> Int` | Number of completed optimizer steps. |
+| `lr() -> Float` | Current learning rate from the schedule. |
+| `optimizer() -> AdamW` | The optimizer with its FP32 slots. |
+| `rng() -> Generator` | A generator at the current xoshiro256** RNG state. |
+| `rng_state() -> List[Int]` | The 4×u64 xoshiro256** state for checkpoints. |
+
+### `std.quantization.QuantizedTensor`
+
+Blockwise NF4 codes, absmax and optional double quantization made by `std.quantization.quantize_nf4`.
+
+| Method | What it does |
+|---|---|
+| `dequantize() -> Tensor` | Dequantized weights in the compute dtype. |
+| `shape() -> List[Int]` | The `[Out, In]` shape of the quantized weight. |
+| `compute_dtype() -> Text` | The compute dtype (`bf16` or `f16`). |
+| `block_size() -> Int` | The NF4 absmax block size. |
+| `double_quant() -> Bool` | Whether absmax double quantization is enabled. |
+
+### `std.optim.AdamW`
+
+AdamW optimizer with FP32 momentum, variance and master-weight slots.
+
+| Method | What it does |
+|---|---|
+| `step() -> Int` | The number of AdamW updates applied. |
+
+### `std.optim.Schedule`
+
+A cosine learning-rate schedule with warmup made by `std.optim.CosineSchedule::new`.
+
+| Method | What it does |
+|---|---|
+| `lr() -> Float` | The learning rate at the current schedule step. |
+| `step() -> Int` | The current schedule step. |
+
+### `std.optim.Accumulator`
+
+Averages gradients over several micro-batches before an optimizer step.
+
+### `std.data.Dataset`
+
+A list of `prompt`/`completion` records read from JSONL or Parquet.
+
+| Method | What it does |
+|---|---|
+| `len() -> Int` | The number of SFT records. |
+| `records() -> List[Map[Text, Text]]` | The prompt/completion records. |
+
+### `std.data.EncodedDataset`
+
+Tokenized `input_ids`/`labels` samples with prompt tokens masked as `-100`.
+
+| Method | What it does |
+|---|---|
+| `len() -> Int` | The number of encoded samples. |
+| `samples() -> List[Map[Text, List[Int]]]` | The `input_ids` and masked `labels` of every sample. |
+| `eos_token_id() -> Int` | The EOS token id used during encoding. |
+| `pad_token_id() -> Int` | The pad token id used when batching. |
+
+### `std.data.Batch`
+
+Right-padded `input_ids`, `labels` and `attention_mask` tensors for one SFT step.
+
+| Method | What it does |
+|---|---|
+| `input_ids() -> Tensor` | Right-padded input ids `[B, T]`. |
+| `labels() -> Tensor` | Right-padded labels with `-100` on prompt and pad tokens. |
+| `attention_mask() -> Tensor` | `true` for real tokens, `false` for padding. |
+
+### `std.checkpoint.State`
+
+A pure snapshot of parameters, optimizer, schedule, RNG, step/epoch and metadata.
+
+| Method | What it does |
+|---|---|
+| `step() -> Int` | The saved training step. |
+| `epoch() -> Int` | The saved epoch. |
+| `seed() -> Int` | The saved base seed. |
+| `params() -> Map[Text, Tensor]` | The saved parameter tensors. |
+| `meta() -> Map[Text, Text]` | The saved metadata map. |
+| `optimizer() -> Result[AdamW, Text]` | The restored AdamW optimizer and FP32 slots. |
+| `schedule() -> Result[Schedule, Text]` | The restored cosine schedule. |
+| `rng() -> Result[Generator, Text]` | A generator restored to the saved xoshiro256** state. |
+
+### `std.eval.LatencyReport`
+
+Measured `p50_ms`, `p95_ms`, `ttft_ms` and `tokens_per_s` from `std.eval.latency`.
+
+| Method | What it does |
+|---|---|
+| `p50_ms() -> Float` | Median request latency in milliseconds. |
+| `p95_ms() -> Float` | 95th percentile request latency in milliseconds. |
+| `ttft_ms() -> Float` | Median time to first token in milliseconds. |
+| `tokens_per_s() -> Float` | Generated tokens divided by total generation seconds. |
+| `warmup() -> Int` | Number of warmup runs. |
+| `runs() -> Int` | Number of measured runs. |
+| `to_json() -> Value` | The report as a JSON value. |
 
 ## Methods
 
