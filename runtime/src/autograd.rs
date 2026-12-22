@@ -2029,3 +2029,130 @@ pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Valu
         _ => err("std.autograd: unsupported receiver"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interp::Interp;
+
+    const PROGRAM: &str = r#"
+fn block(x: Tensor[f32, 2, 4], w: Tensor[f32, 4, 4]) -> Tensor[f32, 2, 4]:
+    std.tensor.relu(std.tensor.matmul(x, w))
+
+fn setup() -> (Tensor[f32, 2, 4], Tensor[f32, 4, 4], Tensor[f32, 4, 4], Tensor[f32, 4, 4], Tensor[f32, 4, 4]):
+    let x: Tensor[f32, 2, 4] = std.tensor.from_rows([[0.1, 0.2, -0.3, 0.4], [-0.5, 0.6, 0.7, -0.8]])
+    let w1: Tensor[f32, 4, 4] = std.nn.init(42, 1)
+    let w2: Tensor[f32, 4, 4] = std.nn.init(42, 2)
+    let w3: Tensor[f32, 4, 4] = std.nn.init(42, 3)
+    let w4: Tensor[f32, 4, 4] = std.nn.init(42, 4)
+    (x, w1, w2, w3, w4)
+
+fn forward_plain() -> f32:
+    let (x, w1, w2, w3, w4) = setup()
+    let v1 = std.autograd.watch("w1", w1)
+    let v2 = std.autograd.watch("w2", w2)
+    let v3 = std.autograd.watch("w3", w3)
+    let v4 = std.autograd.watch("w4", w4)
+    let tape = std.autograd.Tape.new()
+    let a: Tensor[f32, 2, 4] = block(x, w1)
+    let b: Tensor[f32, 2, 4] = block(a, w2)
+    let c: Tensor[f32, 2, 4] = block(b, w3)
+    let d: Tensor[f32, 2, 4] = block(c, w4)
+    std.tensor.sum(d)
+
+fn forward_ckpt() -> f32:
+    let (x, w1, w2, w3, w4) = setup()
+    let v1 = std.autograd.watch("w1", w1)
+    let v2 = std.autograd.watch("w2", w2)
+    let v3 = std.autograd.watch("w3", w3)
+    let v4 = std.autograd.watch("w4", w4)
+    let tape = std.autograd.Tape.new()
+    let a: Tensor[f32, 2, 4] = std.autograd.checkpoint(tape, t => block(x, w1))
+    let b: Tensor[f32, 2, 4] = std.autograd.checkpoint(tape, t => block(a, w2))
+    let c: Tensor[f32, 2, 4] = std.autograd.checkpoint(tape, t => block(b, w3))
+    let d: Tensor[f32, 2, 4] = std.autograd.checkpoint(tape, t => block(c, w4))
+    std.tensor.sum(d)
+"#;
+
+    fn run(name: &str) -> (usize, usize, Vec<f64>, std::time::Duration, Arc<Tape>) {
+        let (ast, perrs) = telvax_parser::parse(PROGRAM);
+        assert!(perrs.is_empty(), "parse: {perrs:?}");
+        let (hir, diags) = telvax_hir::lower(&ast.unwrap());
+        assert!(
+            diags.is_empty(),
+            "{:?}",
+            diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        let interp = Interp::new(hir).unwrap();
+        let started = std::time::Instant::now();
+        let loss = interp.call(name, vec![]).unwrap();
+        let forward = started.elapsed();
+        let tape = match interp.autograd.active() {
+            Some(Scope::Tape(t)) => t,
+            other => panic!("expected active tape, found {other:?}"),
+        };
+        let g = tape.graph.lock().unwrap_or_else(|e| e.into_inner());
+        let nodes = g.nodes.len();
+        // Bytes held by the graph: input values plus output values of every recorded node.
+        let bytes: usize = g
+            .nodes
+            .iter()
+            .map(|n| {
+                n.values
+                    .iter()
+                    .chain(std::iter::once(&n.output))
+                    .map(|t| t.array.get_array_memory_size())
+                    .sum::<usize>()
+            })
+            .sum();
+        drop(g);
+        let t0 = std::time::Instant::now();
+        backward(&interp, &tape, &loss, false, false, 1.0).unwrap();
+        let step = forward + t0.elapsed();
+        let vars = interp
+            .autograd
+            .vars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let persistent = tape.grads.lock().unwrap_or_else(|e| e.into_inner());
+        let grads = vars
+            .vars
+            .iter()
+            .flat_map(|v| {
+                persistent
+                    .get(&v.id)
+                    .map(|t| t.to_f64_vec())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(vars.vars.len(), 4);
+        drop(persistent);
+        drop(vars);
+        (nodes, bytes, grads, step, tape)
+    }
+
+    #[test]
+    fn checkpoint_reduces_retained_activations_with_bit_parity() {
+        let plain = (0..3).map(|_| run("forward_plain")).collect::<Vec<_>>();
+        let ckpt = (0..3).map(|_| run("forward_ckpt")).collect::<Vec<_>>();
+        let (plain_nodes, plain_bytes, plain_grads, _, _) = &plain[0];
+        let (ckpt_nodes, ckpt_bytes, ckpt_grads, _, _) = &ckpt[0];
+        let plain_time = plain.iter().map(|r| r.3).min().unwrap();
+        let ckpt_time = ckpt.iter().map(|r| r.3).min().unwrap();
+        assert_eq!(ckpt_grads.len(), plain_grads.len());
+        for (i, (a, b)) in ckpt_grads.iter().zip(plain_grads).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "gradient[{i}] differs");
+        }
+        assert!(
+            *ckpt_nodes < *plain_nodes,
+            "nodes: plain {plain_nodes}, checkpointed {ckpt_nodes}"
+        );
+        assert!(
+            *ckpt_bytes < *plain_bytes,
+            "retained activation bytes: plain {plain_bytes}, checkpointed {ckpt_bytes}"
+        );
+        eprintln!(
+            "checkpoint: nodes {plain_nodes} -> {ckpt_nodes}, bytes {plain_bytes} -> {ckpt_bytes}, step {plain_time:?} -> {ckpt_time:?}"
+        );
+    }
+}

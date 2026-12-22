@@ -231,6 +231,64 @@ Remaining work, honestly not claimed:
   (RFC 0049, #621), device-resident half kernels (#622), NF4 (RFC 0053, #628) and 3B-scale
   weights/sequences (RFC 0052, #630).
 
+
+## RFC 0051 (autodiff v2, AdamW and training controls, #623 / #624 / #625)
+
+### Implemented and tested on CPU tiny-model fixtures
+
+* `runtime/src/autograd.rs` and `std.autograd` (`#623`, PR #650): dynamic multi-call tapes over
+  differentiable `std.tensor` operations. `watch`, `Var.value`/`requires_grad`, `freeze`, `detach`,
+  `no_grad`, `retain_graph`, `clear`, `backward(retain_graph, accumulate, scale)`, `grad`,
+  `checkpoint`, `mse`, `bce` and `cross_entropy(ignore_index)` are implemented. Every differentiable
+  RFC 0048 op has an adjoint with `unbroadcast` for all elementwise ops and broadcast `matmul` batch
+  dims; gradients are in `grad_d` (`f32` for `f16`/`bf16`/`f32`, `f64` for `f64`) with RFC 0050
+  pairwise-128 reductions. `std.nn` v1 names stay unchanged and all 5 `runtime/tests/nn.rs` tests pass.
+* `std.optim` (`#624`, PR #658): `SGD`, `Adam`, `AdamW` with decoupled FP32 weight decay and
+  `no_decay`, `LinearWarmup`, `CosineSchedule`, `set_schedule`, `StepReport`, `clip_grad_norm`,
+  `clip_grad_value`, `accumulate(microsteps)`, `Optimizer::state`/`load_state`, FP32 master weights
+  for `f16`/`bf16` params, static `loss_scale` and named overflow diagnostics. Native helper types
+  in `runtime/src/optim.rs` (RFC 0053/0054) remain intact; `runtime/src/optim_v2.rs` adapts its
+  handles to `std.lora.Trainer.new` so both roadmaps compose.
+* `std.autograd.checkpoint` (`#625`, PR to follow): records only captured inputs and the segment
+  closure, recomputing the segment on a local tape during `backward`. Tested for bit-identical
+  gradients and reduced retained activation bytes; see `docs/guide/models.md`.
+
+Verification (`CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=1`, 2-vCPU aarch64 Ubuntu, CPU interpreter):
+
+* `runtime/tests/autograd.rs` (7 passed): central finite differences for every differentiable op and
+  broadcast case, PyTorch parity for a fixed-seed `[8 -> 12 -> 4]` MLP, multi-call tape and
+  `retain_graph`/`accumulate`/`scale`, `no_grad`/`detach`/`freeze`/`clear`, checkpoint bit-parity,
+  named diagnostics.
+* `runtime/tests/optim.rs` (6 passed): PyTorch AdamW 5-step parity on the same MLP including
+  `weight_decay` and `no_decay`, LR sequences, exact clipping factor and clamp, `accumulate(4)`
+  equal to one 4x batch, bit-identical `state`/`load_state` resume, `bf16`/`f16` master weights with
+  `loss_scale = 256.0` and named overflow error. Reference numbers are in
+  `scripts/autograd_reference.py`.
+* `autograd::tests::checkpoint_reduces_retained_activations_with_bit_parity` (passed): 4-block MLP,
+  bit-identical gradients, retained graph activation bytes `3688 -> 2408` with all 4 blocks
+  checkpointed, step time `736 us -> 1056 us`.
+* Regression: `runtime/tests/nn.rs` (5 passed), `lora_qlora_sft.rs` (6 passed), `transformer.rs`
+  (5 passed), `safetensors_hf.rs` (4 passed), `cargo test -p telvax_hir --test reference` (5 passed,
+  `docs/reference/std.md` and `std.segments.json` regenerated). Our changed Rust files are
+  `rustfmt`-clean; `cargo fmt --all --check` still reports pre-existing diffs in untouched files
+  on `develop`.
+
+### Honestly remaining work
+
+* `Var` is an opaque checker handle: its static shape and dtype are inferred from the annotation at
+  `Var.value()` / `std.autograd.grad()` rather than a shape-indexed `Var[d, ...]` type. Gradient
+  shape/dtype checks are performed at runtime with the RFC's named diagnostics.
+* Native MLIR/LLVM lowering of `std.autograd` and `std.optim` training loops is not implemented:
+  `compiler/ir/src/lower.rs` diagnoses unsupported std items instead of miscompiling them. The RFC's
+  native CPU training-loop parity test (acceptance 7) is therefore deferred, as is native lowering
+  of the RFC 0048 ops added in #620 (broadcasting, axis reductions, masked `softmax`, norms,
+  `concat`, batched `matmul`, half tensors).
+* Checkpointing reduces CPU interpreter graph activation bytes; peak GPU VRAM reduction on a
+  4-block/3B decoder with long sequences and native re-invocable segments are not measured.
+* Device-resident tapes and CUDA `backward` over `DeviceTensor` (RFC 0049 / #622), cuBLASLt half
+  GEMM, dynamic loss scaling, a configurable tape node memory budget, and 3B LoRA/SFT end-to-end
+  training on GPU (#630) are out of scope here.
+
 ## Decisions on the native backend and the interpreter
 
 ### Native subset after issue #455
