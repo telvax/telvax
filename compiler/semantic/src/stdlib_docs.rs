@@ -1740,6 +1740,21 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Reads a file written by `save` as the type `T` the program asks for (`let m: Result[Model, Text] = std.model.load(path)`). A file of another type (another struct, a field more or less, a tensor of another element type or size), of a newer format, or damaged is an `Err` that says which; the type in the file is in the message. Loading parses the header and copies bytes, and runs nothing from the file. Needs `fs.read`.",
     ),
     f(
+        "std::model::load_safetensors",
+        "std.model.load_safetensors(path: Text) -> Result[Map[Text, Tensor], Text]",
+        "Reads a Hugging Face safetensors file: an 8-byte little-endian header length (max 104857600), a JSON header of `dtype`, `shape` and `data_offsets`, then raw little-endian tensor bytes. Supports `F32`, `F16`, `BF16`, `F64`, `I64`, `I32` and `BOOL`, `__metadata__` and shared-tensor aliases, without requiring Telvax metadata. Unsupported dtypes, bad offsets, overlapping tensors and malformed headers give named `Err`s. Needs `fs.read`.",
+    ),
+    f(
+        "std::model::load_sharded",
+        "std.model.load_sharded(dir: Text) -> Result[Map[Text, Tensor], Text]",
+        "Reads a Hugging Face model directory with `model.safetensors.index.json`: loads every distinct shard once, resolves `weight_map` entries and shared-tensor aliases, rejects absolute paths and `..` in shard names, and checks `metadata.total_size` when present. Needs `fs.read`.",
+    ),
+    f(
+        "std::transformer::Config::from_file",
+        "std.transformer.Config.from_file(path: Text) -> Result[Config, Text]",
+        "Reads a Hugging Face `config.json` for `Qwen2ForCausalLM` or `LlamaForCausalLM` and validates `vocab_size`, `hidden_size`, `num_hidden_layers`, `num_attention_heads`, `num_key_value_heads`, `head_dim`, `intermediate_size`, `rope_theta`, `rms_norm_eps` and `rope_scaling.rope_type` (`default`, `linear`, `llama3`). Needs `fs.read`.",
+    ),
+    f(
         "std::model::to_bytes",
         "std.model.to_bytes(value: T) -> Result[Bytes, Text]",
         "The bytes `save` would write, to send or store elsewhere.",
@@ -2569,6 +2584,10 @@ pub const TYPES: &[(&str, &str)] = &[
         "What `std.http.client` gives back: the status, the headers and the body. The body is kept as bytes, so a page, an image or a file are all fine: `text()` reads it as UTF-8 text and `bytes()` gives it as it came.",
     ),
     (
+        "std::transformer::Config",
+        "A validated Hugging Face Qwen2/Llama model config made by `std.transformer.Config::from_file`. Its accessors read geometry such as `hidden_size()`, `num_key_value_heads()` and `rope_scaling()`.",
+    ),
+    (
         "std::json::Value",
         "Made by `std.json.parse` with the annotation `Result[Value, Text]`, or found inside another `Value`. JSON as it came: null, a Bool, a number, a text, a list or an object. Its methods read it without declaring a type first, for data whose fields change from one record to the next (a number in one, a text in another). `std.json.stringify` writes it as it is, and `std.table.from_json` turns a list of objects into a table.",
     ),
@@ -3099,6 +3118,90 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "bias",
         "() -> Float",
         "The fitted intercept; regularization is not applied to it.",
+    ),
+    (
+        "Config",
+        "architectures",
+        "() -> List[Text]",
+        "The supported architecture names from `config.json`.",
+    ),
+    (
+        "Config",
+        "hidden_size",
+        "() -> Int",
+        "The model dimension `C`.",
+    ),
+    (
+        "Config",
+        "num_hidden_layers",
+        "() -> Int",
+        "The number of Transformer blocks.",
+    ),
+    (
+        "Config",
+        "num_attention_heads",
+        "() -> Int",
+        "The number of query heads `H`.",
+    ),
+    (
+        "Config",
+        "num_key_value_heads",
+        "() -> Int",
+        "The number of key/value heads `Hkv` for grouped-query attention.",
+    ),
+    (
+        "Config",
+        "intermediate_size",
+        "() -> Int",
+        "The SwiGLU inner dimension `I`.",
+    ),
+    (
+        "Config",
+        "head_dim",
+        "() -> Int",
+        "The dimension `D` of each attention head.",
+    ),
+    (
+        "Config",
+        "rope_theta",
+        "() -> Float",
+        "The RoPE base `base`.",
+    ),
+    (
+        "Config",
+        "rope_scaling",
+        "() -> Value",
+        "The `rope_scaling` object from `config.json` as `std.json.Value` (null when absent).",
+    ),
+    (
+        "Config",
+        "vocab_size",
+        "() -> Int",
+        "The number of token ids `V`.",
+    ),
+    (
+        "Config",
+        "max_position_embeddings",
+        "() -> Int?",
+        "The maximum supported sequence length, if set.",
+    ),
+    (
+        "Config",
+        "rms_norm_eps",
+        "() -> Float",
+        "The epsilon added inside RMSNorm.",
+    ),
+    (
+        "Config",
+        "tie_word_embeddings",
+        "() -> Bool",
+        "Whether `lm_head.weight` shares `model.embed_tokens.weight`.",
+    ),
+    (
+        "Config",
+        "eos_token_id",
+        "() -> Int?",
+        "The end-of-sequence token id, if set.",
     ),
     (
         "OnnxModel",

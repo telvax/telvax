@@ -1311,6 +1311,8 @@ pub enum Native {
     OnnxValue(Arc<crate::onnx::OnnxValue>),
     /// A model loaded by ONNX Runtime (`std.onnx.load`, in the telvax-onnx build).
     OnnxModel(Arc<crate::onnx::ModelVal>),
+    /// A Hugging Face model config (`std.transformer.Config`).
+    TransformerConfig(Arc<crate::transformer::Config>),
     /// A tokenizer (`std.tokenize`).
     Tokenizer(Arc<crate::onnx::TokenizerVal>),
     /// What a tokenizer made of a text.

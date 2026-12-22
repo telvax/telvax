@@ -2392,6 +2392,22 @@ std.model.load(path: Text) -> Result[T, Text]
 
 Reads a file written by `save` as the type `T` the program asks for (`let m: Result[Model, Text] = std.model.load(path)`). A file of another type (another struct, a field more or less, a tensor of another element type or size), of a newer format, or damaged is an `Err` that says which; the type in the file is in the message. Loading parses the header and copies bytes, and runs nothing from the file. Needs `fs.read`.
 
+#### `std.model.load_safetensors`
+
+```text
+std.model.load_safetensors(path: Text) -> Result[Map[Text, Tensor], Text]
+```
+
+Reads a Hugging Face safetensors file: an 8-byte little-endian header length (max 104857600), a JSON header of `dtype`, `shape` and `data_offsets`, then raw little-endian tensor bytes. Supports `F32`, `F16`, `BF16`, `F64`, `I64`, `I32` and `BOOL`, `__metadata__` and shared-tensor aliases, without requiring Telvax metadata. Unsupported dtypes, bad offsets, overlapping tensors and malformed headers give named `Err`s. Needs `fs.read`.
+
+#### `std.model.load_sharded`
+
+```text
+std.model.load_sharded(dir: Text) -> Result[Map[Text, Tensor], Text]
+```
+
+Reads a Hugging Face model directory with `model.safetensors.index.json`: loads every distinct shard once, resolves `weight_map` entries and shared-tensor aliases, rejects absolute paths and `..` in shard names, and checks `metadata.total_size` when present. Needs `fs.read`.
+
 #### `std.model.to_bytes`
 
 ```text
@@ -3889,6 +3905,14 @@ A vector store. With `--live` and a `postgres://` address it uses PostgreSQL wit
 
 ### Other
 
+#### `std.transformer.Config.from_file`
+
+```text
+std.transformer.Config.from_file(path: Text) -> Result[Config, Text]
+```
+
+Reads a Hugging Face `config.json` for `Qwen2ForCausalLM` or `LlamaForCausalLM` and validates `vocab_size`, `hidden_size`, `num_hidden_layers`, `num_attention_heads`, `num_key_value_heads`, `head_dim`, `intermediate_size`, `rope_theta`, `rms_norm_eps` and `rope_scaling.rope_type` (`default`, `linear`, `llama3`). Needs `fs.read`.
+
 #### `std.onnx.load`
 
 ```text
@@ -3998,6 +4022,27 @@ What `std.http.client` gives back: the status, the headers and the body. The bod
 | `headers() -> Map[Text, Text]` | Every header, with the names in lower case; one that came more than once is joined with a comma. |
 | `text() -> Result[Text, Text]` | The body read as UTF-8 text, or the position of the first byte that is not valid (use `bytes()` then). |
 | `bytes() -> Bytes` | The body as it came. |
+
+### `std.transformer.Config`
+
+A validated Hugging Face Qwen2/Llama model config made by `std.transformer.Config::from_file`. Its accessors read geometry such as `hidden_size()`, `num_key_value_heads()` and `rope_scaling()`.
+
+| Method | What it does |
+|---|---|
+| `architectures() -> List[Text]` | The supported architecture names from `config.json`. |
+| `hidden_size() -> Int` | The model dimension `C`. |
+| `num_hidden_layers() -> Int` | The number of Transformer blocks. |
+| `num_attention_heads() -> Int` | The number of query heads `H`. |
+| `num_key_value_heads() -> Int` | The number of key/value heads `Hkv` for grouped-query attention. |
+| `intermediate_size() -> Int` | The SwiGLU inner dimension `I`. |
+| `head_dim() -> Int` | The dimension `D` of each attention head. |
+| `rope_theta() -> Float` | The RoPE base `base`. |
+| `rope_scaling() -> Value` | The `rope_scaling` object from `config.json` as `std.json.Value` (null when absent). |
+| `vocab_size() -> Int` | The number of token ids `V`. |
+| `max_position_embeddings() -> Int?` | The maximum supported sequence length, if set. |
+| `rms_norm_eps() -> Float` | The epsilon added inside RMSNorm. |
+| `tie_word_embeddings() -> Bool` | Whether `lm_head.weight` shares `model.embed_tokens.weight`. |
+| `eos_token_id() -> Int?` | The end-of-sequence token id, if set. |
 
 ### `std.json.Value`
 
