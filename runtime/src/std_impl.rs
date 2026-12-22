@@ -3862,6 +3862,9 @@ pub(crate) fn call_method(
         | Value::Native(Native::NnOptimizer(_))
         | Value::Native(Native::NnGrad(_)) => crate::nn::method(receiver, name, &args),
         Value::Native(Native::Gbdt(_)) => return crate::gbdt::method(receiver, name, &args),
+        Value::Native(Native::LogisticSGDModel(_)) => {
+            return crate::sgd::method(receiver, name, &args);
+        }
         Value::Native(Native::Generator(g)) => match name {
             "int" => {
                 let (low, high) = (want_i64(&args[0])?, want_i64(&args[1])?);

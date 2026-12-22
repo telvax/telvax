@@ -1286,6 +1286,8 @@ pub enum Native {
     NnGrad(Arc<crate::nn::NnGrad>),
     /// `std.ml.GBDT`: a fitted histogram gradient booster.
     Gbdt(Arc<crate::gbdt::GbdtVal>),
+    /// `std.ml.LogisticSGDModel`: weights and bias fitted by streaming logistic SGD (RFC 0050).
+    LogisticSGDModel(Arc<crate::sgd::LogisticSGDModelVal>),
     /// The answer to a request of `std.http.client`.
     HttpResponse(Arc<HttpResponseVal>),
     /// A file of a form (`req.uploads()`).

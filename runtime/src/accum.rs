@@ -7,7 +7,7 @@
 
 pub(crate) const BLOCK: usize = 128;
 
-fn combine(mut totals: Vec<f64>) -> f64 {
+pub(crate) fn combine(mut totals: Vec<f64>) -> f64 {
     debug_assert!(!totals.is_empty());
     while totals.len() > 1 {
         let mut next = Vec::with_capacity(totals.len().div_ceil(2));

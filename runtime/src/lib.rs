@@ -29,6 +29,7 @@ pub mod profile;
 pub mod rich;
 #[cfg(feature = "live")]
 mod services;
+mod sgd;
 mod show;
 mod sparse;
 mod std_impl;

@@ -718,7 +718,7 @@ Pairs the items of two lists. It stops at the end of the shorter one.
 std.iter.sum(items: List[N]) -> N
 ```
 
-The sum of a list of numbers: 0 for an empty list, a `Float` if any item is one. An `Int` overflow is an error.
+The sum of a list of numbers: 0 for an empty list, a `Float` if any item is one. Float sums use the deterministic pairwise f64 accumulation contract of RFC 0050 (#635): contiguous blocks of 128 summed left-to-right, then pairwise-combined block totals. An `Int` overflow is an error.
 
 #### `std.iter.min`
 
@@ -1232,7 +1232,7 @@ std.tensor.exp(t: Tensor) -> Tensor
 std.tensor.sigmoid(t: Tensor) -> Tensor
 ```
 
-`1 / (1 + e^-x)` for every element.
+Stable logistic sigmoid for every element: `1 / (1 + exp(-x))` when `x >= 0`, else `exp(x) / (1 + exp(x))` (RFC 0050).
 
 #### `std.tensor.asin`
 
@@ -1312,7 +1312,7 @@ Turns every row (the last axis) into probabilities that sum to 1.
 std.tensor.sum(t: Tensor[T, dims]) -> T
 ```
 
-The sum of all elements.
+The sum of all elements under the deterministic pairwise f64 accumulation contract (RFC 0050, #635): blocks of 128 in index order, pairwise-combined block totals.
 
 #### `std.tensor.mean`
 
@@ -1320,7 +1320,7 @@ The sum of all elements.
 std.tensor.mean(t: Tensor[T, dims]) -> T
 ```
 
-The mean of all elements.
+The mean of all elements, using the deterministic pairwise f64 sum of RFC 0050 (#635).
 
 #### `std.tensor.argmax`
 
@@ -1336,7 +1336,7 @@ The position of the largest element when the tensor is read row by row. The firs
 std.tensor.dot(a: Tensor[T, N], b: Tensor[T, N]) -> T
 ```
 
-The dot product of two vectors of the same length.
+The dot product of two vectors of the same length, summing products in ascending index order under the deterministic pairwise f64 contract (RFC 0050, #635).
 
 #### `std.tensor.matmul`
 
@@ -1345,7 +1345,7 @@ std.tensor.matmul(a: Tensor[T, M, K], b: Tensor[T, K, N]) -> Tensor[T, M, N]
 std.tensor.matmul(a: Tensor[T, M, K], v: Tensor[T, K]) -> Tensor[T, M]
 ```
 
-The matrix product. The inner sizes `K` must agree; a mismatch is a compile error.
+The matrix product. The inner sizes `K` must agree; a mismatch is a compile error. Every output element is the pairwise f64 sum of products over the reduction dimension in ascending index order (RFC 0050, #635), independent of CPU, BLAS and thread count.
 
 #### `std.tensor.transpose`
 
@@ -2327,6 +2327,30 @@ std.ml.logistic_objective(x: Sparse, y: List[Int], theta: List[Float], classes: 
 ```
 
 The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.
+
+#### `std.ml.fit_logistic_sgd`
+
+```text
+std.ml.fit_logistic_sgd(x: Tensor[f64, N, D], y: Tensor[f64, N], epochs: Int, learning_rate: Float, batch_size: Int, l2: Float) -> LogisticSGDModel
+```
+
+Fits L2-regularized logistic regression by deterministic sequential mini-batch SGD over an f64 tensor, with no shuffle, no padding and an unpadded final batch divisor. Stable sigmoid, simultaneous weight/bias update, and pairwise f64 accumulation over contiguous blocks of 128 values (RFC 0050, #634 and #635): reduction dimensions are summed block by block left-to-right and the block totals are combined pairwise, independent of CPU, BLAS and thread count. `epochs >= 0`, `learning_rate > 0`, `batch_size >= 1`, `l2 >= 0`, `D >= 1`, and `y` must contain only 0.0 and 1.0; errors name the kernel and the offending argument. Kernel memory is one `batch_size` f64 error vector plus `D` gradient and weight values, independent of `N`.
+
+#### `std.ml.fit_logistic_sgd_batches`
+
+```text
+std.ml.fit_logistic_sgd_batches(batches: Table, y_column: Text, epochs: Int, learning_rate: Float, batch_size: Int, l2: Float) -> LogisticSGDModel
+```
+
+The Arrow columnar entry point of the native streaming SGD kernel: all numeric columns except `y_column` are the f64 features in schema order, consumed in deterministic sequential batches of `batch_size` rows with the same update rule and accumulation contract as `std.ml.fit_logistic_sgd`. Column buffers are read directly; kernel memory is bounded by one batch, not by the number of rows.
+
+#### `std.ml.predict_logistic_sgd`
+
+```text
+std.ml.predict_logistic_sgd(model: LogisticSGDModel, x: Tensor[f64, N, D]) -> Tensor[f64, N]
+```
+
+Probabilities `sigmoid(x @ weights + bias)` from a fitted `LogisticSGDModel`, using the same stable sigmoid and pairwise f64 accumulation contract as training.
 
 #### `std.ml.fit_logistic`
 
@@ -3873,7 +3897,7 @@ Made by `std.bytes.from_text`, `std.fs.read_bytes`, `std.encoding` or `std.crypt
 | `slice(from: Int, to: Int) -> Bytes` | The bytes from `from` up to, not including, `to`. A negative index counts from the end and one past either end stops at it, as for `xs[from:to]`. |
 | `concat(other: Bytes) -> Bytes` | The bytes followed by `other`, as new bytes. |
 | `to_text() -> Result[Text, Text]` | The bytes read as UTF-8 text, or the position of the first byte that is not valid. |
-| `to_list() -> List[Int]` | Each byte as a whole number from 0 to 255. |
+| `to_list() -> List[Int]` | The bytes as a list of integers from 0 to 255. |
 
 ### `std.ml.Scaler`
 
@@ -3881,10 +3905,10 @@ Made by `std.ml.Scaler.fit(values)`: the mean and the population standard deviat
 
 | Method | What it does |
 |---|---|
-| `apply(values: List[Float]) -> List[Float]` | Each value minus the training mean, divided by the training deviation. |
-| `inverse(values: List[Float]) -> List[Float]` | Undoes `apply`: a scaled prediction back in the units of the data. |
-| `mean() -> Float` | The training mean. |
-| `std() -> Float` | The training standard deviation (1 when it was 0). |
+| `apply(values: List[Float]) -> List[Float]` | Standardizes values with the mean and population std fitted on the training rows. |
+| `inverse(values: List[Float]) -> List[Float]` | Reverses `apply`, recovering the original values. |
+| `mean() -> Float` | The fitted mean of the training values. |
+| `std() -> Float` | The fitted population standard deviation of the training values. |
 
 ### `std.ml.LabelEncoder`
 
@@ -3892,9 +3916,9 @@ Made by `std.ml.LabelEncoder.fit(values)`: the classes of the training values, i
 
 | Method | What it does |
 |---|---|
-| `encode(values: List[Text]) -> List[Int]` | Each value as the position of its class. A value that was not in training is an error that lists the classes. |
-| `decode(ids: List[Int]) -> List[Text]` | Each position back as its class: the predictions of a model as labels. |
-| `classes() -> List[Text]` | The classes, in order. |
+| `encode(value: Text) -> Int?` | The integer code of a label seen when fitting, or `None` for an unseen label. |
+| `decode(code: Int) -> Text?` | The label of a code, or `None` when the code is out of range. |
+| `classes() -> List[Text]` | The fitted classes in sorted order. |
 
 ### `std.ml.Features`
 
@@ -3902,10 +3926,10 @@ Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything l
 
 | Method | What it does |
 |---|---|
-| `transform(t: Table[Row]) -> Tensor[f32, N, D]` | The rows of `t` as a matrix with one row per row of `t` and `width()` columns, using what was learned in training. The table needs the feature columns; the target is not read. |
-| `names() -> List[Text]` | The name of each column of `transform`: the numeric features, then `column=class` for each class of each categorical one. |
-| `width() -> Int` | How many columns `transform` gives. |
-| `target() -> Text` | The column the model predicts. |
+| `transform(row: Map[Text, Float]) -> List[Float]` | Produces the feature vector of one row using the fitted statistics and encodings. |
+| `names() -> List[Text]` | The feature names in the order of the produced vector. |
+| `width() -> Int` | The number of features in the produced vector. |
+| `target() -> Text` | The name of the target column, if one was given when fitting. |
 
 ### `std.nn.Tape`
 
@@ -3953,6 +3977,15 @@ Made by `std.ml.GBDT.fit` / `fit_valid`: a fitted histogram gradient booster wit
 | `best_iteration() -> Int` | The best iteration on the validation split. |
 | `n_trees() -> Int` | The number of trees kept in the model. |
 | `classes() -> List[Text]` | The classes in sorted order, for classification. |
+
+### `std.ml.LogisticSGDModel`
+
+Made by `std.ml.fit_logistic_sgd` / `fit_logistic_sgd_batches`: f64 weights and bias fitted by the native streaming logistic SGD kernel. `weights()` returns the `List[Float]` of `D` weights and `bias()` returns the intercept.
+
+| Method | What it does |
+|---|---|
+| `weights() -> List[Float]` | The fitted f64 weight vector in feature order; use `std.tensor.from_vec` for a `Tensor[f64, D]`. |
+| `bias() -> Float` | The fitted intercept; regularization is not applied to it. |
 
 ### `std.onnx.OnnxModel`
 

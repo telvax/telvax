@@ -2296,6 +2296,93 @@ fn ml_logistic_objective(args: &[Ty]) -> Result<Ty, String> {
     Ok(objective_ty())
 }
 
+fn f64_tensor(dims: Vec<Dim>) -> Ty {
+    Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::F64)),
+        shape: dims,
+    }
+}
+
+fn want_f64_matrix(args: &[Ty], i: usize, what: &str) -> Result<Dim, String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 2 && Ty::Prim(Prim::F64).accepts(&elem) => {
+            Ok(shape[0].clone())
+        }
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f64, N, D], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(Dim::Named("N".into())),
+    }
+}
+
+fn want_f64_vector(args: &[Ty], i: usize, what: &str) -> Result<Dim, String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 1 && Ty::Prim(Prim::F64).accepts(&elem) => {
+            Ok(shape[0].clone())
+        }
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f64, N], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(Dim::Named("N".into())),
+    }
+}
+
+/// `fit_logistic_sgd(x, y, epochs, learning_rate, batch_size, l2)`.
+fn ml_fit_logistic_sgd(args: &[Ty]) -> Result<Ty, String> {
+    const WHAT: &str = "std.ml.fit_logistic_sgd";
+    arity(args, 6)?;
+    let n = want_f64_matrix(args, 0, WHAT)?;
+    let ny = want_f64_vector(args, 1, WHAT)?;
+    if !dims_match(&n, &ny) {
+        return Err(format!("`{WHAT}`: x and y have different row counts"));
+    }
+    want_int(args, 2)?;
+    want_number(args, 3)?;
+    want_int(args, 4)?;
+    want_number(args, 5)?;
+    Ok(named("LogisticSGDModel"))
+}
+
+/// `fit_logistic_sgd_batches(batches, y_column, epochs, learning_rate, batch_size, l2)`.
+fn ml_fit_logistic_sgd_batches(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 6)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want_int(args, 2)?;
+    want_number(args, 3)?;
+    want_int(args, 4)?;
+    want_number(args, 5)?;
+    Ok(named("LogisticSGDModel"))
+}
+
+/// `predict_logistic_sgd(model, x)`.
+fn ml_predict_logistic_sgd(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    match &args[0] {
+        Ty::Named(n) if n == "LogisticSGDModel" => {}
+        Ty::Unknown | Ty::Never => {}
+        other => {
+            return Err(format!(
+                "argument 1 must be a `LogisticSGDModel`, found `{other}`"
+            ));
+        }
+    }
+    let n = want_f64_matrix(args, 1, "std.ml.predict_logistic_sgd")?;
+    Ok(f64_tensor(vec![n]))
+}
+
+fn ml_sgd_model_weights(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(floats_ty())
+}
+
+fn ml_sgd_model_bias(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
 /// `fit_logistic(x, y, classes, c, iterations)`.
 fn ml_fit_logistic(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 5)?;
@@ -4946,6 +5033,15 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::k_fold", sig(ml_k_fold)),
     ("std::ml::logistic_objective", sig(ml_logistic_objective)),
     ("std::ml::fit_logistic", sig(ml_fit_logistic)),
+    ("std::ml::fit_logistic_sgd", sig(ml_fit_logistic_sgd)),
+    (
+        "std::ml::fit_logistic_sgd_batches",
+        sig(ml_fit_logistic_sgd_batches),
+    ),
+    (
+        "std::ml::predict_logistic_sgd",
+        sig(ml_predict_logistic_sgd),
+    ),
     ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
     ("std::ml::lda_e_step", sig(ml_lda_e_step)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
@@ -5473,6 +5569,8 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("GBDT", "best_iteration", sig(gbdt_int)),
     ("GBDT", "n_trees", sig(gbdt_int)),
     ("GBDT", "classes", sig(gbdt_texts)),
+    ("LogisticSGDModel", "weights", sig(ml_sgd_model_weights)),
+    ("LogisticSGDModel", "bias", sig(ml_sgd_model_bias)),
     ("OnnxModel", "inputs", sig(onnx_io)),
     ("OnnxModel", "outputs", sig(onnx_io)),
     ("OnnxModel", "run", sig(onnx_run)),
@@ -5615,6 +5713,7 @@ const TYPES: &[&str] = &[
     "std::nn::Adam",
     "std::nn::Optimizer",
     "std::ml::GBDT",
+    "std::ml::LogisticSGDModel",
     "std::bytes::Bytes",
     "std::json::Value",
     "std::http::client::HttpResponse",

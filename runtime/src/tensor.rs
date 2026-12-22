@@ -73,6 +73,14 @@ impl TensorVal {
         self.array.data_type()
     }
 
+    /// The elements as `f64` without copying, when that is their type.
+    pub fn f64_slice(&self) -> Option<&[f64]> {
+        self.array
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .map(|a| a.values().as_ref())
+    }
+
     /// The elements as `f32` without copying, when that is their type.
     pub fn f32_slice(&self) -> Option<&[f32]> {
         self.array
@@ -143,6 +151,32 @@ fn scalar(like: &TensorVal, x: f64) -> Value {
         DataType::Float32 => Value::Float(f64::from(x as f32)),
         _ => Value::Float(x),
     }
+}
+
+/// Like `target`, but keeps named dimensions as `None` so `from_vec` can infer them from the buffer.
+fn target_opt(ty: &Ty, what: &str) -> Result<(Vec<Option<usize>>, DataType), RuntimeError> {
+    let Ty::Tensor { elem, shape } = ty else {
+        return err(format!("`{what}` needs a statically known result type"));
+    };
+    let dims = shape
+        .iter()
+        .map(|d| match d {
+            Dim::Lit(n) => Some(*n as usize),
+            Dim::Named(_) => None,
+        })
+        .collect();
+    let dtype = match &**elem {
+        Ty::Prim(Prim::F32) => DataType::Float32,
+        Ty::Prim(Prim::F64) => DataType::Float64,
+        Ty::Prim(Prim::I32) => DataType::Int32,
+        Ty::Prim(Prim::I64) => DataType::Int64,
+        other => {
+            return err(format!(
+                "`{what}`: unsupported tensor element type `{other}`"
+            ));
+        }
+    };
+    Ok((dims, dtype))
 }
 
 /// Shape and element type a result tensor must have, from the checker's static type.
@@ -237,7 +271,7 @@ pub(crate) fn call(
             )?)))
         }
         "from_vec" => {
-            let (shape, dtype) = target(result, path)?;
+            let (named_shape, dtype) = target_opt(result, path)?;
             let Value::Vec(items) = &args[0] else {
                 return err("`from_vec` needs a Vec");
             };
@@ -254,6 +288,27 @@ pub(crate) fn call(
                     }
                 });
             }
+            // When the result type has named dimensions (e.g. `Tensor[f64, N, D]`), infer them
+            // from the actual buffer length so streaming pipelines do not need literal shapes.
+            let unknown = named_shape.iter().filter(|d| d.is_none()).count();
+            let shape: Vec<usize> = if unknown == 0 {
+                named_shape.into_iter().flatten().collect()
+            } else {
+                let known: usize = named_shape.iter().flatten().product();
+                if unknown == 1 && known > 0 && data.len() % known == 0 {
+                    named_shape
+                        .iter()
+                        .map(|d| d.unwrap_or(data.len() / known))
+                        .collect()
+                } else if named_shape.len() == 1 {
+                    vec![data.len()]
+                } else {
+                    return err(format!(
+                        "`from_vec`: cannot infer named dimensions of {named_shape:?} from {} elements",
+                        data.len()
+                    ));
+                }
+            };
             let array = cast(&(Arc::new(Float64Array::from(data)) as ArrayRef), &dtype)
                 .map_err(|e| RuntimeError::new(e.to_string()))?;
             Ok(Value::Tensor(Arc::new(TensorVal::from_array(
