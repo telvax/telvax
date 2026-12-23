@@ -1012,6 +1012,11 @@ fn execute_map(
             b
         })
     {
+        if let InputRef::F64(xs) = input_ref
+            && let Some(res) = prog.eval_round_to(xs)
+        {
+            return Some(res.map(Value::f64_vec).map_err(|e| to_err(e.to_string())));
+        }
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let x = match input_ref {

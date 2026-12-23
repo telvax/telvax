@@ -2365,7 +2365,15 @@ pub(crate) fn call_function(
             }
             Ok(Value::str(want_str(&args[0])?.repeat(n as usize)))
         }
-        "std::text::to_text" => Ok(Value::str(args[0].to_string())),
+        "std::text::to_text" => Ok(match &args[0] {
+            // The common case for `str(number)` when assembling reports: avoid the general
+            // `show` writer and the `TypeEnv` it needs, while keeping identical output.
+            Value::Str(s) => Value::Str(s.clone()),
+            Value::Float(x) => Value::str(crate::show::float_repr(*x)),
+            Value::Int(i) => Value::str(i.to_string()),
+            Value::Bool(b) => Value::str(if *b { "True" } else { "False" }),
+            other => Value::str(other.to_string()),
+        }),
         "std::text::format" => Ok(Value::str(format_value(
             &args[0],
             &args[0].to_string(),

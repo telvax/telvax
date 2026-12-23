@@ -25,6 +25,18 @@ pub struct TypeEnv<'a> {
 /// `x` as Python writes a float: the fewest digits that read back as `x`, with a `.0` when it is
 /// a whole number and an exponent when it is very large or very small.
 pub fn float_repr(x: f64) -> String {
+    if x.is_finite() && x != 0.0 {
+        let abs = x.abs();
+        // In this range `{:e}` has an exponent of -4..16, so `repr_digits` would use the
+        // plain decimal form. Skip the scientific formatting allocation entirely.
+        if (1e-4..1e16).contains(&abs) {
+            let mut plain = x.to_string();
+            if !plain.contains('.') {
+                plain.push_str(".0");
+            }
+            return plain;
+        }
+    }
     repr_digits(x, &format!("{x:e}"), &x.to_string())
 }
 
