@@ -70,18 +70,7 @@ impl F64Program {
         let scale = self.round_scale()?;
         let mut out = Vec::with_capacity(xs.len());
         for &x in xs {
-            let scaled = x * scale;
-            let y = if !x.is_finite() || !scaled.is_finite() {
-                x
-            } else {
-                let rounded = scaled.round_ties_even() / scale;
-                if rounded == 0.0 && x.is_sign_negative() {
-                    -0.0
-                } else {
-                    rounded
-                }
-            };
-            out.push(y);
+            out.push(crate::bytes::round_with_scale(x, scale));
         }
         Some(Ok(out))
     }

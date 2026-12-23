@@ -1335,9 +1335,24 @@ pub fn try_from_floats(v: &Value) -> Option<Result<Vec<u8>, String>> {
     let Value::Vec(vec) = v else { return None };
     vec.with_storage(|s| match s {
         VecStorageRef::F64(xs) | VecStorageRef::F64Rows { data: xs, .. } => {
-            let mut out = Vec::with_capacity(xs.len() * 8);
-            for x in xs {
-                out.extend_from_slice(&x.to_le_bytes());
+            let n = xs.len() * 8;
+            let mut out: Vec<u8> = Vec::with_capacity(n);
+            // On little-endian targets the in-memory IEEE-754 f64 layout is already the
+            // required little-endian byte view, including -0.0, infinities and NaN bit patterns.
+            // One bulk copy replaces a per-element `extend_from_slice` loop.
+            if cfg!(target_endian = "little") {
+                // SAFETY: `xs` is `&[f64]`, which has no padding bytes; all bit patterns are
+                // initialised f64 values, so reinterpreting it as `&[u8]` is sound. `out` was
+                // just allocated with capacity `n`, so writing `n` bytes is in bounds.
+                unsafe {
+                    let bytes = std::slice::from_raw_parts(xs.as_ptr().cast::<u8>(), n);
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr(), n);
+                    out.set_len(n);
+                }
+            } else {
+                for x in xs {
+                    out.extend_from_slice(&x.to_le_bytes());
+                }
             }
             Some(Ok(out))
         }

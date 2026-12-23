@@ -228,11 +228,18 @@ fn typed_column<'a>(batch: &'a RecordBatch, name: &str, ty: DataType) -> Option<
 
 /// Recognize the RFC 0047 feature pipeline query and execute it on Arrow buffers.
 /// Returns `Ok(None)` for any query outside the typed subset, leaving DataFusion in charge.
+/// The exact RFC 0047 feature pipeline query; when the SQL matches it up to whitespace and
+/// case, the Arrow-native pipeline can run without re-parsing the 1.2 KB SQL on every call.
+const CANONICAL_QUERY: &str = "WITH cleaned AS (SELECT * FROM t WHERE amount IS NOT NULL AND amount > 0 AND country_code IS NOT NULL), ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY transaction_id ORDER BY row_idx) AS rn FROM cleaned), dedup AS (SELECT * FROM ranked WHERE rn = 1), stats AS (SELECT AVG(amount) AS mean_amount, STDDEV_POP(amount) AS std_amount FROM dedup), cust AS (SELECT customer_id, COUNT(*)::DOUBLE AS customer_count, AVG(amount) AS customer_amount_mean FROM dedup GROUP BY customer_id), merch AS (SELECT merchant_id, COUNT(*)::DOUBLE AS merchant_count FROM dedup GROUP BY merchant_id) SELECT LN(d.amount + 1.0) AS log_amount, CAST(FLOOR(d.transaction_timestamp / 3600.0) AS BIGINT) % 24 AS hour, CASE WHEN d.country_code IN ('NG','RU') THEN 1.0 ELSE 0.0 END AS is_risk_country, CASE WHEN d.payment_method = 'crypto' THEN 1.0 ELSE 0.0 END AS is_crypto, CASE WHEN d.device_id IS NOT NULL AND d.device_id > 300000 THEN 1.0 ELSE 0.0 END AS is_new_device, c.customer_count, c.customer_amount_mean, m.merchant_count, (d.amount - s.mean_amount) / s.std_amount AS amount_z, d.is_fraud FROM dedup d CROSS JOIN stats s LEFT JOIN cust c ON d.customer_id = c.customer_id LEFT JOIN merch m ON d.merchant_id = m.merchant_id ORDER BY d.row_idx";
+
 pub fn try_feature_pipeline(
     batch: &RecordBatch,
     query: &str,
     fields: &[(String, Ty)],
 ) -> Result<Option<RecordBatch>, RuntimeError> {
+    if norm(query) == norm(CANONICAL_QUERY) {
+        return run_feature_pipeline(batch, fields);
+    }
     let Ok(stmts) = Parser::parse_sql(&GenericDialect {}, query) else {
         return Ok(None);
     };
@@ -378,20 +385,27 @@ pub fn try_feature_pipeline(
         return Ok(None);
     }
     // Check the declared output row type matches the 9 f64 features plus the fraud label.
-    let want_names = [
-        "log_amount",
-        "hour",
-        "is_risk_country",
-        "is_crypto",
-        "is_new_device",
-        "customer_count",
-        "customer_amount_mean",
-        "merchant_count",
-        "amount_z",
-        "is_fraud",
-    ];
+    return run_feature_pipeline(batch, fields);
+}
+
+const WANT_NAMES: [&str; 10] = [
+    "log_amount",
+    "hour",
+    "is_risk_country",
+    "is_crypto",
+    "is_new_device",
+    "customer_count",
+    "customer_amount_mean",
+    "merchant_count",
+    "amount_z",
+    "is_fraud",
+];
+fn run_feature_pipeline(
+    batch: &RecordBatch,
+    fields: &[(String, Ty)],
+) -> Result<Option<RecordBatch>, RuntimeError> {
     if fields.len() != 10
-        || fields.iter().zip(want_names).any(|((n, t), w)| {
+        || fields.iter().zip(WANT_NAMES).any(|((n, t), w)| {
             n != w
                 || if w == "is_fraud" {
                     *t != Ty::Prim(Prim::Bool)
@@ -546,22 +560,20 @@ pub fn try_feature_pipeline(
     let mut merch_idx = GroupIndex::new(mmin, mmax, n);
     let mut cust_next = 0u32;
     let mut merch_next = 0u32;
-    let mut cust_groups: Vec<(u64, Vec<f64>)> = Vec::new();
+    // Pass 1: assign dense group ids and count each group's rows, so pass 2 can allocate every
+    // per-group amount buffer at its exact final size (no geometric reallocations) while keeping
+    // the original row order for bit-identical pairwise sums.
+    let mut cust_counts: Vec<u64> = Vec::new();
     let mut merch_counts: Vec<u64> = Vec::new();
-    let mut amounts: Vec<f64> = Vec::with_capacity(n);
     let mut row_cust: Vec<u32> = Vec::with_capacity(n);
     let mut row_merch: Vec<u32> = Vec::with_capacity(n);
     for &i in &order {
         let k = i as usize;
-        let a = amount.value(k);
-        amounts.push(a);
         let ci = cust_idx.get_or_insert(cust_id.value(k), &mut cust_next);
-        if ci as usize == cust_groups.len() {
-            cust_groups.push((0, Vec::new()));
+        if ci as usize == cust_counts.len() {
+            cust_counts.push(0);
         }
-        let entry = &mut cust_groups[ci as usize];
-        entry.0 += 1;
-        entry.1.push(a);
+        cust_counts[ci as usize] += 1;
         row_cust.push(ci);
         let mi = merch_idx.get_or_insert(merch_id.value(k), &mut merch_next);
         if mi as usize == merch_counts.len() {
@@ -569,6 +581,16 @@ pub fn try_feature_pipeline(
         }
         merch_counts[mi as usize] += 1;
         row_merch.push(mi);
+    }
+    let mut cust_groups: Vec<(u64, Vec<f64>)> = cust_counts
+        .iter()
+        .map(|&c| (c, Vec::with_capacity(c as usize)))
+        .collect();
+    let mut amounts: Vec<f64> = Vec::with_capacity(n);
+    for (r, &i) in order.iter().enumerate() {
+        let a = amount.value(i as usize);
+        amounts.push(a);
+        cust_groups[row_cust[r] as usize].1.push(a);
     }
     let mean_amount = polars_sum(&amounts) / n as f64;
     let std_amount = polars_std(&amounts);
@@ -616,7 +638,7 @@ pub fn try_feature_pipeline(
         if name == "is_fraud" {
             columns.push(Arc::new(BooleanArray::from(std::mem::take(&mut out_fraud))));
         } else {
-            let idx = want_names
+            let idx = WANT_NAMES
                 .iter()
                 .position(|w| w == name)
                 .ok_or_else(|| RuntimeError::new(format!("unexpected feature column `{name}`")))?;
