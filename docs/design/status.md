@@ -180,7 +180,22 @@ Measured on `telvax-benchmarks` small (100k rows, median of 7, 2 vCPU): `split+s
 Python). Exact features SHA-256
 `6538b82ddfa949a00bd93ecb167841aaf1382be0926e5eadf045b391003239f1`, predictions SHA-256
 `54081006254d793e15ce9adaafc745d43966f3fb93edb87f28450a838724f801`, and exact AUC / F1 /
-log loss 0.830499 / 0.008734 / 0.261214. Evaluation (0.103 s) is addressed in #665.
+log loss 0.830499 / 0.008734 / 0.261214.
+
+`std.metrics.auc` / `f1` / `log_loss` / `rank_sum` (RFC 0055 §2, #665) run natively over compact
+`f64` score/probability buffers and `i64` labels, with rank-based AUC (average ties, `-0.0 == 0.0`,
+NaN last), `[1e-15, 1 - 1e-15]` clipping, pairwise-128 summation and named errors on length,
+dtype or out-of-range labels. Compiled block lowering recognises the canonical `pairs`/`auc_of`
+idiom and the F1/log-loss accumulation loops, with strict HIR and storage checks and interpreter
+fallback; `std.tensor.to_vec` and `std.iter.enumerate`-fed metrics now use compact buffers.
+
+Measured on the same small fixture (median of 7) after both #664 and #665: `evaluation`
+**0.0142 s** vs **0.1048 s** before #665 and Python's **0.0164 s** (7.4x faster, 1.15x Python),
+`split+standardize` **0.0063 s** (Python 0.0061 s), total **0.3113 s** vs **0.5467 s** before
+RFC 0055 and Python **0.1713 s**. Exact quality and both SHA-256 checksums are preserved.
+Remaining total-time gap (1.82x Python) is dominated by ingestion (0.087 s vs 0.020 s),
+features (0.035 s vs 0.031 s) and program setup/JSON formatting; training is already
+competitive (0.069 s vs 0.077 s).
 
 ## Known gaps
 

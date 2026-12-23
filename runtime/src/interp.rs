@@ -15,6 +15,7 @@ mod gpu_chain;
 
 mod compile;
 mod native_loops;
+mod native_metrics;
 
 /// The compiled body of a closure, kept by the closure value.
 #[derive(Clone)]

@@ -1294,6 +1294,10 @@ pub(crate) fn call_function(
             }
             Ok(Value::Unit)
         }
+        "std::metrics::auc"
+        | "std::metrics::rank_sum"
+        | "std::metrics::f1"
+        | "std::metrics::log_loss" => crate::metrics::call(path, &args),
         "std::metrics::count" => {
             let name = want_str(&args[0])?;
             let (labels, by) = match (args.get(1), args.get(2)) {
