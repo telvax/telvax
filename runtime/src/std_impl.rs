@@ -883,7 +883,7 @@ pub(crate) fn model_save_value(value: &Value, path: &str) -> Value {
 pub(crate) fn call_function(
     interp: &Interp,
     path: &str,
-    args: crate::value::Args,
+    mut args: crate::value::Args,
     result: &Ty,
 ) -> Res {
     interp.require(path)?;
@@ -923,6 +923,19 @@ pub(crate) fn call_function(
         return crate::vecstore::call(interp, path, &args, result);
     }
     if path.starts_with("std::tensor::") {
+        if path == "std::tensor::to_vec"
+            && args.len() == 1
+            && let crate::value::Value::Tensor(t) = &args[0]
+            && t.half.is_none()
+            && *t.dtype() == arrow::datatypes::DataType::Float64
+            && std::sync::Arc::strong_count(t) == 1
+            && std::sync::Arc::strong_count(&t.array) == 1
+            && let crate::value::Value::Tensor(t) =
+                std::mem::replace(&mut args[0], crate::value::Value::Unit)
+            && let Ok(t) = std::sync::Arc::try_unwrap(t)
+        {
+            return Ok(crate::value::Value::f64_vec(t.into_f64_vec()));
+        }
         if path == "std::tensor::standardize"
             && !args.is_empty()
             && let Some(r) =

@@ -400,10 +400,25 @@ fn predict_logistic_sgd(args: &[Value]) -> Result<Value, RuntimeError> {
             model.weights.len()
         ));
     }
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let z = pairwise_sum_by(d, |j| x[i * d + j] * model.weights[j]) + model.bias;
-        out.push(stable_sigmoid(z));
+    let w = &model.weights;
+    let bias = model.bias;
+    let mut out = vec![0.0; n];
+    if d <= BLOCK {
+        // Same ascending left-to-right f64 accumulation as `pairwise_sum_by` for a single block,
+        // with the bias addition and sigmoid fused into the row loop (no per-row closure/call).
+        for (dst, row) in out.iter_mut().zip(x.chunks_exact(d).take(n)) {
+            let mut total = 0.0;
+            for j in 0..d {
+                total += row[j] * w[j];
+            }
+            *dst = stable_sigmoid(total + bias);
+        }
+    } else {
+        for (i, dst) in out.iter_mut().enumerate() {
+            let base = i * d;
+            let z = pairwise_sum_by(d, |j| x[base + j] * w[j]) + bias;
+            *dst = stable_sigmoid(z);
+        }
     }
     Ok(Value::Tensor(Arc::new(TensorVal::from_f64(vec![n], out))))
 }

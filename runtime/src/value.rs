@@ -1139,6 +1139,30 @@ pub struct TensorVal {
     pub half: Option<HalfKind>,
 }
 
+impl TensorVal {
+    pub fn into_f64_vec(self) -> Vec<f64> {
+        use arrow::array::Array;
+        use arrow::datatypes::DataType;
+        let Self { shape, array, half } = self;
+        if half.is_none() && *array.data_type() == DataType::Float64 {
+            if Arc::strong_count(&array) == 1 {
+                let (_, len, _, offset, buffers, _) = array.to_data().into_parts();
+                drop(array);
+                if let Some(buf) = buffers.into_iter().next() {
+                    return match buf.into_vec::<f64>() {
+                        Ok(values) if offset == 0 && values.len() == len => values,
+                        Ok(values) => values[offset..offset + len].to_vec(),
+                        Err(buf) => buf.typed_data::<f64>()[offset..offset + len].to_vec(),
+                    };
+                }
+                return Vec::new();
+            }
+            return Self { shape, array, half }.to_f64_vec();
+        }
+        Self { shape, array, half }.to_f64_vec()
+    }
+}
+
 /// A columnar table; its columns follow the fields of the struct named `schema`.
 #[derive(Debug, Clone)]
 pub struct TableVal {
