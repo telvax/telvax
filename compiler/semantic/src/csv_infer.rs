@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader};
 use crate::ty::{Prim, Ty};
 
 /// Words a column cannot be named after, because a program cannot use them as a field.
-const RESERVED: &[&str] = &[
+pub(crate) const RESERVED: &[&str] = &[
     "import", "from", "fn", "async", "await", "let", "var", "enum", "trait", "extend", "match",
     "case", "return", "break", "continue", "pass", "if", "elif", "else", "for", "in", "is",
     "while", "and", "or", "not", "type", "true", "false", "None", "self",
@@ -83,7 +83,7 @@ pub fn infer_columns(path: &str) -> Option<Vec<(String, Ty)>> {
     (!fields.is_empty()).then_some(fields)
 }
 
-fn is_identifier(name: &str) -> bool {
+pub(crate) fn is_identifier(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_alphanumeric() || c == '_')

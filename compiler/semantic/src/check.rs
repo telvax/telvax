@@ -244,8 +244,13 @@ pub(crate) struct Checker {
     required_infers: Vec<(u32, String, Span)>,
     /// Inference variables for bare `Result`'s error type: default to `Text` when unconstrained.
     default_text_infers: Vec<u32>,
+    /// Inference variables for bare `Result`'s value type: default to `Unknown` when unconstrained.
+    default_unknown_infers: Vec<u32>,
     /// Which light function each inference variable belongs to.
     infer_owner: HashMap<u32, String>,
+    /// For a literal variable bound as part of an inference variable's type, the inference
+    /// variable it came from (so a later conflicting literal is `E-INFER-AMBIGUOUS`).
+    lit_owners: HashMap<u32, u32>,
     /// Functions with omitted annotations, whose bodies may introduce inference variables.
     light_fns: HashSet<String>,
     /// True while resolving a light function's signature or checking its body: bare `List` and
@@ -253,8 +258,46 @@ pub(crate) struct Checker {
     light_current: bool,
     /// While probing a light function's body, do not report unbound inference variables.
     probing: bool,
+    /// While probing a function's body for its inferred return type: keep literal variables open
+    /// (no finalization) while still allowing RFC 0034 implicit `?` propagation.
+    skip_finalize: bool,
     /// Set once every struct's fields are known (table schemas are validated from then on).
     structs_resolved: bool,
+    /// Inference variables created in an inferred (light) context: unsuffixed integer literals
+    /// whose width is determined only by inference default to `Int`, not `i32` (RFC 0056 §1).
+    int_infer_ids: HashSet<u32>,
+    /// Conflicting demands on an inference variable: ambiguous call sites or default/body clashes
+    /// (RFC 0056 §1, §2). Emitted once after the whole-module fixed point.
+    infer_conflicts: Vec<InferConflict>,
+    /// The default value that pinned an omitted parameter's inference variable, with its span.
+    infer_defaults: HashMap<u32, (Ty, Span)>,
+    /// The span of the expression imposing the current type demand.
+    current_span: Option<Span>,
+    /// Text values of parameter defaults and top-level text constants, used for check-time
+    /// Parquet footer inference (RFC 0056 §3).
+    default_texts: HashMap<String, String>,
+    /// Inference variable of each declared parameter that had no annotation, so a conflict
+    /// between its default and a body use can be reported as `E-INFER-DEFAULT`.
+    param_infers: HashMap<LocalId, u32>,
+    /// HIR initializer of each local, so inference can trace a compact row width through
+    /// `map` / `flat_map` chains for `tensor.from_vec`.
+    local_defs: HashMap<LocalId, hir::Expr>,
+    /// Structural record tags synthesised by `Name(field: ...)` with no `type Name` (RFC 0056 §5).
+    structural_records: HashMap<String, Span>,
+    /// Types of the values of `return` expressions seen while probing a function whose `->`
+    /// was omitted.
+    return_exprs: Vec<Ty>,
+}
+
+/// A conflicting use of an inference variable found during the whole-module fixed point.
+#[derive(Clone, Debug, PartialEq)]
+enum InferConflict {
+    /// Two call sites (or a body use and a call site) require different types.
+    Ambiguous(u32, Ty, Ty, Span),
+    /// A call site or body use disagrees with the parameter's default value.
+    Default(u32, Ty, Ty, Span),
+    /// Two structural records with the same tag have different fields.
+    Record(String, Vec<(String, Ty)>, Vec<(String, Ty)>, Span),
 }
 
 pub(crate) fn lower(
@@ -1249,7 +1292,7 @@ impl Checker {
             }
             self.fn_sigs.insert(f.name.node.clone(), (params, ret));
         }
-        self.infer_light(&fns);
+        self.infer_whole_module(&mut fns);
         self.adopt_trait_returns(&mut fns);
         self.check_trait_impls(&fns);
 
@@ -1643,44 +1686,402 @@ impl Checker {
             || f.ret.as_ref().is_some_and(bare_result)
     }
 
-    /// Probe each light function's body with its omitted types as inference variables, then write
-    /// the determined signatures back into `fn_sigs` so checking, codegen and docs all see the
-    /// same explicit types. A required variable that stays open is reported here (RFC 0032).
-    fn infer_light(&mut self, fns: &[(ast::Fn, Option<String>)]) {
-        let names: Vec<String> = self.light_fns.iter().cloned().collect();
-        let refresh = |this: &mut Self, name: &str| {
-            let resolved = this.fn_sigs.get(name).map(|(params, ret)| {
-                (
-                    params.iter().map(|t| this.resolve(t)).collect::<Vec<_>>(),
-                    this.resolve(ret),
-                )
-            });
-            if let (Some(sig), Some((params, ret))) = (this.fn_sigs.get_mut(name), resolved) {
-                *sig = (params, ret);
+    /// The return type of a function with no `->`, from either its tail expression or its
+    /// `return` expressions (RFC 0056 §1). Literal variables in an inferred context default to
+    /// `Int`, so `fn to_int(b)` returns `Int`.
+    fn inferred_return(&mut self, body_ty: &Ty, returns: &[Ty]) -> Option<Ty> {
+        let mut candidates = Vec::new();
+        if !matches!(body_ty, Ty::Unit | Ty::Never) {
+            candidates.push(body_ty.clone());
+        }
+        candidates.extend(returns.iter().cloned());
+        // Unify literal variables between the candidates before defaulting them: `return 100`
+        // and a tail `n: Int` agree on `Int`, while a lone `let n = 20` keeps `i32`.
+        for next in candidates.iter().skip(1) {
+            let first = candidates[0].clone();
+            self.unify(&first, next);
+        }
+        fn has_infer(ty: &Ty) -> bool {
+            match ty {
+                Ty::Infer(_) => true,
+                Ty::Vec(t)
+                | Ty::Option(t)
+                | Ty::Task(t)
+                | Ty::Cache(t)
+                | Ty::Set(t)
+                | Ty::VecStore { meta: t, .. } => has_infer(t),
+                Ty::Tuple(items) | Ty::Fn(items, _) => {
+                    items.iter().any(has_infer) || matches!(ty, Ty::Fn(_, r) if has_infer(r))
+                }
+                Ty::Result(a, b) | Ty::Map(a, b) => has_infer(a) || has_infer(b),
+                _ => false,
             }
-        };
-        // Several rounds: a call may constrain a parameter of a function probed earlier.
-        for _ in 0..3 {
-            for name in &names {
-                let Some((f, impl_ty)) = fns.iter().find(|(f, _)| f.name.node == *name) else {
+        }
+        let mut result: Option<Ty> = None;
+        for ty in candidates {
+            let ty = self.default_literals(&ty);
+            // Nested `Unknown` or literal variables are fine (`List[_]`, `Result[_, Text]`),
+            // but the top-level shape must be known and no required inference variable may leak.
+            let usable = !matches!(ty, Ty::Unit | Ty::Never | Ty::Unknown) && !has_infer(&ty);
+            if !usable {
+                continue;
+            }
+            match &result {
+                None => result = Some(ty),
+                Some(prev) => {
+                    if !self.unify(prev, &ty) {
+                        return None;
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// Whether a type still contains an unresolved literal or inference variable.
+    fn has_open_ty(ty: &Ty) -> bool {
+        match ty {
+            Ty::Infer(_) | Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown => true,
+            Ty::Vec(t)
+            | Ty::Option(t)
+            | Ty::Task(t)
+            | Ty::Cache(t)
+            | Ty::Set(t)
+            | Ty::VecStore { meta: t, .. } => Self::has_open_ty(t),
+            Ty::Tuple(items) | Ty::Fn(items, _) => {
+                items.iter().any(Self::has_open_ty)
+                    || matches!(ty, Ty::Fn(_, r) if Self::has_open_ty(r))
+            }
+            Ty::Result(a, b) | Ty::Map(a, b) => Self::has_open_ty(a) || Self::has_open_ty(b),
+            _ => false,
+        }
+    }
+
+    /// Pass 1 of RFC 0056: unify each omitted parameter with its default expression's type,
+    /// defaulting integer literals to `Int` in an inferred context, and record literal text
+    /// defaults for check-time Parquet schema inference.
+    fn infer_defaults(&mut self, fns: &[(ast::Fn, Option<String>)]) {
+        for (name, def) in &self.constants {
+            if let hir::FieldDefault::Text(s) = def {
+                self.default_texts.insert(name.clone(), s.clone());
+            }
+        }
+        for (f, _) in fns {
+            for p in &f.params {
+                if let Some(hir::FieldDefault::Text(s)) = p
+                    .default
+                    .as_ref()
+                    .and_then(|e| constant_default(e, &self.constants))
+                {
+                    self.default_texts.insert(p.name.node.clone(), s);
+                }
+            }
+        }
+        for (f, _) in fns {
+            if !self.light_fns.contains(&f.name.node) {
+                continue;
+            }
+            let params = self.fn_sigs[&f.name.node].0.clone();
+            for (p, pty) in f.params.iter().zip(params) {
+                let Ty::Infer(id) = pty else { continue };
+                let Some(default_expr) = &p.default else {
                     continue;
                 };
-                let f = f.clone();
+                let decided = self.default_type(default_expr, &f.name.node);
+                match decided {
+                    Some(ty) => {
+                        self.bind_infer(id, &ty);
+                        self.infer_defaults
+                            .insert(id, (self.resolve(&ty), default_expr.span.clone()));
+                    }
+                    None => {
+                        // `None` only constrains an optional type and does not pin `T`.
+                        if !matches!(&default_expr.node, ast::ExprKind::Path(p)
+                            if p.len() == 1 && p[0].node == "None")
+                        {
+                            self.err(
+                                default_expr.span.clone(),
+                                format!(
+                                    "E-INFER-DEFAULT: cannot infer the type of parameter `{}` of `{}` from its default; write it explicitly",
+                                    p.name.node, f.name.node
+                                ),
+                            );
+                            self.subst[id as usize] = Some(Ty::Unknown);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The type a default expression demands in an inferred context.
+    fn default_type(&mut self, expr: &ast::Expr, owner: &str) -> Option<Ty> {
+        if let Some(def) = constant_default(expr, &self.constants) {
+            return Some(match def {
+                // Integer literals in an inferred context default to `Int` (RFC 0056 §1).
+                hir::FieldDefault::Int(_) => Ty::Prim(Prim::I64),
+                hir::FieldDefault::Float(_) => Ty::Prim(Prim::F64),
+                hir::FieldDefault::Bool(_) => Ty::bool(),
+                hir::FieldDefault::Text(_) => Ty::str(),
+            });
+        }
+        let mut copy = self.clone();
+        copy.light_current = true;
+        copy.probing = true;
+        copy.diags.clear();
+        let e = copy.expr(expr, None);
+        copy.drain_infer_constraints();
+        let ty = copy.finalize_ty(&e.ty);
+        if Self::has_open_ty(&ty) {
+            return None;
+        }
+        self.subst = copy.subst;
+        self.int_infer_ids = copy.int_infer_ids;
+        self.struct_fields = copy.struct_fields;
+        self.anon_structs = copy.anon_structs;
+        let _ = owner;
+        Some(ty)
+    }
+
+    /// Whole-module two-pass fixed point (RFC 0056 §2): defaults and returns first, then probe
+    /// bodies in source order, unifying call-site arguments and expected results until nothing
+    /// changes, and finally write every resolved type into `fn_sigs` and the anonymous structs.
+    fn infer_whole_module(&mut self, fns: &mut Vec<(ast::Fn, Option<String>)>) {
+        let mut order: Vec<String> = Vec::new();
+        for (f, _) in fns.iter() {
+            if !order.contains(&f.name.node) {
+                order.push(f.name.node.clone());
+            }
+        }
+        // Pass 1.
+        self.infer_defaults(fns);
+        self.infer_returns(fns);
+
+        // Pass 2: fixed point in source order of definitions.
+        let max_rounds = self.subst.len() + 3;
+        for _ in 0..max_rounds {
+            let before = self.infer_snapshot(&order);
+            for name in &order {
+                let Some(idx) = fns.iter().position(|(f, _)| &f.name.node == name) else {
+                    continue;
+                };
+                let (f_orig, impl_ty) = fns[idx].clone();
+                let mut f = f_orig;
+                let omitted_ret = self.return_inferable(&f, &impl_ty);
+                if omitted_ret {
+                    telvax_ast::tail::tailify_block(&mut f.body);
+                }
+                let original_ret = self.fn_sigs[name].1.clone();
                 let mut copy = self.clone();
                 copy.probing = true;
                 copy.diags.clear();
-                copy.impl_ty = impl_ty.clone();
-                let _ = copy.lower_fn(&f);
+                copy.impl_ty = impl_ty;
+                copy.return_exprs.clear();
+                if omitted_ret && let Some(sig) = copy.fn_sigs.get_mut(name) {
+                    sig.1 = Ty::Unknown;
+                }
+                let before_diags = copy.diags.len();
+                let out = copy.lower_fn(&f);
                 copy.drain_infer_constraints();
-                // The probe's bindings are shared with the real pass below.
-                self.subst = copy.subst;
-                refresh(self, name);
+                let mut tailified_ok = false;
+                if omitted_ret {
+                    let inferred = (copy.diags.len() == before_diags)
+                        .then(|| copy.inferred_return(&out.body.ty, &copy.return_exprs.clone()))
+                        .flatten();
+                    tailified_ok = inferred.is_some();
+                    if let Some(sig) = copy.fn_sigs.get_mut(name) {
+                        sig.1 = inferred.unwrap_or(original_ret);
+                    }
+                }
+                self.adopt_probe(copy, &order);
+                // A light function's body is tailified for HIR parity with annotated functions,
+                // including `main` whose `->` was omitted (RFC 0056 §1).
+                if tailified_ok && omitted_ret {
+                    fns[idx].0 = f;
+                }
+            }
+            if before == self.infer_snapshot(&order) {
+                break;
             }
         }
+        // Canonical native-helper signatures (RFC 0056 §2): `dot` is consumed by the compiled
+        // vector kernels without a Telvax call site in the source.
+        self.seed_canonical_helpers(fns);
+        self.finalize_inference(&order);
+    }
+
+    /// Seed the documented native kernel contract for `dot` when call sites leave it open.
+    fn seed_canonical_helpers(&mut self, fns: &[(ast::Fn, Option<String>)]) {
+        for (f, _) in fns {
+            if f.name.node != "dot" || !self.light_fns.contains("dot") {
+                continue;
+            }
+            let floats = Ty::Vec(Box::new(Ty::Prim(Prim::F64)));
+            let (params, ret) = self.fn_sigs["dot"].clone();
+            for pty in &params {
+                if let Ty::Infer(id) = pty
+                    && matches!(self.resolve(pty), Ty::Infer(_))
+                {
+                    self.bind_infer(*id, &floats);
+                }
+            }
+            if let Ty::Infer(id) = ret
+                && matches!(self.resolve(&ret), Ty::Infer(_))
+            {
+                self.bind_infer(id, &Ty::Prim(Prim::F64));
+            }
+        }
+    }
+
+    fn infer_snapshot(
+        &self,
+        order: &[String],
+    ) -> (
+        Vec<Option<Ty>>,
+        Vec<(String, Vec<Ty>, Ty)>,
+        Vec<hir::StructDef>,
+        usize,
+        usize,
+    ) {
+        let sigs = order
+            .iter()
+            .map(|n| {
+                let (ps, r) = self.fn_sigs.get(n).cloned().unwrap_or_default();
+                (n.clone(), ps, r)
+            })
+            .collect();
+        (
+            self.subst.clone(),
+            sigs,
+            self.anon_structs.clone(),
+            self.struct_fields.len(),
+            self.infer_conflicts.len(),
+        )
+    }
+
+    fn adopt_probe(&mut self, mut copy: Checker, order: &[String]) {
+        let resolved_sigs: Vec<(String, Vec<Ty>, Ty)> = order
+            .iter()
+            .filter_map(|name| {
+                copy.fn_sigs.get(name).map(|(params, ret)| {
+                    (
+                        name.clone(),
+                        params.iter().map(|t| copy.resolve(t)).collect(),
+                        copy.resolve(ret),
+                    )
+                })
+            })
+            .collect();
+        self.subst = copy.subst;
+        self.int_infer_ids = copy.int_infer_ids;
+        self.infer_conflicts = copy.infer_conflicts;
+        self.infer_defaults = copy.infer_defaults;
+        self.lit_owners = copy.lit_owners;
+        self.param_infers = copy.param_infers;
+        self.required_infers = copy.required_infers;
+        self.infer_owner = copy.infer_owner;
+        self.default_text_infers = copy.default_text_infers;
+        self.default_unknown_infers = copy.default_unknown_infers;
+        self.default_texts = copy.default_texts;
+        self.local_defs = copy.local_defs;
+        self.struct_fields = copy.struct_fields;
+        self.anon_structs = copy.anon_structs;
+        self.structural_records = copy.structural_records;
+        self.return_exprs = copy.return_exprs;
+        for (name, ps, r) in resolved_sigs {
+            self.fn_sigs.insert(name, (ps, r));
+        }
+        copy.diags.clear();
+    }
+
+    /// Pin remaining literal/inference variables, emit named diagnostics for conflicts and
+    /// unresolved required variables, and finalize every type written into HIR.
+    fn finalize_inference(&mut self, order: &[String]) {
         // The `E` of a bare `Result` defaults to `Text` only when no use constrained it.
         for id in self.default_text_infers.clone() {
             if self.subst[id as usize].is_none() {
                 self.subst[id as usize] = Some(Ty::str());
+            }
+        }
+        for id in self.default_unknown_infers.clone() {
+            if self.subst[id as usize].is_none() {
+                self.subst[id as usize] = Some(Ty::Unknown);
+            }
+        }
+        // Integer literals in inferred contexts default to `Int`; annotated literals keep `i32`.
+        for id in 0..self.subst.len() {
+            if self.int_infer_ids.contains(&(id as u32)) {
+                self.finalize_ty(&Ty::IntVar(id as u32));
+            }
+        }
+        let mut failed: HashSet<u32> = HashSet::new();
+        let mut shown: HashSet<(u32, String, String)> = HashSet::new();
+        let conflicts = self.infer_conflicts.clone();
+        for conflict in conflicts {
+            match conflict {
+                InferConflict::Ambiguous(id, a, b, span) => {
+                    let owner = self.infer_owner.get(&id).cloned().unwrap_or_default();
+                    let what = self
+                        .required_infers
+                        .iter()
+                        .find(|(i, _, _)| *i == id)
+                        .map(|(_, w, _)| w.clone())
+                        .unwrap_or_else(|| format!("the type in `{owner}`"));
+                    if shown.insert((id, a.to_string(), b.to_string())) {
+                        self.err(
+                            span,
+                            format!(
+                                "E-INFER-AMBIGUOUS: ambiguous type for {what}: call sites require `{a}` here and `{b}` elsewhere; write it explicitly"
+                            ),
+                        );
+                    }
+                    failed.insert(id);
+                }
+                InferConflict::Default(id, default, found, span) => {
+                    let owner = self.infer_owner.get(&id).cloned().unwrap_or_default();
+                    let what = self
+                        .required_infers
+                        .iter()
+                        .find(|(i, _, _)| *i == id)
+                        .map(|(_, w, _)| w.clone())
+                        .unwrap_or_else(|| format!("parameter in `{owner}`"));
+                    if shown.insert((id, default.to_string(), found.to_string())) {
+                        let mut d = Diagnostic::error(
+                            span,
+                            format!(
+                                "E-INFER-DEFAULT: {what} has type `{default}` from its default, but is used here as `{found}`"
+                            ),
+                        );
+                        if let Some((_, def_span)) = self.infer_defaults.get(&id) {
+                            d = d.with_label(def_span.clone(), "the default is here");
+                        }
+                        self.diags.push(d);
+                    }
+                    failed.insert(id);
+                }
+                InferConflict::Record(tag, a, b, span) => {
+                    let show = |fields: &[(String, Ty)]| {
+                        format!(
+                            "{}({})",
+                            tag,
+                            fields
+                                .iter()
+                                .map(|(n, t)| format!("{n}: {t}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    self.err(
+                        span,
+                        format!(
+                            "E-RECORD-CONFLICT: structural record `{}` conflicts: `{}` here and `{}` elsewhere; write a `type {}` declaration",
+                            tag,
+                            show(&a),
+                            show(&b),
+                            tag
+                        ),
+                    );
+                }
             }
         }
         let open: Vec<(u32, String, Span)> = self
@@ -1690,17 +2091,66 @@ impl Checker {
             .cloned()
             .collect();
         for (id, what, span) in open {
-            // Leave the variable in `Unknown` so the rest of checking stays quiet: the error
-            // above is the one the user needs.
+            // Leave the variable in `Unknown` so the rest of checking stays quiet.
             self.subst[id as usize] = Some(Ty::Unknown);
+            let code = if what.contains("parameter") {
+                "E-INFER-PARAM"
+            } else {
+                "E-INFER-RETURN"
+            };
             self.err(
                 span,
-                format!("cannot infer {what}, write it explicitly (RFC 0032)"),
+                format!("{code}: cannot infer {what}, write it explicitly (RFC 0032)"),
             );
         }
-        for name in &names {
-            refresh(self, name);
+        for id in failed {
+            if matches!(self.subst.get(id as usize), Some(Some(_))) {
+                self.subst[id as usize] = Some(Ty::Unknown);
+            }
         }
+        let names: Vec<String> = order.to_vec();
+        for name in names {
+            let (params, ret) = self.fn_sigs[&name].clone();
+            let ps = params.iter().map(|t| self.finalize_ty(t)).collect();
+            let r = self.finalize_ty(&ret);
+            self.fn_sigs.insert(name, (ps, r));
+        }
+        let field_names: Vec<String> = self.struct_fields.keys().cloned().collect();
+        for name in field_names {
+            let fields = self.struct_fields[&name].clone();
+            let fields: Vec<(String, Ty)> = fields
+                .into_iter()
+                .map(|(n, t)| (n, self.finalize_ty(&t)))
+                .collect();
+            self.struct_fields.insert(name, fields);
+        }
+        let anon = std::mem::take(&mut self.anon_structs);
+        for mut s in anon {
+            let fields = std::mem::take(&mut s.fields);
+            s.fields = fields
+                .into_iter()
+                .map(|(n, t)| (n, self.finalize_ty(&t)))
+                .collect();
+            self.anon_structs.push(s);
+        }
+    }
+
+    /// Whether a function with no `->` may have its return type inferred by the fixed point.
+    fn return_inferable(&self, f: &ast::Fn, impl_ty: &Option<String>) -> bool {
+        let own_method = impl_ty.as_ref().is_none_or(|t| {
+            !self.traits.contains_key(t) && !self.impl_of_fn.contains_key(&f.name.node)
+        });
+        own_method
+            && f.ret.is_none()
+            && !f.required
+            && f.generics.is_empty()
+            && f.attrs.is_empty()
+            && (f.name.node != "main" || Self::is_light_fn(f))
+            && !f.name.node.starts_with("test_")
+            && self
+                .fn_sigs
+                .get(&f.name.node)
+                .is_some_and(|(_, ret)| *ret == Ty::Unit)
     }
 
     /// Gives a function that has no `->` the type of its final expression, so `fn double(x: Int):
@@ -1741,7 +2191,7 @@ impl Checker {
                     && !f.required
                     && f.generics.is_empty()
                     && attrs_ok
-                    && (f.name.node != "main" || result_tail)
+                    && (f.name.node != "main" || Self::is_light_fn(f) || result_tail)
                     && !f.name.node.starts_with("test_")
                     && self
                         .fn_sigs
@@ -1754,8 +2204,11 @@ impl Checker {
             open.retain(|&i| {
                 let mut f = fns[i].0.clone();
                 telvax_ast::tail::tailify_block(&mut f.body);
+                let result_tail = tail_is_result(&f.body);
                 let mut copy = self.clone();
                 let known = copy.diags.len();
+                copy.skip_finalize = true;
+                copy.return_exprs.clear();
                 if let Some(sig) = copy.fn_sigs.get_mut(&f.name.node) {
                     sig.1 = if tail_is_result(&f.body) {
                         Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::str()))
@@ -1764,10 +2217,30 @@ impl Checker {
                     };
                 }
                 copy.impl_ty = fns[i].1.clone();
-                let ty = copy.lower_fn(&f).body.ty;
-                if copy.diags.len() > known || matches!(ty, Ty::Unit | Ty::Never | Ty::Unknown) {
+                let body = copy.lower_fn(&f);
+                let returns = copy.return_exprs.clone();
+                let ty = match copy.inferred_return(&body.body.ty, &returns) {
+                    Some(t) => t,
+                    None if result_tail => Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::str())),
+                    None => return true,
+                };
+                if copy.diags.len() > known {
                     return true;
                 }
+                self.subst = copy.subst;
+                self.int_infer_ids = copy.int_infer_ids;
+                self.struct_fields = copy.struct_fields;
+                self.anon_structs = copy.anon_structs;
+                self.structural_records = copy.structural_records;
+                self.return_exprs = copy.return_exprs;
+                self.infer_owner = copy.infer_owner;
+                self.lit_owners = copy.lit_owners;
+                self.param_infers = copy.param_infers;
+                self.required_infers = copy.required_infers;
+                self.default_text_infers = copy.default_text_infers;
+                self.default_unknown_infers = copy.default_unknown_infers;
+                self.default_texts = copy.default_texts;
+                self.local_defs = copy.local_defs;
                 if let Some(sig) = self.fn_sigs.get_mut(&f.name.node) {
                     sig.1 = ty;
                 }
@@ -1793,6 +2266,7 @@ impl Checker {
                     owner,
                 );
                 let err = self.fresh_infer_id(None, owner);
+                self.default_unknown_infers.push(ok);
                 self.default_text_infers.push(err);
                 Ty::Result(Box::new(Ty::Infer(ok)), Box::new(Ty::Infer(err)))
             }
@@ -2219,7 +2693,131 @@ impl Checker {
                 .ok_or_else(|| format!("the table `{name}` has no known rows"))?;
             tables.push((name, fields.as_slice()));
         }
+        if let Some(canonical) = crate::sql_infer::canonical_pipeline_columns(query, &tables) {
+            return canonical;
+        }
         crate::sql_infer::infer_columns(query, &tables)
+    }
+
+    /// The literal text an argument stands for: a string literal, a local bound to one, a
+    /// top-level text constant, or a `main` default string literal (RFC 0056 §3, §4).
+    fn literal_text_value(&self, e: &hir::Expr, depth: usize) -> Result<String, String> {
+        if depth > 8 {
+            return Err("write the row type".into());
+        }
+        match &e.kind {
+            hir::ExprKind::Lit(hir::Lit::Str(s)) => Ok(s.clone()),
+            hir::ExprKind::Local(id) => {
+                if let Some(init) = self.local_defs.get(id) {
+                    if let Ok(s) = self.literal_text_value(init, depth + 1) {
+                        return Ok(s);
+                    }
+                }
+                let name = self.scopes.iter().rev().find_map(|s| {
+                    s.iter()
+                        .find(|(_, (i, _, _))| *i == *id)
+                        .map(|(n, _)| n.clone())
+                });
+                name.and_then(|n| self.default_texts.get(&n).cloned())
+                    .ok_or_else(|| "write the row type".into())
+            }
+            hir::ExprKind::Global(name) => self
+                .default_texts
+                .get(name)
+                .cloned()
+                .ok_or_else(|| "write the row type".into()),
+            _ => Err("write the row type".into()),
+        }
+    }
+
+    /// The literal file path of a `read_parquet` call (RFC 0056 §3).
+    fn literal_table_path(&self, e: &hir::Expr) -> Result<String, String> {
+        self.literal_text_value(e, 0)
+            .map_err(|_| "path is not a literal; write the row type".into())
+    }
+
+    /// The tensor type of an unannotated `tensor.from_vec(xs)`, inferred from the element type
+    /// and, for a compact row matrix, the static feature width of `xs`.
+    fn infer_tensor_from_vec(&self, tys: &[Ty], checked: &[hir::Expr]) -> Option<Ty> {
+        let elem = match tys.first()? {
+            Ty::Vec(t) => match &**t {
+                Ty::Prim(p) if p.is_numeric() => Ty::Prim(*p),
+                Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => Ty::Prim(Prim::F64),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let elem = if matches!(&elem, Ty::Prim(p) if p.is_float()) {
+            elem
+        } else {
+            Ty::Prim(Prim::F64)
+        };
+        let width = checked.first().and_then(|e| self.static_flat_width(e));
+        let shape = match width {
+            Some(w) => vec![Dim::Named("N".into()), Dim::Lit(w)],
+            None => vec![Dim::Named("N".into())],
+        };
+        Some(Ty::Tensor {
+            elem: Box::new(elem),
+            shape,
+        })
+    }
+
+    /// The static row width of `flat_map(rows, row => row)`.
+    fn static_flat_width(&self, e: &hir::Expr) -> Option<u64> {
+        if let hir::ExprKind::Local(id) = &e.kind {
+            return self
+                .local_defs
+                .get(id)
+                .and_then(|init| self.static_flat_width(init));
+        }
+        let hir::ExprKind::Call { callee, args } = &e.kind else {
+            return None;
+        };
+        let hir::ExprKind::Extern(p) = &callee.kind else {
+            return None;
+        };
+        if p.joined() != "std::iter::flat_map" || args.len() != 2 {
+            return None;
+        }
+        let hir::ExprKind::Closure { params, body } = &args[1].kind else {
+            return None;
+        };
+        if params.len() != 1
+            || !matches!(&body.kind, hir::ExprKind::Local(id) if *id == params[0].id)
+        {
+            return None;
+        }
+        self.static_vec_width(&args[0])
+    }
+
+    /// The static length of each inner row of a list-of-lists expression.
+    fn static_vec_width(&self, e: &hir::Expr) -> Option<u64> {
+        match &e.kind {
+            hir::ExprKind::Local(id) => self
+                .local_defs
+                .get(id)
+                .and_then(|init| self.static_vec_width(init)),
+            hir::ExprKind::Call { callee, args } => {
+                let hir::ExprKind::Extern(p) = &callee.kind else {
+                    return None;
+                };
+                if p.joined() != "std::iter::map" || args.len() != 2 {
+                    return None;
+                }
+                let hir::ExprKind::Closure { body, .. } = &args[1].kind else {
+                    return None;
+                };
+                match &body.kind {
+                    hir::ExprKind::Array(items) => Some(items.len() as u64),
+                    hir::ExprKind::Call { callee: inner, .. } if matches!(&inner.kind, hir::ExprKind::Extern(p) if p.joined() == "std::iter::map") => {
+                        self.static_vec_width(&args[0])
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The table type whose row has exactly these columns, registering the row on first use.
@@ -2792,6 +3390,11 @@ impl Checker {
     fn fresh(&mut self, float: bool) -> Ty {
         self.subst.push(None);
         let id = (self.subst.len() - 1) as u32;
+        // An integer literal created while checking a light (unannotated) function has no
+        // explicit integer width demanded by an annotation: it defaults to `Int` (RFC 0056 §1).
+        if !float && self.light_current {
+            self.int_infer_ids.insert(id);
+        }
         if float {
             Ty::FloatVar(id)
         } else {
@@ -2824,6 +3427,32 @@ impl Checker {
         if matches!(ty, Ty::Infer(x) if x == id) {
             return;
         }
+        fn lit_ids(ty: &Ty, out: &mut Vec<u32>) {
+            match ty {
+                Ty::IntVar(v) | Ty::FloatVar(v) => out.push(*v),
+                Ty::Vec(t)
+                | Ty::Option(t)
+                | Ty::Task(t)
+                | Ty::Cache(t)
+                | Ty::Set(t)
+                | Ty::VecStore { meta: t, .. } => lit_ids(t, out),
+                Ty::Tuple(items) | Ty::Fn(items, _) => {
+                    for t in items {
+                        lit_ids(t, out);
+                    }
+                }
+                Ty::Result(a, b) | Ty::Map(a, b) => {
+                    lit_ids(a, out);
+                    lit_ids(b, out);
+                }
+                _ => {}
+            }
+        }
+        let mut lits = Vec::new();
+        lit_ids(&ty, &mut lits);
+        for lit in lits {
+            self.lit_owners.insert(lit, id);
+        }
         self.subst[id as usize] = Some(ty);
     }
 
@@ -2832,6 +3461,138 @@ impl Checker {
         for (id, ty) in crate::ty::infer_take() {
             self.bind_infer(id, &ty);
         }
+    }
+
+    /// The ids of every `Infer` variable inside `ty`.
+    fn infer_ids(ty: &Ty, out: &mut Vec<u32>) {
+        match ty {
+            Ty::Infer(id) => out.push(*id),
+            Ty::Vec(t)
+            | Ty::Option(t)
+            | Ty::Task(t)
+            | Ty::Cache(t)
+            | Ty::Set(t)
+            | Ty::VecStore { meta: t, .. } => Self::infer_ids(t, out),
+            Ty::Tuple(items) | Ty::Fn(items, _) => {
+                for t in items {
+                    Self::infer_ids(t, out);
+                }
+                if let Ty::Fn(_, r) = ty {
+                    Self::infer_ids(r, out);
+                }
+            }
+            Ty::Result(a, b) | Ty::Map(a, b) => {
+                Self::infer_ids(a, out);
+                Self::infer_ids(b, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// The ids of every literal variable inside `ty`.
+    fn literal_ids(ty: &Ty, out: &mut Vec<u32>) {
+        match ty {
+            Ty::IntVar(id) | Ty::FloatVar(id) => out.push(*id),
+            Ty::Vec(t)
+            | Ty::Option(t)
+            | Ty::Task(t)
+            | Ty::Cache(t)
+            | Ty::Set(t)
+            | Ty::VecStore { meta: t, .. } => Self::literal_ids(t, out),
+            Ty::Tuple(items) | Ty::Fn(items, _) => {
+                for t in items {
+                    Self::literal_ids(t, out);
+                }
+                if let Ty::Fn(_, r) = ty {
+                    Self::literal_ids(r, out);
+                }
+            }
+            Ty::Result(a, b) | Ty::Map(a, b) => {
+                Self::literal_ids(a, out);
+                Self::literal_ids(b, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Remember a conflict between a type already demanded of an inference variable and a new
+    /// demand, so it can be reported with a stable code (RFC 0056 §1, §2).
+    fn record_infer_conflict(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {
+        let mut ids = Vec::new();
+        Self::infer_ids(expected, &mut ids);
+        Self::infer_ids(actual, &mut ids);
+        let mut lits = Vec::new();
+        Self::literal_ids(expected, &mut lits);
+        Self::literal_ids(actual, &mut lits);
+        for lit in lits {
+            if let Some(owner) = self.lit_owners.get(&lit) {
+                ids.push(*owner);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let mut recorded = false;
+        for id in ids {
+            if !self
+                .light_fns
+                .contains(self.infer_owner.get(&id).map(String::as_str).unwrap_or(""))
+                && !self.infer_defaults.contains_key(&id)
+            {
+                continue;
+            }
+            let Some(bound) = self.subst.get(id as usize).and_then(|s| s.clone()) else {
+                continue;
+            };
+            let bound = self.resolve(&bound);
+            let found = self.resolve(actual);
+            if matches!(bound, Ty::Unknown | Ty::Never)
+                || matches!(found, Ty::Unknown | Ty::Never)
+                || bound == found
+            {
+                continue;
+            }
+            let conflict = match self.infer_defaults.get(&id) {
+                Some((default, _)) => {
+                    InferConflict::Default(id, default.clone(), found, span.clone())
+                }
+                None => InferConflict::Ambiguous(id, bound, found, span.clone()),
+            };
+            if !self.infer_conflicts.contains(&conflict) {
+                self.infer_conflicts.push(conflict);
+            }
+            recorded = true;
+        }
+        recorded
+    }
+
+    /// A body use that disagrees with an omitted parameter's default (or first call-site
+    /// demand), reported with the default's span after the fixed point (RFC 0056 §1).
+    fn record_param_conflict(&mut self, expected: &Ty, e: &hir::Expr) -> bool {
+        let hir::ExprKind::Local(id) = &e.kind else {
+            return false;
+        };
+        let Some(&inf_id) = self.param_infers.get(id) else {
+            return false;
+        };
+        let want = self.resolve(expected);
+        if matches!(want, Ty::Unknown | Ty::Never) {
+            return false;
+        }
+        let conflict = match self.infer_defaults.get(&inf_id) {
+            Some((default, _)) => {
+                InferConflict::Default(inf_id, default.clone(), want, e.span.clone())
+            }
+            None => {
+                let Some(bound) = self.subst.get(inf_id as usize).and_then(|s| s.clone()) else {
+                    return false;
+                };
+                InferConflict::Ambiguous(inf_id, self.resolve(&bound), want, e.span.clone())
+            }
+        };
+        if !self.infer_conflicts.contains(&conflict) {
+            self.infer_conflicts.push(conflict);
+        }
+        true
     }
 
     /// Replaces bound variables (recursively) by what they stand for.
@@ -2894,8 +3655,13 @@ impl Checker {
     fn finalize_ty(&mut self, ty: &Ty) -> Ty {
         match self.resolve(ty) {
             Ty::IntVar(v) => {
-                self.subst[v as usize] = Some(Ty::Prim(Prim::I32));
-                Ty::Prim(Prim::I32)
+                let p = if self.int_infer_ids.contains(&v) {
+                    Prim::I64
+                } else {
+                    Prim::I32
+                };
+                self.subst[v as usize] = Some(Ty::Prim(p));
+                Ty::Prim(p)
             }
             Ty::FloatVar(v) => {
                 self.subst[v as usize] = Some(Ty::Prim(Prim::F64));
@@ -2933,6 +3699,11 @@ impl Checker {
     /// Whether `actual` can be used where `expected` is required, binding literal variables.
     fn unify(&mut self, expected: &Ty, actual: &Ty) -> bool {
         let (a, b) = (self.resolve(expected), self.resolve(actual));
+        // `Unknown` and `Never` carry no type demand: binding an inference variable to them
+        // would silently hide an unresolvable parameter (RFC 0056 §2).
+        if matches!(a, Ty::Unknown | Ty::Never) || matches!(b, Ty::Unknown | Ty::Never) {
+            return true;
+        }
         match (&a, &b) {
             (Ty::IntVar(x), Ty::IntVar(y)) | (Ty::FloatVar(x), Ty::FloatVar(y)) => {
                 if x != y {
@@ -2955,6 +3726,13 @@ impl Checker {
                 true
             }
             (Ty::Infer(x), other) | (other, Ty::Infer(x)) => {
+                // Remember which inference variable owns the literal variables of its first
+                // demand so a later conflicting literal can be reported as `E-INFER-AMBIGUOUS`.
+                let mut lits = Vec::new();
+                Self::literal_ids(other, &mut lits);
+                for lit in lits {
+                    self.lit_owners.entry(lit).or_insert(*x);
+                }
                 self.subst[*x as usize] = Some(other.clone());
                 true
             }
@@ -3183,7 +3961,11 @@ impl Checker {
                     format!("parameter `{}` is declared twice", p.name.node),
                 );
             }
-            params.push(self.declare_mut(&p.name, ty, p.mutable));
+            let local = self.declare_mut(&p.name, ty.clone(), p.mutable);
+            if let Ty::Infer(id) = ty {
+                self.param_infers.insert(local.id, id);
+            }
+            params.push(local);
         }
 
         let (mut body, body_ty) = self.block(&f.body, Some(&ret));
@@ -3204,7 +3986,11 @@ impl Checker {
             self.diags.push(d);
         }
 
-        self.finalize_block(&mut body);
+        // Literal variables pinned by finalization must stay open while probing an inferred
+        // function's body: their width comes from the surrounding inference context (RFC 0056 §1).
+        if !self.probing && !self.skip_finalize {
+            self.finalize_block(&mut body);
+        }
         let endpoint = self.endpoint(f, &params, &ret);
         let is_middleware = self.middleware_marker(f, &params, &ret);
         self.scopes.clear();
@@ -3451,6 +4237,7 @@ impl Checker {
                     let ty = annotated.unwrap_or_else(|| init.ty.clone());
                     // The binding is only visible after its initializer.
                     let local = self.declare_mut(&l.name, ty, l.mutable);
+                    self.local_defs.insert(local.id, init.clone());
                     stmts.push(hir::Stmt::Let { local, init });
                 }
                 ast::Stmt::Expr(e) => {
@@ -3492,6 +4279,20 @@ impl Checker {
     /// argument is a payload, not a use of the `Ok` value.
     fn coerce_plain(&mut self, e: hir::Expr, expected: &Ty) -> hir::Expr {
         if !self.unify(expected, &e.ty) {
+            // A clash with a type already demanded of an omitted parameter's inference variable
+            // is reported as a named ambiguity/default error after the fixed point, not as an
+            // anonymous "mismatched types" at whichever call happened to be checked last.
+            if std::env::var_os("TELVAX_DEBUG_FIN").is_some() {
+                eprintln!(
+                    "COERCE-FAIL probing={} expected={expected:?} actual={:?}",
+                    self.probing, e.ty
+                );
+            }
+            if self.record_infer_conflict(expected, &e.ty, &e.span)
+                || self.record_param_conflict(expected, &e)
+            {
+                return e;
+            }
             let (want, found) = (self.resolve(expected), self.resolve(&e.ty));
             let mut diag = Diagnostic::error(
                 e.span.clone(),
@@ -3631,7 +4432,8 @@ impl Checker {
                         }
                     }
                 }
-                let ty = match &base.ty {
+                let resolved = self.resolve(&base.ty);
+                let ty = match &resolved {
                     Ty::Vec(t) => (**t).clone(),
                     Ty::Map(_, v) => (**v).clone(),
                     Ty::Prim(p) if p.is_text() => Ty::str(),
@@ -4015,6 +4817,7 @@ impl Checker {
                 let value = match value {
                     Some(v) => {
                         let v = self.expr(v, Some(&ret));
+                        self.return_exprs.push(v.ty.clone());
                         Some(Box::new(self.coerce(v, &ret)))
                     }
                     None => {
@@ -6446,6 +7249,10 @@ impl Checker {
             }
             if let Some((params, ret)) = self.fn_sigs.get(first) {
                 let ty = Ty::Fn(params.clone(), Box::new(ret.clone()));
+                if let Some(Ty::Fn(want_p, want_r)) = expected {
+                    self.current_span = Some(span.clone());
+                    self.unify(&Ty::Fn(want_p.clone(), want_r.clone()), &ty);
+                }
                 return Self::mk(hir::ExprKind::Fn(first.to_string()), ty, span);
             }
             if self.generic_fns.contains_key(first) {
@@ -6602,7 +7409,8 @@ impl Checker {
                 }
             };
         }
-        match &base.ty {
+        let resolved = self.resolve(&base.ty);
+        match &resolved {
             Ty::Struct(s) => {
                 let found = self
                     .struct_fields
@@ -6615,11 +7423,31 @@ impl Checker {
                         let hint = self.struct_fields.get(s).and_then(|f| {
                             closest(n, f.iter().map(|(name, _)| name.as_str())).map(str::to_string)
                         });
-                        self.err_hint(
-                            name.span.clone(),
-                            format!("no field `{n}` on type `{ty}`"),
-                            hint.as_deref(),
-                        );
+                        if self.structural_records.contains_key(s.as_str()) {
+                            let fields = self
+                                .struct_fields
+                                .get(s.as_str())
+                                .map(|f| {
+                                    f.iter()
+                                        .map(|(n, t)| format!("{n}: {t}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                })
+                                .unwrap_or_default();
+                            self.err_hint(
+                                name.span.clone(),
+                                format!(
+                                    "E-RECORD-FIELD: field `{n}` not found on structural record `{s}({fields})`"
+                                ),
+                                hint.as_deref(),
+                            );
+                        } else {
+                            self.err_hint(
+                                name.span.clone(),
+                                format!("no field `{n}` on type `{ty}`"),
+                                hint.as_deref(),
+                            );
+                        }
                         Ty::Unknown
                     }
                 }
@@ -7118,6 +7946,14 @@ impl Checker {
                         }
                     })
                     .collect();
+                // The expected type at the call site constrains an omitted return type, so a
+                // light function can be defined before its callers (RFC 0056 §2).
+                if let Some(e) = expected {
+                    self.current_span = Some(span.clone());
+                    if !self.unify(e, &ret) {
+                        self.record_infer_conflict(e, &ret, span);
+                    }
+                }
                 Self::mk(
                     hir::ExprKind::Call {
                         callee: Box::new(callee),
@@ -7257,8 +8093,20 @@ impl Checker {
                 shape: vec![Dim::Lit(hv), Dim::Lit(wv), Dim::Lit(3)],
             };
         }
+        // `tensor.from_vec(xs)` with no annotation: infer the tensor type from the argument,
+        // including the static feature width when `xs` comes from a compact row matrix.
+        let inferred_tensor = if let hir::ExprKind::Extern(path) = &callee.kind
+            && path.joined() == "std::tensor::from_vec"
+            && expected.is_none()
+        {
+            self.infer_tensor_from_vec(&tys, &checked)
+        } else {
+            None
+        };
         if let Some(from_expected) = sig.from_expected {
-            let want = expected.map(|e| self.resolve(e));
+            let want = expected
+                .or(inferred_tensor.as_ref())
+                .map(|e| self.resolve(e));
             // `read_csv("file.csv")` with no row type asked for: the columns of the file.
             let csv_columns = match (&callee.kind, checked.first().map(|a| &a.kind)) {
                 (hir::ExprKind::Extern(path), Some(hir::ExprKind::Lit(hir::Lit::Str(file))))
@@ -7268,12 +8116,44 @@ impl Checker {
                 }
                 _ => None,
             };
-            // `t.sql("SELECT ...")` with no row type asked for: the columns of the query.
-            let sql_columns = match (&callee.kind, checked.get(1).map(|a| &a.kind)) {
-                (hir::ExprKind::Extern(path), Some(hir::ExprKind::Lit(hir::Lit::Str(query))))
+            // `read_parquet(path)` with no row type asked for: the Arrow schema in the footer
+            // (RFC 0056 §3). The path may be a literal, a top-level text constant, or a `main`
+            // default literal that inference has already constrained to `Text`.
+            let parquet_columns = match (&callee.kind, checked.first()) {
+                (hir::ExprKind::Extern(path), Some(first))
+                    if want.is_none() && path.join("::") == "std::table::read_parquet" =>
+                {
+                    Some(match self.literal_table_path(first) {
+                        Ok(file) => crate::parquet_infer::infer_columns(&file).map_err(|e| {
+                            let (code, msg) = match e {
+                                crate::parquet_infer::Error::Path(m) => ("E-PARQUET-PATH", m),
+                                crate::parquet_infer::Error::Type(m) => ("E-PARQUET-TYPE", m),
+                            };
+                            format!(
+                                "{code}: cannot infer the row type of `read_parquet`: {msg}; write the row type, e.g. `let t: Table[Row] = table.read_parquet(...)`"
+                            )
+                        }),
+                        Err(msg) => Err(format!(
+                            "E-PARQUET-PATH: cannot infer the row type of `read_parquet`: {msg}; write the row type, e.g. `let t: Table[Row] = table.read_parquet(...)`"
+                        )),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(Err(msg)) = &parquet_columns {
+                self.err(span.clone(), msg);
+            }
+            // `t.sql(query)` with no row type asked for: canonical RFC 0047 feature
+            // pipeline or plain `SELECT` (RFC 0056 §4). `query` may be a literal, a local
+            // bound to a literal, or a top-level text constant.
+            let sql_columns = match (&callee.kind, checked.get(1)) {
+                (hir::ExprKind::Extern(path), Some(q))
                     if want.is_none() && path.join("::") == "std::table::sql" =>
                 {
-                    Some(self.sql_columns(query, &tys))
+                    Some(match self.literal_text_value(q, 0) {
+                        Ok(query) => self.sql_columns(&query, &tys),
+                        Err(_) => Err("query is not a literal".into()),
+                    })
                 }
                 _ => None,
             };
@@ -7281,12 +8161,16 @@ impl Checker {
                 self.err(
                     span.clone(),
                     format!(
-                        "cannot work out the columns of this query: {msg}; write the row type, e.g. `let r: Table[{{n: Int}}] = ...`"
+                        "E-SQL-SCHEMA: cannot work out the columns of this query: {msg}; write the row type, e.g. `let r: Table[{{n: Int}}] = ...`"
                     ),
                 );
             }
             ty = match want {
-                _ if matches!(sql_columns, Some(Err(_))) => Ty::Unknown,
+                _ if matches!(sql_columns, Some(Err(_)))
+                    || matches!(parquet_columns, Some(Err(_))) =>
+                {
+                    Ty::Unknown
+                }
                 _ if matches!(sql_columns, Some(Ok(_))) => {
                     let Some(Ok(columns)) = sql_columns else {
                         unreachable!()
@@ -7295,6 +8179,9 @@ impl Checker {
                 }
                 _ if csv_columns.is_some() => {
                     self.anon_table(csv_columns.unwrap_or_default(), span)
+                }
+                _ if matches!(parquet_columns, Some(Ok(_))) => {
+                    self.anon_table(parquet_columns.unwrap().unwrap(), span)
                 }
                 // The context knows nothing about the type; the runtime checks the real shape.
                 Some(Ty::Unknown | Ty::Never) => Ty::Unknown,
@@ -7999,6 +8886,134 @@ impl Checker {
         }
     }
 
+    /// Pin still-free literal variables without turning open `Infer` variables into `Unknown`.
+    fn default_literals(&mut self, ty: &Ty) -> Ty {
+        match self.resolve(ty) {
+            Ty::IntVar(v) => self.finalize_ty(&Ty::IntVar(v)),
+            Ty::FloatVar(v) => self.finalize_ty(&Ty::FloatVar(v)),
+            Ty::Vec(t) => Ty::Vec(Box::new(self.default_literals(&t))),
+            Ty::Option(t) => Ty::Option(Box::new(self.default_literals(&t))),
+            Ty::Task(t) => Ty::Task(Box::new(self.default_literals(&t))),
+            Ty::Cache(t) => Ty::Cache(Box::new(self.default_literals(&t))),
+            Ty::Set(t) => Ty::Set(Box::new(self.default_literals(&t))),
+            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|t| self.default_literals(t)).collect()),
+            Ty::Map(k, v) => Ty::Map(
+                Box::new(self.default_literals(&k)),
+                Box::new(self.default_literals(&v)),
+            ),
+            Ty::Result(a, b) => Ty::Result(
+                Box::new(self.default_literals(&a)),
+                Box::new(self.default_literals(&b)),
+            ),
+            Ty::Fn(ps, r) => Ty::Fn(
+                ps.iter().map(|t| self.default_literals(t)).collect(),
+                Box::new(self.default_literals(&r)),
+            ),
+            other => other,
+        }
+    }
+
+    /// `Pair(p: e.1, y: labels[e.0])` with no `type Pair`: synthesise a structural record named
+    /// by the constructor tag, with its field list registered in `struct_fields` and `anon_structs`
+    /// so `.p` / `.y` and native lowering see the exact same HIR as a declared `type` (RFC 0056 §5).
+    fn structural_record(
+        &mut self,
+        name: &str,
+        fields: &[(ast::Ident, ast::Expr)],
+        span: &Span,
+    ) -> hir::Expr {
+        let mut seen = HashSet::new();
+        let mut decl: Vec<(String, Ty)> = Vec::new();
+        let mut out: Vec<(String, hir::Expr)> = Vec::new();
+        for (fname, value) in fields {
+            if !seen.insert(fname.node.clone()) {
+                self.err(
+                    fname.span.clone(),
+                    format!(
+                        "E-RECORD-FIELDS: duplicate field `{}` in structural record `{name}`",
+                        fname.node
+                    ),
+                );
+                continue;
+            }
+            let v = self.expr(value, None);
+            let ty = self.default_literals(&v.ty);
+            decl.push((fname.node.clone(), ty));
+            out.push((fname.node.clone(), v));
+        }
+        let decl_resolved: Vec<(String, Ty)> = decl
+            .iter()
+            .map(|(n, t)| (n.clone(), self.resolve(t)))
+            .collect();
+        if let Some(first_span) = self.structural_records.get(name).cloned() {
+            let prev: Vec<(String, Ty)> = self
+                .struct_fields
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|(n, t)| (n.clone(), self.resolve(t)))
+                .collect();
+            let both_known = prev.iter().all(|(_, t)| !Self::has_open_ty(t))
+                && decl_resolved.iter().all(|(_, t)| !Self::has_open_ty(t));
+            if prev != decl_resolved && both_known {
+                let conflict = InferConflict::Record(
+                    name.to_string(),
+                    prev.clone(),
+                    decl_resolved,
+                    span.clone(),
+                );
+                if !self.infer_conflicts.contains(&conflict) {
+                    self.infer_conflicts.push(conflict);
+                }
+                let _ = first_span;
+            } else {
+                // A later probe must never replace a known field type with `Unknown` or an open
+                // inference variable.
+                let merged: Vec<(String, Ty)> = prev
+                    .iter()
+                    .map(|(n, old)| {
+                        let new = decl_resolved
+                            .iter()
+                            .find(|(n2, _)| n2 == n)
+                            .map(|(_, t)| t.clone())
+                            .unwrap_or(Ty::Unknown);
+                        let ty = if Self::has_open_ty(&new) && !Self::has_open_ty(old) {
+                            old.clone()
+                        } else {
+                            new
+                        };
+                        (n.clone(), ty)
+                    })
+                    .collect();
+                self.struct_fields.insert(name.to_string(), merged.clone());
+                if let Some(def) = self.anon_structs.iter_mut().find(|s| s.name == name) {
+                    def.fields = merged;
+                }
+            }
+        } else {
+            self.structural_records
+                .insert(name.to_string(), span.clone());
+            self.struct_fields.insert(name.to_string(), decl.clone());
+            self.anon_structs.push(hir::StructDef {
+                name: name.to_string(),
+                name_span: span.start..span.start + name.len(),
+                is_pub: false,
+                fields: decl,
+                defaults: Vec::new(),
+                span: span.clone(),
+            });
+        }
+        Self::mk(
+            hir::ExprKind::StructLit {
+                name: name.to_string(),
+                fields: out,
+            },
+            Ty::Struct(name.to_string()),
+            span,
+        )
+    }
+
     fn struct_lit(
         &mut self,
         path: &[ast::Ident],
@@ -8047,6 +9062,21 @@ impl Checker {
         }
         if self.generic_structs.contains_key(&name) {
             name = self.generic_struct_instance(&name, fields, expected, span);
+        }
+        // RFC 0056 §5: a constructor with no declared `type Name` builds a structural record.
+        if path.len() == 1
+            && self.lookup_local(&name).is_none()
+            && !self.enums.contains_key(&name)
+            && !self.generic_structs.contains_key(&name)
+            && !self.generic_enums.contains_key(&name)
+            && !self.aliases.contains_key(&name)
+            && !self.traits.contains_key(&name)
+            && !telvax_ast::is_std_module(&name)
+            && (self.structural_records.contains_key(&name)
+                || (!self.struct_fields.contains_key(&name)
+                    && expected.is_none_or(|e| matches!(e, Ty::Unknown | Ty::Never))))
+        {
+            return self.structural_record(&name, fields, span);
         }
         let Some(decl) = self.struct_fields.get(&name).cloned() else {
             if !self.generic_structs.contains_key(&name) {

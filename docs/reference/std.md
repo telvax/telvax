@@ -1557,7 +1557,7 @@ A dynamic view of the table for a quick profile: `Frame.to_json` writes one obje
 std.table.read_parquet(path: Text) -> Table[Row]
 ```
 
-Reads a Parquet file. The columns are matched to the fields of `Row` by name and converted to their types. Not in `telvax-lite`. Needs `fs.read`.
+Reads a Parquet file. The columns are matched to the fields of `Row` by name and converted to their types. Without a row type, when `path` is a string literal, a top-level text constant or a `main` default literal, the Arrow schema in the Parquet footer is read while the program is checked (RFC 0056 §3): integer columns become `Int`, floating-point columns `Float`, strings `Text`, booleans `Bool`, dates `Date`, timestamps `Timestamp` and binary columns `Bytes`, with `T?` for a nullable Arrow field. Relative paths are resolved from the working directory of `telvax check`, and only footer metadata is read. A missing, unreadable or non-literal path, or an unsupported column type, is a named error (`E-PARQUET-PATH`, `E-PARQUET-TYPE`) asking for an explicit row annotation. Not in `telvax-lite`. Needs `fs.read`.
 
 #### `std.table.read_ipc`
 
@@ -1606,7 +1606,7 @@ std.table.sql(t: Table[Row], query: Text) -> Table[Out]
 std.table.sql(t: Table[Row], query: Text, u: Table[U], v: Table[V], w: Table[W]) -> Table[Out]
 ```
 
-Runs a SQL query on the table, which is named `t` in the query. Up to three more tables can follow the query; they are named `u`, `v` and `w`, in order, so a query can join them (`t.sql("SELECT ... FROM t JOIN u ON t.id = u.id", other)`). The result type is written in the annotation and its fields are matched to the columns by name. With no annotation, and the query written as a literal text, the columns are worked out from the query and the types of the tables: a plain `SELECT` with its `JOIN`s, `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, the usual aggregates, arithmetic, `CAST`, `CASE` and `COALESCE`. A column that is not a name needs `AS name`, a name that is no column is an error of the check, and a query this cannot read (a `WITH`, a `UNION`, a subquery, a window function, a query built with an f-string) is an error that says so, and the program writes the row type. Not in `telvax-lite`.
+Runs a SQL query on the table, which is named `t` in the query. Up to three more tables can follow the query; they are named `u`, `v` and `w`, in order, so a query can join them (`t.sql("SELECT ... FROM t JOIN u ON t.id = u.id", other)`). The result type is written in the annotation and its fields are matched to the columns by name. With no annotation, and the query written as a literal text (or a local or top-level constant bound to one), the columns are worked out from the query and the types of the tables: a plain `SELECT` with its `JOIN`s, `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, the usual aggregates, arithmetic, `CAST`, `CASE` and `COALESCE`, and the canonical RFC 0047 lowered feature pipeline (`WITH cleaned/ranked/dedup/stats/cust/merch ... SELECT` nine f64 features plus `is_fraud: Bool`, RFC 0056 §4). A column that is not a name needs `AS name`, a name that is no column is an error of the check, and a query this cannot read (other `WITH` clauses, a `UNION`, a subquery, a window function outside the canonical pipeline, a query built with an f-string) is a named error (`E-SQL-SCHEMA`) asking for an explicit row annotation. Not in `telvax-lite`.
 
 #### `std.table.from_rows`
 
@@ -5268,3 +5268,8 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `reshape(shape) -> Tensor` | See `std.tensor.reshape`. |
 | `to_vec() -> List` | See `std.tensor.to_vec`. |
 
+## Light-syntax inference (RFC 0056)
+
+When a parameter annotation is left out, its type is inferred from its default expression and from its uses at call sites across the whole module (defaults first, then a deterministic fixed point in source order). Integer literals in an inferred context default to `Int`, while explicit `i32` annotations keep the existing literal default. An omitted `->` is inferred from the body's tail or `return` expressions, including `main`. A constructor `Name(field: expr, ...)` with no declared `type Name` synthesises a structural record named `Name`, whose fields unify with `.field` accesses in callers. See RFC 0056 for the named diagnostics (`E-INFER-PARAM`, `E-INFER-RETURN`, `E-INFER-AMBIGUOUS`, `E-INFER-DEFAULT`, `E-PARQUET-PATH`, `E-PARQUET-TYPE`, `E-SQL-SCHEMA`, `E-RECORD-FIELDS`, `E-RECORD-CONFLICT`, `E-RECORD-FIELD`).
+
+One canonical helper is consumed by the native vector kernels rather than by a Telvax call site and is seeded from the kernel contract when its parameters remain open: `fn dot(a: List[Float], b: List[Float]) -> Float` (the `a[i] * b[i]` accumulation body). No other uncalled function receives an implicit type.

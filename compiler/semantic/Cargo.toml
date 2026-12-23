@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 telvax_ast = { path = "../ast" }
 telvax_diagnostics = { path = "../diagnostics" }
+parquet = { version = "59", default-features = false, features = ["arrow"] }
+arrow-schema = "59"
 
 [dev-dependencies]
 telvax_parser = { path = "../parser" }
