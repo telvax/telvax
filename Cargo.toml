@@ -57,7 +57,8 @@ debug = "line-tables-only"
 # debug assertions off: typed Parquet ingestion is decode-bound and benefits strongly, while
 # these third-party crates are cached across incremental workspace builds.
 [profile.dev.package.telvax_runtime]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.parquet]
 opt-level = 3
@@ -137,6 +138,48 @@ opt-level = 3
 debug-assertions = false
 
 [profile.dev.package.zlib-rs]
+opt-level = 3
+debug-assertions = false
+
+# Optimise the compiler frontend and CLI in dev builds too: `telvax run` parses, type-checks
+# and compiles the program before the first statement executes, so unoptimised frontend code
+# showed up as ~0.115 s of unaccounted startup/setup in the small benchmark. These crates
+# are cached across incremental runtime/test builds.
+[profile.dev.package.telvax_cli]
+opt-level = 3
+
+[profile.dev.package.telvax_hir]
+opt-level = 3
+
+[profile.dev.package.telvax_parser]
+opt-level = 3
+
+[profile.dev.package.telvax_lexer]
+opt-level = 3
+
+[profile.dev.package.telvax_modules]
+opt-level = 3
+
+[profile.dev.package.telvax_pkg]
+opt-level = 3
+
+[profile.dev.package.telvax_diagnostics]
+opt-level = 3
+
+# SHA-256, float formatting and hex encoding sit outside the benchmark's timed stages.
+[profile.dev.package.sha2]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.ryu]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.itoa]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.hex]
 opt-level = 3
 debug-assertions = false
 

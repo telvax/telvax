@@ -548,7 +548,9 @@ fn lower_loaded(
 
 /// Loads `file` with its modules and the dependencies of its project (if it has a `telvax.toml`),
 /// then type-checks everything. Errors from any file are printed against that file.
-pub fn check_project(file: &str) -> Result<Checked, CliError> {
+fn check_source(
+    file: &str,
+) -> Result<(telvax_hir::hir::Program, telvax_modules::Loaded), CliError> {
     let path = Path::new(file);
     let project = telvax_pkg::Project::discover(path).or_else(failed)?;
     let deps = match &project {
@@ -558,6 +560,18 @@ pub fn check_project(file: &str) -> Result<Checked, CliError> {
     let edition = edition_of(project.as_ref());
     let loaded = telvax_modules::load(path, &deps).or_else(failed)?;
     let (hir, _) = lower_loaded(&loaded, edition)?;
+    Ok((hir, loaded))
+}
+
+pub fn check_project(file: &str) -> Result<Checked, CliError> {
+    let (hir, loaded) = check_source(file)?;
+    let path = Path::new(file);
+    let project = telvax_pkg::Project::discover(path).or_else(failed)?;
+    let deps = match &project {
+        Some(project) => project.dependency_packages().or_else(failed)?,
+        None => Vec::new(),
+    };
+    let edition = edition_of(project.as_ref());
     let mut bundle = bundle::Bundle::new(file, &loaded, &deps);
     bundle.edition = Some(edition.name().to_string());
     bundle.data = embed_files(path, &loaded)?;
@@ -1274,9 +1288,18 @@ fn fixture(
 }
 
 fn run(file: &str, func: &str, args: &[&str]) -> Result<(), CliError> {
-    let checked = check_project(file)?;
     let usage = RunUsage::of_file(file, func);
-    run_program(checked.hir, &usage, func, args, Some(&checked.bundle))
+    // A plain `telvax run` never needs a deployable image: skip serialising the source bundle
+    // and reading embedded files on the startup path. `--workers` does ship the image.
+    let wants_image = args.iter().any(|a| *a == "--workers")
+        || std::env::var_os("TELVAX_WORKERS").is_some_and(|v| !v.is_empty());
+    if wants_image {
+        let checked = check_project(file)?;
+        run_program(checked.hir, &usage, func, args, Some(&checked.bundle))
+    } else {
+        let (hir, _) = check_source(file)?;
+        run_program(hir, &usage, func, args, None)
+    }
 }
 
 /// What `telvax run` does once the program is checked, and what a binary of `telvax build --bundle` does when it

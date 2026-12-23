@@ -56,6 +56,31 @@ enum F64Env {
 }
 
 impl F64Program {
+    /// A direct Rust loop for the common `x => std.math.round_to(x, k)` expression, avoiding
+    /// per-element bytecode dispatch over ~900k values.
+    pub(crate) fn eval_round_to(&self, xs: &[f64]) -> Option<Result<Vec<f64>, &'static str>> {
+        let [Inst::Elem, Inst::RoundTo(Some(scale))] = self.insts.as_slice() else {
+            return None;
+        };
+        let scale = *scale;
+        let mut out = Vec::with_capacity(xs.len());
+        for &x in xs {
+            let scaled = x * scale;
+            let y = if !x.is_finite() || !scaled.is_finite() {
+                x
+            } else {
+                let rounded = scaled.round_ties_even() / scale;
+                if rounded == 0.0 && x.is_sign_negative() {
+                    -0.0
+                } else {
+                    rounded
+                }
+            };
+            out.push(y);
+        }
+        Some(Ok(out))
+    }
+
     /// Evaluates the compiled expression for one element, using a fixed stack (no heap allocation).
     #[inline]
     pub(crate) fn eval(&self, elem: f64, j: usize) -> Result<f64, &'static str> {
