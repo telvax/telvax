@@ -1026,19 +1026,24 @@ pub(crate) fn call(
             let Value::Vec(items) = &args[0] else {
                 return err("`from_vec` needs a Vec");
             };
-            let mut data = Vec::new();
-            for v in items.snapshot() {
-                data.push(match v {
-                    Value::Float(x) => x,
-                    Value::Int(i) => i as f64,
-                    other => {
-                        return err(format!(
-                            "`from_vec` needs numbers, found {}",
-                            other.type_name()
-                        ));
-                    }
-                });
-            }
+            let data = if let Some(data) = crate::vec_kernel::try_to_f64_vec(&args[0]) {
+                data
+            } else {
+                let mut data = Vec::new();
+                for v in items.snapshot() {
+                    data.push(match v {
+                        Value::Float(x) => x,
+                        Value::Int(i) => i as f64,
+                        other => {
+                            return err(format!(
+                                "`from_vec` needs numbers, found {}",
+                                other.type_name()
+                            ));
+                        }
+                    });
+                }
+                data
+            };
             let unknown = named_shape.iter().filter(|d| d.is_none()).count();
             let shape: Vec<usize> = if unknown == 0 {
                 named_shape.into_iter().flatten().collect()
