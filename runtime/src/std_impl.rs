@@ -923,6 +923,13 @@ pub(crate) fn call_function(
         return crate::vecstore::call(interp, path, &args, result);
     }
     if path.starts_with("std::tensor::") {
+        if path == "std::tensor::standardize"
+            && !args.is_empty()
+            && let Some(r) =
+                crate::vec_kernel::try_standardize_rows(&args[0], args.get(1), args.get(2))
+        {
+            return r;
+        }
         let out = crate::tensor::call(path, &args, result, interp.quantization(), interp.device())?;
         crate::autograd::record(&interp.autograd, path, &args, &out)?;
         return Ok(out);

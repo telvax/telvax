@@ -3030,6 +3030,76 @@ fn tensor_layer_norm(args: &[Ty]) -> Result<Ty, String> {
     tensor_norm(args, "std.tensor.layer_norm", 5)
 }
 
+/// `std.tensor.standardize(x, mu?, sd?) -> (x', mu, sd)` (RFC 0055 §1).
+fn tensor_standardize(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    let shape = match want_tensor_rank(args, 0, 2)? {
+        Some(t) => t,
+        None => return Ok(Ty::Unknown),
+    };
+    let elem = match &args[0] {
+        Ty::Tensor { elem, .. } => (**elem).clone(),
+        _ => Ty::Unknown,
+    };
+    if !(matches!(&elem, Ty::Prim(Prim::F64))
+        || matches!(&elem, Ty::FloatVar(_) | Ty::Unknown | Ty::Never))
+    {
+        return Err(format!(
+            "std.tensor.standardize: argument 1 must be a Float tensor, found `{elem}`"
+        ));
+    }
+    let cols = shape.get(1).cloned().unwrap_or(Dim::Named("D".into()));
+    let mut stats = Vec::new();
+    for i in 1..args.len() {
+        let ss = match want_tensor_rank(args, i, 1)? {
+            Some(t) => t,
+            None => {
+                stats.push(Ty::Tensor {
+                    elem: Box::new(Ty::Prim(Prim::F64)),
+                    shape: vec![cols.clone()],
+                });
+                continue;
+            }
+        };
+        let se = match &args[i] {
+            Ty::Tensor { elem, .. } => (**elem).clone(),
+            _ => Ty::Unknown,
+        };
+        if !(matches!(&se, Ty::Prim(Prim::F64))
+            || matches!(&se, Ty::FloatVar(_) | Ty::Unknown | Ty::Never))
+        {
+            return Err(format!(
+                "std.tensor.standardize: argument {} must be a Float tensor, found `{se}`",
+                i + 1
+            ));
+        }
+        if let (Dim::Lit(a), Dim::Lit(b)) = (&cols, ss.first().unwrap_or(&cols))
+            && a != b
+        {
+            return Err(format!(
+                "std.tensor.standardize: argument {} has {} column(s), expected {}",
+                i + 1,
+                b,
+                a
+            ));
+        }
+        stats.push(args[i].clone());
+    }
+    while stats.len() < 2 {
+        stats.push(Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::F64)),
+            shape: vec![cols.clone()],
+        });
+    }
+    Ok(Ty::Tuple(vec![
+        args[0].clone(),
+        stats[0].clone(),
+        stats[1].clone(),
+    ]))
+}
+
 fn tensor_softmax(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=3).contains(&args.len()) {
         return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
@@ -6751,6 +6821,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::tensor::gelu", sig(tensor_gelu)),
     ("std::tensor::rms_norm", sig(tensor_rms_norm)),
     ("std::tensor::layer_norm", sig(tensor_layer_norm)),
+    ("std::tensor::standardize", sig(tensor_standardize)),
     ("std::tensor::sin", sig(tensor_sin_cos)),
     ("std::tensor::cos", sig(tensor_sin_cos)),
     ("std::tensor::concat", sig(tensor_concat)),

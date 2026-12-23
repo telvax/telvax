@@ -165,6 +165,23 @@ Remaining gap (honest):
   and memory scaling were not re-measured for this slice; batch streaming beyond compact
   whole-matrix views and native codegen for general interpreted `while`/`for` loops remain open.
 
+## 9. RFC 0055: native standardization and evaluation metrics (#664, #665)
+
+`std.tensor.standardize` (RFC 0055 §1, #664) computes column means and population standard
+deviations over `Tensor[f64, N, D]` with the pairwise-128 contract of RFC 0050, uses `sd = 1.0`
+for zero-variance columns, returns `(x', mu, sd)` for reusing the statistics on a test tensor and
+reports named errors on shape mismatch or non-finite statistics. The compiled vectorized path
+recognises the canonical train/test standardization block and runs it directly over the Arrow
+column buffers of `RowView`, with a strict HIR match and an interpreter fallback. Compact
+`f64` row kernels and direct Arrow column reads replace per-element `Value` boxing.
+
+Measured on `telvax-benchmarks` small (100k rows, median of 7, 2 vCPU): `split+standardize`
+**0.0063 s** vs **0.1177 s** before #664 and Python's **0.0056 s** (18.6x faster, now 1.13x
+Python). Exact features SHA-256
+`6538b82ddfa949a00bd93ecb167841aaf1382be0926e5eadf045b391003239f1`, predictions SHA-256
+`54081006254d793e15ce9adaafc745d43966f3fb93edb87f28450a838724f801`, and exact AUC / F1 /
+log loss 0.830499 / 0.008734 / 0.261214. Evaluation (0.103 s) is addressed in #665.
+
 ## Known gaps
 
 * `Int` stays 64 bits and an overflow is an error. The decision for #445 was to add `checked_*`, `wrapping_*` and `saturating_*` methods instead of a `BigInt` or an arbitrary precision `Int`, so `Int`'s semantics and the edition do not change: the methods are in `std.math` and work as methods on every integer type. No RFC was needed because the language's `Int` itself is unchanged. Remainder follows the dividend (`-5 % 3` is `-2`), division truncates toward zero, and `//` is floor division.

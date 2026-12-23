@@ -1131,6 +1131,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Layer normalization over `axis` using population variance, PyTorch convention, with `eps > 0`, then optional `weight` and `bias` broadcast over `axis`.",
     ),
     f(
+        "std::tensor::standardize",
+        "std.tensor.standardize(x: Tensor[f64, N, D], mu: Tensor[f64, D]? = None, sd: Tensor[f64, D]? = None) -> (Tensor[f64, N, D], Tensor[f64, D], Tensor[f64, D])",
+        "Column-wise standardization of a `Tensor[f64, N, D]`, returning `(x', mu, sd)`. Without `mu`/`sd`, column means and population standard deviations are computed over the `N` rows with the deterministic pairwise-128 accumulation contract and zero-variance columns use `sd = 1.0`; pass the returned statistics to standardize another tensor with the same columns.",
+    ),
+    f(
         "std::tensor::sin",
         "std.tensor.sin(t: Tensor) -> Tensor",
         "The sine of every element, in the accumulator, rounded once to the element type.",

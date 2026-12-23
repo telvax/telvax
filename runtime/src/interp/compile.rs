@@ -48,14 +48,26 @@ fn block(it: &Interp, b: &hir::Block) -> Code {
         Let(LocalId, Code),
         Expr(Code),
     }
-    let steps: Vec<Step> = b
-        .stmts
-        .iter()
-        .map(|s| match s {
-            hir::Stmt::Let { local, init } => Step::Let(local.id, expr(it, init)),
-            hir::Stmt::Expr(e) => Step::Expr(expr(it, e)),
-        })
-        .collect();
+    let mut steps = Vec::new();
+    let mut i = 0;
+    while i < b.stmts.len() {
+        if let Some((len, plan)) = super::native_loops::split_scale_plan(&b.stmts[i..]) {
+            let fallback = block_stmts(it, &b.stmts[i..i + len]);
+            steps.push(Step::Expr(Box::new(
+                move |it, ctx| match super::native_loops::run_split_scale(&plan, it, ctx) {
+                    Some(result) => result.map(|()| Value::Unit),
+                    None => fallback(it, ctx),
+                },
+            )));
+            i += len;
+        } else {
+            steps.push(match &b.stmts[i] {
+                hir::Stmt::Let { local, init } => Step::Let(local.id, expr(it, init)),
+                hir::Stmt::Expr(e) => Step::Expr(expr(it, e)),
+            });
+            i += 1;
+        }
+    }
     let tail = b.tail.as_ref().map(|t| expr(it, t));
     Box::new(move |it, ctx| {
         for s in &steps {
@@ -73,6 +85,35 @@ fn block(it: &Interp, b: &hir::Block) -> Code {
             Some(t) => t(it, ctx),
             None => Ok(Value::Unit),
         }
+    })
+}
+
+/// Compiles a slice of statements without fusion, used as the fallback of a native block plan.
+fn block_stmts(it: &Interp, stmts: &[hir::Stmt]) -> Code {
+    enum Step {
+        Let(LocalId, Code),
+        Expr(Code),
+    }
+    let steps: Vec<Step> = stmts
+        .iter()
+        .map(|s| match s {
+            hir::Stmt::Let { local, init } => Step::Let(local.id, expr(it, init)),
+            hir::Stmt::Expr(e) => Step::Expr(expr(it, e)),
+        })
+        .collect();
+    Box::new(move |it, ctx| {
+        for s in &steps {
+            match s {
+                Step::Let(id, init) => {
+                    let v = init(it, ctx)?;
+                    ctx.env.insert(*id, v);
+                }
+                Step::Expr(e) => {
+                    e(it, ctx)?;
+                }
+            }
+        }
+        Ok(Value::Unit)
     })
 }
 
@@ -299,7 +340,19 @@ pub(super) fn expr(it: &Interp, e: &hir::Expr) -> Code {
                 plain
             }
         }
-        ExprKind::For { var, iter, body } => looping(it, var.id, iter, body),
+        ExprKind::For { var, iter, body } => {
+            let plain = looping(it, var.id, iter, body);
+            if let Some(plan) = super::native_loops::standardize_plan(e) {
+                Box::new(move |it, ctx| {
+                    match super::native_loops::run_standardize_loop(&plan, it, ctx) {
+                        Some(result) => result.map(|()| Value::Unit),
+                        None => plain(it, ctx),
+                    }
+                })
+            } else {
+                plain
+            }
+        }
         ExprKind::Index { base, index } => indexing(it, base, index),
         ExprKind::Call { callee, args } => call(it, e, callee, args),
         ExprKind::Closure { params, body } => {

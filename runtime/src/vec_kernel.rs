@@ -132,64 +132,65 @@ pub(super) enum Bind {
     Enumerated,
 }
 
-/// Column kinds that can be read directly from an Arrow buffer into a scalar.
-#[derive(Clone, Copy)]
-enum ColKind {
-    F64,
-    I64,
-    Bool,
+/// Arrow column downcast once when a compiled closure is built, so each row read is a direct
+/// typed array access with no dynamic type check per element.
+#[derive(Clone)]
+enum CompiledCol {
+    F64(Arc<arrow::array::Float64Array>),
+    I64(Arc<arrow::array::Int64Array>),
+    Bool(Arc<arrow::array::BooleanArray>),
+}
+
+fn compile_col(array: &ArrayRef) -> Option<CompiledCol> {
+    use arrow::array::{BooleanArray, Float64Array, Int64Array};
+    use arrow::datatypes::DataType;
+    match array.data_type() {
+        DataType::Float64 => Some(CompiledCol::F64(Arc::new(
+            array.as_any().downcast_ref::<Float64Array>()?.clone(),
+        ))),
+        DataType::Int64 => Some(CompiledCol::I64(Arc::new(
+            array.as_any().downcast_ref::<Int64Array>()?.clone(),
+        ))),
+        DataType::Boolean => Some(CompiledCol::Bool(Arc::new(
+            array.as_any().downcast_ref::<BooleanArray>()?.clone(),
+        ))),
+        _ => None,
+    }
 }
 
 /// Reads an Arrow cell without constructing a `StructVal` or a `Value` for the whole row.
-fn read_col(array: &ArrayRef, kind: ColKind, row: usize) -> Result<Scalar, String> {
-    use arrow::array::{BooleanArray, Float64Array, Int64Array};
-    if row >= array.len() {
+fn read_col(array: &CompiledCol, row: usize) -> Result<Scalar, String> {
+    use CompiledCol::{Bool, F64, I64};
+    let len = match array {
+        F64(a) => a.len(),
+        I64(a) => a.len(),
+        Bool(a) => a.len(),
+    };
+    if row >= len {
         return Err(format!(
             "index out of bounds: the length is {} but the index is {row}",
-            array.len()
+            len
         ));
     }
-    match kind {
-        ColKind::F64 => {
-            let a = array
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .ok_or_else(|| "expected a Float column".to_string())?;
+    match array {
+        F64(a) => {
             if a.is_null(row) {
                 return Err("null in a non-nullable Float column".to_string());
             }
             Ok(Scalar::F(a.value(row)))
         }
-        ColKind::I64 => {
-            let a = array
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| "expected an Int column".to_string())?;
+        I64(a) => {
             if a.is_null(row) {
                 return Err("null in a non-nullable Int column".to_string());
             }
             Ok(Scalar::I(a.value(row)))
         }
-        ColKind::Bool => {
-            let a = array
-                .as_any()
-                .downcast_ref::<BooleanArray>()
-                .ok_or_else(|| "expected a Bool column".to_string())?;
+        Bool(a) => {
             if a.is_null(row) {
                 return Err("null in a non-nullable Bool column".to_string());
             }
             Ok(Scalar::B(a.value(row)))
         }
-    }
-}
-
-fn col_kind(array: &ArrayRef) -> Option<ColKind> {
-    use arrow::datatypes::DataType;
-    match array.data_type() {
-        DataType::Float64 => Some(ColKind::F64),
-        DataType::Int64 => Some(ColKind::I64),
-        DataType::Boolean => Some(ColKind::Bool),
-        _ => None,
     }
 }
 
@@ -412,19 +413,17 @@ impl Compiler<'_, '_> {
                     && let Some(Bind::Env(env_idx)) = self.binding(*id)
                 {
                     let idx_code = self.compile(index)?;
-                    let (array, kind) = match &self.env[env_idx] {
+                    let array = match &self.env[env_idx] {
                         EnvVal::RowView(t) => {
                             let idx = t.batch.schema().index_of(name).ok()?;
-                            let array = t.batch.column(idx).clone();
-                            let kind = col_kind(&array)?;
-                            (array, kind)
+                            compile_col(&t.batch.column(idx))?
                         }
                         _ => return None,
                     };
                     return Some(Box::new(move |f| {
                         let row = idx_code(f)?.as_i64().ok_or("row index must be an Int")?;
                         let row = usize::try_from(row).map_err(|_| "negative row index")?;
-                        read_col(&array, kind, row)
+                        read_col(&array, row)
                     }));
                 }
                 // `e.field` on a struct literal in the body.
@@ -815,9 +814,26 @@ fn execute_map(
         && inner_params.len() == 1
         && matches!(kind, InputKind::F64Rows)
     {
-        // Bytecode-compiled f64 expression: one tight Rust loop over the row matrix.
         let mut f64_bindings = outer_bindings(c);
         f64_bindings.push((inner_params[0].id, Bind::Enumerated));
+        // Canonical `(e.1 - mu[e.0]) / sd[e.0]` standardization: direct slice loop over the
+        // compact row matrix, with no bytecode dispatch per element.
+        if let InputRef::F64Rows { data, width } = input_ref
+            && width != 0
+            && data.len() == n * width
+            && let Some((mu, sd)) = row_standardize_stats(inner_body, env, &f64_bindings)
+            && mu.len() >= width
+            && sd.len() >= width
+        {
+            let mut out = Vec::with_capacity(n * width);
+            for row in data.chunks_exact(width) {
+                for j in 0..width {
+                    out.push((row[j] - mu[j]) / sd[j]);
+                }
+            }
+            return Some(Ok(Value::f64_rows(out, width)));
+        }
+        // Bytecode-compiled f64 expression: one tight Rust loop over the row matrix.
         if let Some(prog) = super::f64_expr::compile_f64(inner_body, env, f64_bindings) {
             let InputRef::F64Rows { data, width } = input_ref else {
                 unreachable!()
@@ -875,6 +891,53 @@ fn execute_map(
         input_kind: kind,
         bindings,
     };
+
+    // `i => [rows[i].a, rows[i].b, ...]` over `range(0, n)` and an Arrow-backed row view:
+    // read the typed column buffers directly into a compact row matrix.
+    if let InputRef::Range { start, .. } = input_ref
+        && let ExprKind::Array(items) = &c.body.kind
+        && !items.is_empty()
+        && let Some(cols) = items
+            .iter()
+            .map(|e| row_view_field_buf(e, param, env, &outer_bindings(c)))
+            .collect::<Option<Vec<_>>>()
+    {
+        let width = cols.len();
+        let len = cols[0].len;
+        let mut out = Vec::with_capacity(n * width);
+        for i in 0..n {
+            let Some(row_i) = start.checked_add(i as i64) else {
+                return Some(Err(to_err("integer overflow".to_string())));
+            };
+            let Ok(row) = usize::try_from(row_i) else {
+                return Some(Err(to_err("negative row index".to_string())));
+            };
+            if row >= len {
+                return Some(Err(to_err(format!(
+                    "index out of bounds: the length is {len} but the index is {row}"
+                ))));
+            }
+            for col in &cols {
+                if col.nulls {
+                    match read_col(&col.compiled, row).and_then(scalar_f64) {
+                        Ok(value) => out.push(value),
+                        Err(e) => return Some(Err(to_err(e))),
+                    }
+                } else {
+                    match &col.compiled {
+                        CompiledCol::F64(a) => out.push(a.value(row)),
+                        CompiledCol::I64(a) => out.push(a.value(row) as f64),
+                        CompiledCol::Bool(_) => {
+                            return Some(Err(to_err(
+                                "numeric vector kernel needs Float".to_string(),
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        return Some(Ok(Value::f64_rows(out, width)));
+    }
 
     // `row => [expr_1, ..., expr_k]` over any input: build a compact f64 row matrix.
     if let ExprKind::Array(items) = &c.body.kind
@@ -1001,6 +1064,133 @@ fn execute_map(
     None
 }
 
+/// Recognises `rows[i].field` where `rows` is a captured Arrow row view and `i` is the map
+/// parameter, returning the typed column reader resolved once for the whole loop.
+fn row_view_field_col(
+    e: &hir::Expr,
+    param: LocalId,
+    env: &[EnvVal],
+    bindings: &[(LocalId, Bind)],
+) -> Option<CompiledCol> {
+    let ExprKind::Field { base, name } = &e.kind else {
+        return None;
+    };
+    let ExprKind::Index { base: rows, index } = &base.kind else {
+        return None;
+    };
+    let ExprKind::Local(rows_id) = &rows.kind else {
+        return None;
+    };
+    if local_id(index) != Some(param) {
+        return None;
+    }
+    let Bind::Env(idx) = bindings.iter().rev().find(|(k, _)| *k == *rows_id)?.1 else {
+        return None;
+    };
+    let EnvVal::RowView(t) = &env[idx] else {
+        return None;
+    };
+    let col = t.batch.schema().index_of(name).ok()?;
+    compile_col(&t.batch.column(col))
+}
+
+fn local_id(e: &hir::Expr) -> Option<LocalId> {
+    match &e.kind {
+        ExprKind::Local(id) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Recognises `(e.1 - mu[e.0]) / sd[e.0]` over `std.iter.enumerate(row)` and returns the
+/// captured `mu` and `sd` numeric buffers.
+fn row_standardize_stats<'a>(
+    e: &hir::Expr,
+    env: &'a [EnvVal],
+    bindings: &[(LocalId, Bind)],
+) -> Option<(&'a [f64], &'a [f64])> {
+    let ExprKind::Binary {
+        op: BinOp::Div,
+        lhs,
+        rhs,
+    } = &e.kind
+    else {
+        return None;
+    };
+    let sd_id = stats_index_id(rhs)?;
+    let ExprKind::Binary {
+        op: BinOp::Sub,
+        lhs: elem,
+        rhs: mu_index,
+    } = &lhs.kind
+    else {
+        return None;
+    };
+    let ExprKind::Field { name, .. } = &elem.kind else {
+        return None;
+    };
+    if name != "1" {
+        return None;
+    }
+    let mu_id = stats_index_id(mu_index)?;
+    let buf = |id: LocalId| -> Option<&'a [f64]> {
+        let Bind::Env(idx) = bindings.iter().rev().find(|(k, _)| *k == id)?.1 else {
+            return None;
+        };
+        match &env[idx] {
+            EnvVal::F64(xs) => Some(xs),
+            EnvVal::F64Rows { data, .. } => Some(data),
+            _ => None,
+        }
+    };
+    Some((buf(mu_id)?, buf(sd_id)?))
+}
+
+/// `stats[e.0]`, returning the captured `stats` local id.
+fn stats_index_id(e: &hir::Expr) -> Option<LocalId> {
+    let ExprKind::Index { base, index } = &e.kind else {
+        return None;
+    };
+    let ExprKind::Field { name, .. } = &index.kind else {
+        return None;
+    };
+    if name != "0" {
+        return None;
+    }
+    local_id(base)
+}
+
+/// A captured Arrow column plus its length and whether it has any nulls, so the common
+/// null-free case needs no per-element null check or dynamic downcast.
+struct FastCol {
+    compiled: CompiledCol,
+    len: usize,
+    nulls: bool,
+}
+
+fn row_view_field_buf(
+    e: &hir::Expr,
+    param: LocalId,
+    env: &[EnvVal],
+    bindings: &[(LocalId, Bind)],
+) -> Option<FastCol> {
+    let compiled = row_view_field_col(e, param, env, bindings)?;
+    let len = match &compiled {
+        CompiledCol::F64(a) => a.len(),
+        CompiledCol::I64(a) => a.len(),
+        CompiledCol::Bool(a) => a.len(),
+    };
+    let nulls = match &compiled {
+        CompiledCol::F64(a) => a.null_count() > 0,
+        CompiledCol::I64(a) => a.null_count() > 0,
+        CompiledCol::Bool(a) => a.null_count() > 0,
+    };
+    Some(FastCol {
+        compiled,
+        len,
+        nulls,
+    })
+}
+
 /// Compiles a closure body that maps each element of `items` to a compact numeric result.
 ///
 /// Returns `None` when the closure is outside the vectorized subset.
@@ -1116,5 +1306,75 @@ pub fn try_to_f64_vec(v: &Value) -> Option<Vec<f64>> {
         VecStorageRef::I64(xs) => Some(xs.iter().map(|x| *x as f64).collect()),
         VecStorageRef::I64Range { start, end } => Some((start..end).map(|i| i as f64).collect()),
         _ => None,
+    })
+}
+
+/// Native standardization over a compact `F64Rows` matrix, returning `(x', mu, sd)` as compact
+/// `VecVal`s (RFC 0055 §1 and §3). Returns `None` when the input is not a compact row matrix,
+/// so the tensor or interpreted path handles it unchanged.
+pub fn try_standardize_rows(
+    rows: &Value,
+    mu: Option<&Value>,
+    sd: Option<&Value>,
+) -> Option<Result<Value, RuntimeError>> {
+    fn compact_f64(v: &Value) -> Option<Vec<f64>> {
+        let Value::Vec(vec) = v else { return None };
+        vec.with_storage(|s| match s {
+            VecStorageRef::F64(xs) => Some(xs.to_vec()),
+            VecStorageRef::Boxed(xs) if xs.iter().all(|x| matches!(x, Value::Float(_))) => Some(
+                xs.iter()
+                    .map(|x| match x {
+                        Value::Float(f) => *f,
+                        _ => unreachable!(),
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+    let Value::Vec(v) = rows else { return None };
+    v.with_storage(|s| {
+        let VecStorageRef::F64Rows { data, width } = s else {
+            return None;
+        };
+        let n = if width == 0 { 0 } else { data.len() / width };
+        let (mu, sd) = match (mu, sd) {
+            (Some(m), Some(d)) => {
+                let (Some(m), Some(d)) = (compact_f64(m), compact_f64(d)) else {
+                    return None;
+                };
+                (m, d)
+            }
+            (m, d) => {
+                let computed = match crate::native_stats::column_stats(data, n, width) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(RuntimeError::new(e))),
+                };
+                let mu = match m {
+                    Some(m) => match compact_f64(m) {
+                        Some(xs) => xs,
+                        None => return None,
+                    },
+                    None => computed.0,
+                };
+                let sd = match d {
+                    Some(d) => match compact_f64(d) {
+                        Some(xs) => xs,
+                        None => return None,
+                    },
+                    None => computed.1,
+                };
+                (mu, sd)
+            }
+        };
+        let out = match crate::native_stats::apply_stats(data, n, width, &mu, &sd) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(RuntimeError::new(e))),
+        };
+        Some(Ok(Value::Tuple(Arc::new(vec![
+            Value::f64_rows(out, width),
+            Value::f64_vec(mu),
+            Value::f64_vec(sd),
+        ]))))
     })
 }

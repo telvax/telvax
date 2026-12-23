@@ -367,6 +367,8 @@
 {"key": "fn.std::tensor::rms_norm", "en": "Root-mean-square normalization over `axis`: `rms = sqrt(sum_acc(x^2, axis)/n + eps)` and `y = (x_acc / rms) * weight_acc`, with `eps > 0`. `weight` broadcasts over the reduced axis.", "hash": "6456515551e60f15"},
 {"md": "\n\n#### `std.tensor.layer_norm`\n\n```text\nstd.tensor.layer_norm(t: Tensor[d, dims], eps: Float, axis: Int = -1, weight: Tensor[d, dims]? = None, bias: Tensor[d, dims]? = None) -> Tensor[d, dims]\n```\n\n"},
 {"key": "fn.std::tensor::layer_norm", "en": "Layer normalization over `axis` using population variance, PyTorch convention, with `eps > 0`, then optional `weight` and `bias` broadcast over `axis`.", "hash": "1cd6e1f59bef5269"},
+{"md": "\n\n#### `std.tensor.standardize`\n\n```text\nstd.tensor.standardize(x: Tensor[f64, N, D], mu: Tensor[f64, D]? = None, sd: Tensor[f64, D]? = None) -> (Tensor[f64, N, D], Tensor[f64, D], Tensor[f64, D])\n```\n\n"},
+{"key": "fn.std::tensor::standardize", "en": "Column-wise standardization of a `Tensor[f64, N, D]`, returning `(x', mu, sd)`. Without `mu`/`sd`, column means and population standard deviations are computed over the `N` rows with the deterministic pairwise-128 accumulation contract and zero-variance columns use `sd = 1.0`; pass the returned statistics to standardize another tensor with the same columns.", "hash": "bb64e27f3b3ca8e4"},
 {"md": "\n\n#### `std.tensor.sin`\n\n```text\nstd.tensor.sin(t: Tensor) -> Tensor\n```\n\n"},
 {"key": "fn.std::tensor::sin", "en": "The sine of every element, in the accumulator, rounded once to the element type.", "hash": "079fd10fb2dcafa3"},
 {"md": "\n\n#### `std.tensor.cos`\n\n```text\nstd.tensor.cos(t: Tensor) -> Tensor\n```\n\n"},
