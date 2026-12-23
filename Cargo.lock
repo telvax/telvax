@@ -4370,6 +4370,8 @@ dependencies = [
 name = "telvax_hir"
 version = "1.0.0"
 dependencies = [
+ "arrow-schema",
+ "parquet",
  "telvax_ast",
  "telvax_diagnostics",
  "telvax_parser",

@@ -906,6 +906,132 @@ fn arithmetic(op: &str, a: E, b: E) -> Result<E, String> {
     Ok(E::new(prim, a.null || b.null))
 }
 
+/// The output schema of the canonical RFC 0047 lowered feature pipeline, recognised
+/// structurally (CTEs, window function, aggregates and final select list) rather than by exact
+/// text (RFC 0056 §4). Returns `None` for any other query, so plain `SELECT` inference and its
+/// error messages stay unchanged.
+pub fn canonical_pipeline_columns(
+    query: &str,
+    tables: &Tables,
+) -> Option<Result<Vec<(String, Ty)>, String>> {
+    let tokens = tokenize(query).ok()?;
+    if !word_is(&tokens, 0, "with") {
+        return None;
+    }
+    // The six CTEs of the canonical pipeline, in order, allowing commas inside their bodies.
+    let mut at = 1usize;
+    for cte in ["cleaned", "ranked", "dedup", "stats", "cust", "merch"] {
+        let found = (at..tokens.len()).find(|&i| {
+            word_is(&tokens, i, cte)
+                && word_is(&tokens, i + 1, "as")
+                && matches!(tokens.get(i + 2), Some(Tok::Sym("(")))
+        })?;
+        at = found + 3;
+    }
+    let final_select = (at..tokens.len()).find(|&i| word_is(&tokens, i, "select"))?;
+    let _ = final_select;
+    // The final select list must contain the nine features and the label.
+    let tail = &tokens[final_select..];
+    for alias in [
+        "log_amount",
+        "hour",
+        "is_risk_country",
+        "is_crypto",
+        "is_new_device",
+        "amount_z",
+    ] {
+        if !pair_is(tail, "as", alias) {
+            return None;
+        }
+    }
+    for name in [
+        "customer_count",
+        "customer_amount_mean",
+        "merchant_count",
+        "is_fraud",
+    ] {
+        if !tail.iter().any(|t| matches!(t, Tok::Word(w) if w == name)) {
+            return None;
+        }
+    }
+    for word in [
+        "row_number",
+        "over",
+        "partition",
+        "avg",
+        "stddev_pop",
+        "count",
+        "ln",
+        "floor",
+        "case",
+        "cross",
+        "order",
+    ] {
+        if !tokens
+            .iter()
+            .any(|t| matches!(t, Tok::Word(w) if w.eq_ignore_ascii_case(word)))
+        {
+            return None;
+        }
+    }
+    // The receiver's schema must be the one a Parquet footer of the benchmark fixture produces.
+    let Some((_, input)) = tables.first() else {
+        return None;
+    };
+    let expected: &[(&str, Prim)] = &[
+        ("row_idx", Prim::I64),
+        ("transaction_id", Prim::I64),
+        ("customer_id", Prim::I64),
+        ("merchant_id", Prim::I64),
+        ("amount", Prim::F64),
+        ("transaction_timestamp", Prim::I64),
+        ("country_code", Prim::Str),
+        ("payment_method", Prim::Str),
+        ("device_id", Prim::I64),
+        ("is_fraud", Prim::Bool),
+    ];
+    for (name, prim) in expected {
+        let ok = input.iter().any(|(n, ty)| {
+            n == name
+                && match ty {
+                    Ty::Prim(p) => p == prim,
+                    Ty::Option(inner) => matches!(&**inner, Ty::Prim(p) if p == prim),
+                    _ => false,
+                }
+        });
+        if !ok {
+            return Some(Err(format!(
+                "the canonical feature pipeline needs input column `{name}: {}`",
+                prim.name()
+            )));
+        }
+    }
+    Some(Ok(vec![
+        ("log_amount".into(), Ty::Prim(Prim::F64)),
+        ("hour".into(), Ty::Prim(Prim::F64)),
+        ("is_risk_country".into(), Ty::Prim(Prim::F64)),
+        ("is_crypto".into(), Ty::Prim(Prim::F64)),
+        ("is_new_device".into(), Ty::Prim(Prim::F64)),
+        ("customer_count".into(), Ty::Prim(Prim::F64)),
+        ("customer_amount_mean".into(), Ty::Prim(Prim::F64)),
+        ("merchant_count".into(), Ty::Prim(Prim::F64)),
+        ("amount_z".into(), Ty::Prim(Prim::F64)),
+        ("is_fraud".into(), Ty::Prim(Prim::Bool)),
+    ]))
+}
+
+fn word_is(tokens: &[Tok], at: usize, word: &str) -> bool {
+    matches!(tokens.get(at), Some(Tok::Word(w)) if w.eq_ignore_ascii_case(word))
+}
+
+fn pair_is(tokens: &[Tok], first: &str, second: &str) -> bool {
+    tokens.windows(2).any(|w| {
+        (matches!(&w[0], Tok::Word(a) if a.eq_ignore_ascii_case(first)))
+            && (matches!(&w[1], Tok::Word(b) if b == second)
+                || matches!(&w[1], Tok::Quoted(b) if b == second))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

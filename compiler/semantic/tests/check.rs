@@ -346,12 +346,32 @@ type A:
 "#,
         "declared twice",
     );
-    assert_err(
-        r#"
-fn f():
+    // RFC 0056 §5: an undeclared constructor tag synthesizes a structural record.
+    let (hir, errs) = check(
+        "fn f():
     Q(a: 1)
+",
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert!(hir.structs.iter().any(|s| s.name == "Q"));
+    assert_err(
+        "fn f():
+    Q(a: 1, a: 2)
+",
+        "E-RECORD-FIELDS: duplicate field `a` in structural record `Q`",
+    );
+    assert_err(
+        "fn f():
+    Q(a: 1).b
+",
+        "E-RECORD-FIELD: field `b` not found on structural record",
+    );
+    assert_err(
+        r#"fn f():
+    Q(a: 1)
+    Q(a: "x")
 "#,
-        "cannot find type `Q`",
+        "E-RECORD-CONFLICT: structural record `Q` conflicts",
     );
 }
 

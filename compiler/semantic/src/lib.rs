@@ -5,6 +5,7 @@ pub mod coverage;
 mod csv_infer;
 pub mod hir;
 mod named;
+mod parquet_infer;
 mod sql_infer;
 pub mod stdlib;
 pub mod stdlib_docs;
