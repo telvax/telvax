@@ -51,9 +51,52 @@ todo = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
-# Release binaries are built with `--profile dist`: full LTO takes more than twice as long as thin
-# LTO to link and makes the binary about 11% smaller. The release keeps it on Linux and uses thin LTO on macOS and
-# Windows, where it measured 2.5 to 3 times faster (#227).
+# Optimize the runtime's compiled vectorized numeric kernels and the Parquet/Arrow decoders
+# in dev builds (where the benchmark binary is built), without paying the full DataFusion
+# optimization cost on every incremental test build.
+[profile.dev.package.telvax_runtime]
+opt-level = 2
+
+[profile.dev.package.parquet]
+opt-level = 2
+
+[profile.dev.package.arrow]
+opt-level = 2
+
+[profile.dev.package.arrow-array]
+opt-level = 2
+
+[profile.dev.package.arrow-data]
+opt-level = 2
+
+[profile.dev.package.arrow-select]
+opt-level = 2
+
+[profile.dev.package.arrow-cast]
+opt-level = 2
+
+[profile.dev.package.arrow-buffer]
+opt-level = 2
+
+
+[profile.dev.package.snap]
+opt-level = 2
+
+[profile.dev.package.brotli]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.zstd]
+opt-level = 2
+
+[profile.dev.package.zstd-safe]
+opt-level = 2
+
+[profile.dev.package.lz4_flex]
+opt-level = 2
+
 [profile.dist]
 inherits = "release"
 lto = "fat"

@@ -155,6 +155,9 @@ pub fn from_floats(v: &crate::value::Value) -> Result<Vec<u8>, String> {
         Ok(())
     }
 
+    if let Some(res) = crate::vec_kernel::try_from_floats(v) {
+        return res;
+    }
     let mut out = Vec::new();
     match v {
         Value::Tensor(t) => {

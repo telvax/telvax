@@ -111,34 +111,59 @@ M-series laptop. Things that could not be exercised on this hardware are called 
 ## 8. Fraud detection benchmark: RFC 0047 columnar pipeline (issues #631-#637)
 
 Measured on `telvax/telvax-benchmarks` small (100k rows, 2 vCPU / 11 GB server, debug build,
-`TELVAX_BIN` pointing at the built binary):
+`TELVAX_BIN` pointing at the built binary, `scripts/run-one.sh telvax small`). Python's warm
+median is **0.171 s / 253 MB**; the pre-#638 Telvax measurement was **24.080 s / 303.6 MB**
+(stage breakdown: ingestion 0.40 s, features 0.67 s, split+standardize ~16 s, training 0.85 s,
+inference 0.008 s, evaluation+checksums ~1.5 s).
 
-| Stage / metric | Baseline (v1.1.0-rc.2) | After the RFC 0047/0050 slice |
+| Stage / metric | Before RFC 0047 §4 slice | After RFC 0047 §4 slice |
 |---|---:|---:|
-| Features (`std.table.sql`) | 9.022 s | **0.20 s** (0.665 s including `std.table.to_rows`) |
-| Append 100k `Float` via `xs = xs + [float(i)]` | 579 s (O(n^2)) | **0.093 s** (200k = 0.185 s, linear) |
-| Sort 19,827 `Float` keys (`std.iter.sort_by_key`) | 432 s (interpreted `sort_by`) | **0.029 s** |
-| Training | 14.071 s | 0.787 s |
-| Inference | 0.355 s | 0.005 s |
-| Evaluation | 1.073 s | 0.799 s |
-| Total | 40.908 s | **18.957 s** |
-| Peak RSS | 336 MB | **277 MB** |
-| AUC / F1 / log loss | 0.8130 / 0.0000 / 0.1551 | 0.830499 / 0.008734 / 0.261214 (Python parity) |
-| 9-feature SHA-256 | not comparable | exact: `6538b82ddfa949a00bd93ecb167841aaf1382be0926e5eadf045b391003239f1` |
+| Ingestion (`std.table.read_parquet`) | 0.40 s | 0.111 s |
+| Features (`std.table.sql` + `to_rows`) | 0.67 s | 0.044 s |
+| Split + standardize (+ feature SHA) | ~16.0 s | 0.126 s |
+| Training (`std.ml.fit_logistic_sgd`) | 0.85 s | 0.076 s |
+| Inference (`std.ml.predict_logistic_sgd`) | 0.008 s | 0.00060 s (33.1M rows/s) |
+| Evaluation | ~1.5 s | 0.102 s |
+| Total | **24.080 s** | **0.583 s** |
+| Peak RSS | 303.6 MB | **125.0 MB** (-50.6% vs Python's 253 MB) |
+| AUC / F1 / log loss | 0.830499 / 0.008734 / 0.261214 | 0.830499 / 0.008734 / 0.261214 (exact) |
+| 9-feature SHA-256 | exact | exact: `6538b82ddfa949a00bd93ecb167841aaf1382be0926e5eadf045b391003239f1` |
+| Predictions SHA-256 | exact | exact: `54081006254d793e15ce9adaafc745d43966f3fb93edb87f28450a838724f801` |
 
-What landed:
+What landed (RFC 0047 §4, zero-copy columns and native accumulation codegen):
 
-* `std.bytes.from_floats` and `std.math.round_to` (#637, #640): little-endian IEEE-754 f64 bytes from `List[Float]`, nested lists and f64/f32 Arrow-backed tensors with no per-element `Value` boxing, giving exact feature SHA-256 parity with Python/Polars on small.
-* Arrow-native lowering of the RFC 0047 typed feature pipeline in `std.table.sql` (#631, #645): AST-validated CTE/expression subset executed directly over Arrow buffers with order-preserving first-in-physical-order dedup, deterministic 128-block pairwise `AVG`/`STDDEV_POP`, dense-index/hash group aggregation and broadcast join, and 9 f64 feature columns. Queries outside the subset still run through DataFusion.
-* Native sort comparator/key compiler (#633, #641): `Float`, `Option` and structured keys in `std.iter.sort_by_key`, native comparator fast path for simple `std.iter.sort_by` predicates, stable ties, `-0.0 == 0.0`, NaN last.
-* Amortized O(1) list append (#632, #643): unique-owner in-place `VecVal` append for `local = local + rhs` and `std::iter::concat`, preserving list value semantics; compiled `float(x)` avoids std-call dispatch.
-* Companion deterministic pairwise f64 accumulation (#635, #639) and native streaming logistic SGD (#634, #642) on develop; RFC 0047 (`telvax/rfcs#47`) is marked accepted.
+* Compact `VecVal` storage (RFC 0047 §4): `F64`, `I64`, `F64Rows` (row-major fixed-width `f64`
+  matrix), `I64Range` and `RowView` (immutable Arrow-backed `List[Row]` view). Semantics are
+  unchanged: any mutating operation materialises boxed storage first. `std.table.to_rows` now
+  returns a `RowView` instead of allocating one `Value::Struct` per row, and
+  `std.bytes.from_floats` / `std.tensor.from_vec` read compact `f64` buffers directly.
+* Compiled vectorized kernels for `std.iter.map`, `flat_map` and `sum` (`runtime/src/vec_kernel.rs`):
+  each closure's HIR body is compiled once to native Rust code over the compact buffers or Arrow
+  column arrays, with no per-element `Value` boxing or interpreter dispatch. Captured small numeric
+  lists become compact environment buffers; trivial pure user functions are inlined.
+* Bytecode-compiled `f64` scalar expressions (`runtime/src/f64_expr.rs`): row-wise transforms such
+  as `(e.1 - mu[e.0]) / sd[e.0]` and constant-folded `std.math.round_to(x, 9)` run in a single
+  native loop with a fixed stack, preserving the deterministic pairwise/bit-level rounding contract.
+* Dev-profile optimization of `telvax_runtime`, Arrow, Parquet and Parquet codec crates so the
+  debug benchmark binary no longer pays unoptimized decoder and kernel costs.
 
-Remaining work, honestly not claimed:
+Earlier RFC 0047/0050 work on develop remains in place: `std.bytes.from_floats`, native sort with
+`Float` keys, amortized O(1) list append, Arrow-native feature SQL lowering, deterministic
+pairwise-128 accumulation and native streaming logistic SGD.
 
-* Peak RSS is 277 MB on small, an 18% reduction from 336 MB but still above the ≤178 MB (-30% vs Python's 254 MB) goal. On medium (500k rows) peak RSS is 2354 MB and split+standardize is 165.2 s (features 6.531 s, total 201.9 s, AUC 0.838053): RSS still scales with full `List[Row]` / `List[List[Float]]` copies rather than batch size. The split+standardize stage (15.46 s on small) builds row vectors via `std.iter.map`, and `std.table.to_rows` allocates one `Value::Struct` per row. RFC 0047 section 4's zero-copy `Column[Float]` / `Tensor[f64, N]` views and batch streaming through split, standardization and inference are not implemented.
-* The features stage in the benchmark (0.665 s) still exceeds the 0.030 s target: the lowered plan is 0.20 s in an unoptimized debug build, and `std.table.to_rows` adds ~0.45 s. A general SQL planner for arbitrary queries and optimized-build codegen are follow-ups.
-* `xs = xs + [x]` is linear (0.093 s for 100k) but above the 0.050 s microbenchmark target because of tree-walking loop overhead; the RFC 0047 columnar path removes this pattern from benchmark user code instead of optimizing every interpreted loop.
+Remaining gap (honest):
+
+* **Total time target (≤ 0.170 s) is not met**: 0.583 s, about 3.4x Python's 0.171 s,
+  a 41x improvement over 24.080 s. The remaining time is spread across ingestion 0.111 s,
+  evaluation 0.102 s (interpreted `auc_of`, F1 and log-loss loops), training 0.076 s,
+  features 0.044 s, split+standardize 0.126 s, plus ~0.12 s of program setup/JSON formatting.
+* **Inference throughput target (≥ 1.5x Python overall) is not met**: 33.1M rows/s vs Python's
+  26.7M rows/s (1.24x); the 0.5 ms threshold for 19,827 rows is not reached in a debug build.
+* **Peak RAM target (≤ 178 MB, -30% vs Python) is met**: 125.0 MB, a 50.6% reduction vs Python
+  and 58.8% below the 303.6 MB pre-#638 measurement.
+* Quality and both SHA-256 checksums match Python exactly. Medium-scale (500k rows) trajectory
+  and memory scaling were not re-measured for this slice; batch streaming beyond compact
+  whole-matrix views and native codegen for general interpreted `while`/`for` loops remain open.
 
 ## Known gaps
 

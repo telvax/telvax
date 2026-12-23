@@ -2595,13 +2595,10 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(schema.clone(), batch)
         }
         "to_rows" => {
-            if let Value::LazyTable(t) = &args[0] {
-                return Ok(Value::vec(lazy_rows(interp, t)?));
-            }
+            // A `List[Row]` is an immutable view over the Arrow buffers; materialising one
+            // `StructVal` per row would dominate both time and peak RSS (RFC 0047 §4).
             let t = want_table(interp, &args[0])?;
-            Ok(Value::vec(
-                (0..t.rows()).map(|i| t.row(i)).collect::<Result<_, _>>()?,
-            ))
+            Ok(Value::row_view(t))
         }
         "map" => {
             if let Value::LazyTable(t) = &args[0] {

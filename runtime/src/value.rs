@@ -123,6 +123,10 @@ impl Env {
         self.0.iter().rev().find(|(k, _)| k == id).map(|(_, v)| v)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &(LocalId, Value)> {
+        self.0.iter()
+    }
+
     pub fn insert(&mut self, id: LocalId, v: Value) {
         match self.0.iter_mut().rev().find(|(k, _)| *k == id) {
             Some(slot) => slot.1 = v,
@@ -793,42 +797,201 @@ impl SetVal {
     }
 }
 
+/// A read-only view of `VecVal`'s storage, used by vectorized numeric kernels (RFC 0047 §4).
+#[derive(Debug)]
+pub(crate) enum VecStorageRef<'a> {
+    Boxed(&'a [Value]),
+    F64(&'a [f64]),
+    F64Rows { data: &'a [f64], width: usize },
+    I64(&'a [i64]),
+    RowView(&'a Arc<TableVal>),
+    I64Range { start: i64, end: i64 },
+}
+
+#[derive(Debug)]
+enum VecStorage {
+    Boxed(Vec<Value>),
+    /// Compact `List[Float]` storage: one `f64` per element, no `Value` boxing.
+    F64(Vec<f64>),
+    /// Compact `List[List[Float]]` storage of fixed-width rows, row-major.
+    F64Rows {
+        data: Vec<f64>,
+        width: usize,
+    },
+    /// Compact `List[Int]` storage: one `i64` per element.
+    I64(Vec<i64>),
+    /// Zero-copy `List[Row]` view over the Arrow buffers of a table.
+    RowView(Arc<TableVal>),
+    /// Compact `List[Int]` produced by `range(start, end)`.
+    I64Range {
+        start: i64,
+        end: i64,
+    },
+}
+
+impl Default for VecStorage {
+    fn default() -> Self {
+        Self::Boxed(Vec::new())
+    }
+}
+
 /// Shared, mutable element storage of a `Vec`.
+///
+/// Numeric vectors and Arrow-backed row views use compact storage so bulk pipelines avoid
+/// per-element `Value` boxing. Any mutating operation materialises boxed storage first, so value
+/// semantics are identical to an ordinary `Vec<Value>`.
 #[derive(Debug, Default)]
-pub struct VecVal(RwLock<Vec<Value>>);
+pub struct VecVal(RwLock<VecStorage>);
 
 impl VecVal {
     pub fn new(items: Vec<Value>) -> Self {
-        Self(RwLock::new(items))
+        Self(RwLock::new(VecStorage::Boxed(items)))
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, Vec<Value>> {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, VecStorage> {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, VecStorage> {
+        self.0.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Borrows the storage once under the read lock, without boxing numeric elements.
+    pub fn with_storage<R>(&self, f: impl FnOnce(VecStorageRef<'_>) -> R) -> R {
+        match &*self.read() {
+            VecStorage::Boxed(xs) => f(VecStorageRef::Boxed(xs)),
+            VecStorage::F64(xs) => f(VecStorageRef::F64(xs)),
+            VecStorage::F64Rows { data, width } => f(VecStorageRef::F64Rows {
+                data,
+                width: *width,
+            }),
+            VecStorage::I64(xs) => f(VecStorageRef::I64(xs)),
+            VecStorage::RowView(t) => f(VecStorageRef::RowView(t)),
+            VecStorage::I64Range { start, end } => f(VecStorageRef::I64Range {
+                start: *start,
+                end: *end,
+            }),
+        }
+    }
+
+    pub fn from_f64(items: Vec<f64>) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::F64(items))))
+    }
+
+    pub fn from_f64_rows(data: Vec<f64>, width: usize) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::F64Rows { data, width })))
+    }
+
+    pub fn from_i64(items: Vec<i64>) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::I64(items))))
+    }
+
+    pub fn from_row_view(t: Arc<TableVal>) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::RowView(t))))
+    }
+
+    pub fn from_i64_range(start: i64, end: i64) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::I64Range { start, end })))
+    }
+
+    fn as_boxed_mut(storage: &mut VecStorage) -> &mut Vec<Value> {
+        match storage {
+            VecStorage::Boxed(xs) => xs,
+            other => {
+                let items = std::mem::replace(other, VecStorage::Boxed(Vec::new()));
+                let boxed = match items {
+                    VecStorage::Boxed(xs) => xs,
+                    VecStorage::F64(xs) => xs.into_iter().map(Value::Float).collect(),
+                    VecStorage::I64(xs) => xs.into_iter().map(Value::Int).collect(),
+                    VecStorage::F64Rows { data, width } => {
+                        if width == 0 {
+                            Vec::new()
+                        } else {
+                            data.chunks_exact(width)
+                                .map(|row| Value::f64_vec(row.to_vec()))
+                                .collect()
+                        }
+                    }
+                    VecStorage::RowView(t) => (0..t.rows())
+                        .map(|i| t.row(i).unwrap_or(Value::Unit))
+                        .collect(),
+                    VecStorage::I64Range { start, end } => (start..end).map(Value::Int).collect(),
+                };
+                *other = VecStorage::Boxed(boxed);
+                match other {
+                    VecStorage::Boxed(xs) => xs,
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
-        self.read().len()
+        match &*self.read() {
+            VecStorage::Boxed(xs) => xs.len(),
+            VecStorage::F64(xs) => xs.len(),
+            VecStorage::I64(xs) => xs.len(),
+            VecStorage::F64Rows { data, width } => {
+                if *width == 0 {
+                    0
+                } else {
+                    data.len() / *width
+                }
+            }
+            VecStorage::RowView(t) => t.rows(),
+            VecStorage::I64Range { start, end } => (*end - *start).max(0) as usize,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.read().is_empty()
+        self.len() == 0
     }
 
     pub fn get(&self, i: usize) -> Option<Value> {
-        self.read().get(i).cloned()
+        match &*self.read() {
+            VecStorage::Boxed(xs) => xs.get(i).cloned(),
+            VecStorage::F64(xs) => xs.get(i).copied().map(Value::Float),
+            VecStorage::I64(xs) => xs.get(i).copied().map(Value::Int),
+            VecStorage::F64Rows { data, width } => {
+                if *width == 0 {
+                    return None;
+                }
+                let rows = data.len() / *width;
+                if i >= rows {
+                    return None;
+                }
+                Some(Value::f64_vec(data[i * *width..(i + 1) * *width].to_vec()))
+            }
+            VecStorage::RowView(t) => {
+                if i >= t.rows() {
+                    None
+                } else {
+                    Some(t.row(i).unwrap_or(Value::Unit))
+                }
+            }
+            VecStorage::I64Range { start, end } => {
+                let v = start.checked_add(i64::try_from(i).ok()?)?;
+                if v < *start || v >= *end {
+                    None
+                } else {
+                    Some(Value::Int(v))
+                }
+            }
+        }
     }
 
     pub fn pop(&self) -> Option<Value> {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).pop()
+        Self::as_boxed_mut(&mut self.write()).pop()
     }
 
     pub fn reverse(&self) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).reverse();
+        Self::as_boxed_mut(&mut self.write()).reverse();
     }
 
     /// Sorts numbers or strings in place (numbers compare as numbers, `NaN` last).
     pub fn sort(&self) -> Result<(), String> {
-        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
         let ordering = |a: &Value, b: &Value| match (a, b) {
             (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
             (Value::Float(x), Value::Float(y)) => Ok(x.total_cmp(y)),
@@ -861,10 +1024,8 @@ impl VecVal {
         if Arc::strong_count(this) != 1 {
             return Err(items);
         }
-        this.0
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(items);
+        let mut guard = this.write();
+        Self::as_boxed_mut(&mut guard).extend(items);
         Ok(())
     }
 
@@ -875,42 +1036,41 @@ impl VecVal {
         if Arc::strong_count(this) != 1 {
             return false;
         }
-        this.0
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend_from_slice(items);
+        let mut guard = this.write();
+        Self::as_boxed_mut(&mut guard).extend_from_slice(items);
         true
     }
 
-    /// Appends to the shared storage, so every copy of this `Vec` sees the new element.
     /// Whether some element equals `needle`, looked at in place (no copy of the list).
     pub fn contains(&self, needle: &Value) -> bool {
-        self.read().iter().any(|x| x.equals(needle))
+        self.snapshot().iter().any(|x| x.equals(needle))
     }
 
     pub fn push(&self, v: Value) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).push(v);
+        Self::as_boxed_mut(&mut self.write()).push(v);
     }
 
     /// Replaces element `i`; `false` when out of bounds.
     pub fn set(&self, i: usize, v: Value) -> bool {
-        match self.0.write().unwrap_or_else(|e| e.into_inner()).get_mut(i) {
-            Some(slot) => {
-                *slot = v;
-                true
-            }
-            None => false,
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
+        if let Some(slot) = items.get_mut(i) {
+            *slot = v;
+            true
+        } else {
+            false
         }
     }
 
     /// Replaces the whole vector in one lock (used by the native sort fast path).
     pub fn set_all(&self, items: Vec<Value>) {
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = items;
+        *self.write() = VecStorage::Boxed(items);
     }
 
     /// Inserts `v` at `i`, shifting the rest; `false` when `i` is past the end.
     pub fn insert_at(&self, i: usize, v: Value) -> bool {
-        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
         if i > items.len() {
             return false;
         }
@@ -920,21 +1080,45 @@ impl VecVal {
 
     /// Removes and returns element `i`; `None` when out of bounds.
     pub fn remove_at(&self, i: usize) -> Option<Value> {
-        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
         if i >= items.len() {
             return None;
         }
         Some(items.remove(i))
     }
 
-    /// A copy of the current elements.
     /// Reads the elements without copying the list, for bulk operations.
     pub fn with_slice<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
-        f(&self.read())
+        match &*self.read() {
+            VecStorage::Boxed(xs) => f(xs),
+            other => {
+                let boxed = match other {
+                    VecStorage::Boxed(xs) => xs.clone(),
+                    VecStorage::F64(xs) => xs.iter().copied().map(Value::Float).collect(),
+                    VecStorage::I64(xs) => xs.iter().copied().map(Value::Int).collect(),
+                    VecStorage::F64Rows { data, width } => {
+                        if *width == 0 {
+                            Vec::new()
+                        } else {
+                            data.chunks_exact(*width)
+                                .map(|row| Value::f64_vec(row.to_vec()))
+                                .collect()
+                        }
+                    }
+                    VecStorage::RowView(t) => (0..t.rows())
+                        .map(|i| t.row(i).unwrap_or(Value::Unit))
+                        .collect(),
+                    VecStorage::I64Range { start, end } => (*start..*end).map(Value::Int).collect(),
+                };
+                f(&boxed)
+            }
+        }
     }
 
+    /// A copy of the current elements.
     pub fn snapshot(&self) -> Vec<Value> {
-        self.read().clone()
+        self.with_slice(|xs| xs.to_vec())
     }
 }
 
@@ -1680,6 +1864,31 @@ impl Value {
 
     pub fn vec(items: Vec<Value>) -> Value {
         Value::Vec(Arc::new(VecVal::new(items)))
+    }
+
+    /// A compact `List[Float]` backed by an `f64` buffer, with no per-element `Value` boxing.
+    pub fn f64_vec(items: Vec<f64>) -> Value {
+        Value::Vec(VecVal::from_f64(items))
+    }
+
+    /// A compact `List[List[Float]]` of fixed-width rows, row-major.
+    pub fn f64_rows(data: Vec<f64>, width: usize) -> Value {
+        Value::Vec(VecVal::from_f64_rows(data, width))
+    }
+
+    /// A `List[Row]` view over the Arrow buffers of `t`.
+    pub fn row_view(t: Arc<TableVal>) -> Value {
+        Value::Vec(VecVal::from_row_view(t))
+    }
+
+    /// A compact `List[Int]` for `range(start, end)`.
+    pub fn i64_range(start: i64, end: i64) -> Value {
+        Value::Vec(VecVal::from_i64_range(start, end))
+    }
+
+    /// A compact `List[Int]` backed by an `i64` buffer.
+    pub fn i64_vec(items: Vec<i64>) -> Value {
+        Value::Vec(VecVal::from_i64(items))
     }
 
     pub fn type_name(&self) -> &'static str {

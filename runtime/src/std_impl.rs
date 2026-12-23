@@ -1934,6 +1934,9 @@ pub(crate) fn call_function(
             ))
         }
         "std::iter::map" => {
+            if let Some(res) = crate::vec_kernel::try_map(interp, &args[0], &args[1]) {
+                return res;
+            }
             let items = want_vec(&args[0])?;
             let out = items
                 .iter()
@@ -2324,7 +2327,7 @@ pub(crate) fn call_function(
                 [start, end] => (want_i64(start)?, want_i64(end)?),
                 _ => return err("`range` takes one or two integers"),
             };
-            Ok(Value::vec((start..end).map(Value::Int).collect()))
+            Ok(Value::i64_range(start, end))
         }
         // `len(x)` works on every kind of collection, whatever the declared type.
         "std::iter::len" => {
@@ -2652,6 +2655,9 @@ pub(crate) fn call_function(
                 .collect(),
         )),
         "std::iter::sum" => {
+            if let Some(res) = crate::vec_kernel::try_sum(&args[0]) {
+                return res;
+            }
             let items = want_vec(&args[0])?;
             if items.iter().any(|v| matches!(v, Value::Float(_))) {
                 let mut xs = Vec::with_capacity(items.len());
@@ -2758,6 +2764,9 @@ pub(crate) fn call_function(
             Ok(Value::vec(out))
         }
         "std::iter::flat_map" => {
+            if let Some(res) = crate::vec_kernel::try_flat_map(interp, &args[0], &args[1]) {
+                return res;
+            }
             let mut out: Vec<Value> = Vec::new();
             for item in want_vec(&args[0])? {
                 out.extend(want_vec(&interp.apply(&args[1], vec![item])?)?);

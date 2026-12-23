@@ -17,6 +17,7 @@ pub mod debug;
 #[cfg(any(feature = "gpu", feature = "cuda"))]
 pub mod device_tensor;
 pub mod eval;
+mod f64_expr;
 #[cfg(feature = "tables")]
 mod feature_sql;
 #[cfg(feature = "flight")]
@@ -52,6 +53,7 @@ mod tensor;
 pub mod trace;
 pub mod transformer;
 mod value;
+mod vec_kernel;
 mod vecstore;
 
 pub use caps::{Capability, Caps};
