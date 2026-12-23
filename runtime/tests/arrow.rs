@@ -1770,3 +1770,126 @@ fn reshaping_reports_bad_input_at_run_time() {
     let e = i.call_json("wide_maybe", &[null_category]).unwrap_err();
     assert!(e.contains("needs a value in the index"), "{e}");
 }
+
+#[cfg(feature = "tables")]
+#[test]
+fn typed_parquet_ingestion_large_batch_preserves_nulls_and_temporal() {
+    use arrow::array::{
+        ArrayRef, BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, StringArray,
+        TimestampMicrosecondArray,
+    };
+    use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
+    use arrow::record_batch::RecordBatch;
+    use chrono::{Duration, NaiveDate};
+
+    // More rows than the Parquet reader's old 1024-row batch size, so this also covers the
+    // single-batch fast path and the multi-batch fallback.
+    const N: usize = 3000;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("small", DataType::Int32, false),
+        Field::new("amount", DataType::Float64, true),
+        Field::new("label", DataType::Utf8, true),
+        Field::new("day", DataType::Date32, false),
+        Field::new(
+            "at",
+            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            false,
+        ),
+        Field::new("ok", DataType::Boolean, false),
+    ]));
+    let amounts: Vec<Option<f64>> = (0..N)
+        .map(|i| (i % 7 != 0).then_some(i as f64 * 0.5))
+        .collect();
+    let labels: Vec<Option<&str>> = (0..N)
+        .map(|i| (i % 5 != 0).then_some(if i % 2 == 0 { "a" } else { "b" }))
+        .collect();
+    let days: Vec<i32> = (0..N as i32).map(|i| 20_000 + i).collect();
+    let ats: Vec<i64> = (0..N as i64)
+        .map(|i| 1_700_000_000_000_000 + i * 1_000_000)
+        .collect();
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from_iter(0..N as i64)) as ArrayRef,
+            Arc::new(Int32Array::from_iter((0..N as i32).map(|i| i * 3))) as ArrayRef,
+            Arc::new(Float64Array::from(amounts.clone())) as ArrayRef,
+            Arc::new(StringArray::from(labels.clone())) as ArrayRef,
+            Arc::new(Date32Array::from(days.clone())) as ArrayRef,
+            Arc::new(TimestampMicrosecondArray::from(ats.clone()).with_timezone("UTC")) as ArrayRef,
+            Arc::new(BooleanArray::from_iter((0..N).map(|i| i % 3 == 0))) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    let path = scratch("typed-large.parquet");
+    let mut w =
+        parquet::arrow::ArrowWriter::try_new(std::fs::File::create(&path).unwrap(), schema, None)
+            .unwrap();
+    w.write(&batch).unwrap();
+    w.close().unwrap();
+
+    let i = load(
+        r#"
+type Row:
+    id: Int
+    small: Int
+    amount: Float?
+    label: Text?
+    day: Date
+    at: Timestamp
+    ok: Bool
+
+fn read(path: Text) -> Table[Row]:
+    std.table.read_parquet(path)
+"#,
+    );
+    let t = i.call("read", vec![Value::str(path)]).unwrap();
+    let Value::Table(tbl) = &t else { panic!() };
+    assert_eq!(tbl.rows(), N);
+    assert_eq!(
+        tbl.batch
+            .schema()
+            .field_with_name("small")
+            .unwrap()
+            .data_type(),
+        &DataType::Int64
+    );
+    assert_eq!(
+        tbl.batch.column(2).null_count(),
+        (0..N).filter(|i| i % 7 == 0).count()
+    );
+    assert_eq!(
+        tbl.batch.column(3).null_count(),
+        (0..N).filter(|i| i % 5 == 0).count()
+    );
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+    for idx in [0usize, 1, 7, 14, 999, 2999] {
+        let row = tbl.row(idx).unwrap().to_string();
+        assert!(row.contains(&format!("id={idx}")), "{row}");
+        assert!(row.contains(&format!("small={}", idx * 3)), "{row}");
+        match amounts[idx] {
+            None => assert!(row.contains("amount=None"), "{row}"),
+            Some(v) => assert!(row.contains(&format!("amount=Some({v})")), "{row}"),
+        }
+        match labels[idx] {
+            None => assert!(row.contains("label=None"), "{row}"),
+            Some(v) => assert!(row.contains(&format!("label=Some(\"{v}\")")), "{row}"),
+        }
+        let expect_day = epoch + Duration::days(days[idx] as i64);
+        assert!(
+            row.contains(&format!("day=\"{}\"", expect_day.format("%Y-%m-%d"))),
+            "{row}"
+        );
+        let expect_at = chrono::DateTime::from_timestamp_micros(ats[idx])
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+        assert!(row.contains(&format!("at=\"{expect_at}\"")), "{row}");
+        assert!(
+            row.contains(&format!(
+                "ok={}",
+                if idx % 3 == 0 { "True" } else { "False" }
+            )),
+            "{row}"
+        );
+    }
+}

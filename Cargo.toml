@@ -53,49 +53,92 @@ debug = "line-tables-only"
 
 # Optimize the runtime's compiled vectorized numeric kernels and the Parquet/Arrow decoders
 # in dev builds (where the benchmark binary is built), without paying the full DataFusion
-# optimization cost on every incremental test build.
+# optimization cost on every incremental test build. Decoder crates run at opt-level 3 with
+# debug assertions off: typed Parquet ingestion is decode-bound and benefits strongly, while
+# these third-party crates are cached across incremental workspace builds.
 [profile.dev.package.telvax_runtime]
 opt-level = 2
 
 [profile.dev.package.parquet]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.arrow]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.arrow-array]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.arrow-data]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.arrow-select]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.arrow-cast]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.arrow-buffer]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 
 [profile.dev.package.snap]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.brotli]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.flate2]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.zstd]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.zstd-safe]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.lz4_flex]
-opt-level = 2
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.arrow-ipc]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.arrow-csv]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.arrow-schema]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.arrow-string]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.zstd-sys]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.zlib-rs]
+opt-level = 3
+debug-assertions = false
 
 [profile.dist]
 inherits = "release"
