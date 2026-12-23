@@ -1970,6 +1970,74 @@ pub(crate) fn call(
             }
             sample_from(path, a, g, temperature, top_p, top_k as usize)
         }
+        "standardize" => {
+            if args.is_empty() || args.len() > 3 {
+                return err(format!(
+                    "{path}: expected 1 to 3 argument(s), found {}",
+                    args.len()
+                ));
+            }
+            let x = want_float_tensor(&args[0])?;
+            if DType::from_tensor(x)? != DType::F64 {
+                return err(format!(
+                    "{path}: argument 1 must be a Float (f64) tensor, found {}",
+                    tensor_desc(x)
+                ));
+            }
+            if x.shape.len() != 2 {
+                return err(format!(
+                    "{path}: argument 1 must have 2 dimensions, found {}",
+                    shape_str(&x.shape)
+                ));
+            }
+            let (n, d) = (x.shape[0], x.shape[1]);
+            let data = x.f64_slice().ok_or_else(|| {
+                RuntimeError::new(format!("{path}: argument 1 needs a contiguous f64 buffer"))
+            })?;
+            let stats_tensor = |v: &Value, what: &str| -> Result<Vec<f64>, RuntimeError> {
+                let t = want_float_tensor(v)?;
+                if DType::from_tensor(t)? != DType::F64 {
+                    return err(format!(
+                        "{path}: {what} must be a Float (f64) tensor, found {}",
+                        tensor_desc(t)
+                    ));
+                }
+                if t.shape.as_slice() != [d] {
+                    return err(format!(
+                        "{path}: {what} has shape {}, expected [{}]",
+                        shape_str(&t.shape),
+                        d
+                    ));
+                }
+                let xs = t.f64_slice().ok_or_else(|| {
+                    RuntimeError::new(format!("{path}: {what} needs a contiguous f64 buffer"))
+                })?;
+                Ok(xs.to_vec())
+            };
+            let (mu, sd) = match (args.get(1), args.get(2)) {
+                (Some(m), Some(s)) => (stats_tensor(m, "mu")?, stats_tensor(s, "sd")?),
+                (m, s) => {
+                    let computed =
+                        crate::native_stats::column_stats(data, n, d).map_err(RuntimeError::new)?;
+                    let mu = match m {
+                        Some(m) => stats_tensor(m, "mu")?,
+                        None => computed.0,
+                    };
+                    let sd = match s {
+                        Some(s) => stats_tensor(s, "sd")?,
+                        None => computed.1,
+                    };
+                    (mu, sd)
+                }
+            };
+            let out = crate::native_stats::apply_stats(data, n, d, &mu, &sd)
+                .map_err(RuntimeError::new)?;
+            Ok(Value::Tuple(Arc::new(vec![
+                Value::Tensor(Arc::new(TensorVal::from_f64(x.shape.clone(), out))),
+                Value::Tensor(Arc::new(TensorVal::from_f64(vec![d], mu))),
+                Value::Tensor(Arc::new(TensorVal::from_f64(vec![d], sd))),
+            ])))
+        }
         other => err(format!(
             "std function `std::tensor::{other}` is not implemented by the runtime"
         )),

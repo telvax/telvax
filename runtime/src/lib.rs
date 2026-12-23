@@ -31,6 +31,7 @@ pub mod lora;
 mod ml;
 mod model;
 pub mod native_alloc;
+mod native_stats;
 pub mod native_table;
 mod nn;
 mod onnx;

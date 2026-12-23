@@ -14,6 +14,7 @@ use crate::std_impl;
 mod gpu_chain;
 
 mod compile;
+mod native_loops;
 
 /// The compiled body of a closure, kept by the closure value.
 #[derive(Clone)]
