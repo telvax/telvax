@@ -198,3 +198,88 @@ fn run() -> Float:
 "#;
     assert_eq!(float_of(run(src, "run", vec![])), 2.0);
 }
+
+#[test]
+fn fused_checksum_chain_matches_manual_sha256_over_numpy_rounding() {
+    use sha2::{Digest, Sha256};
+
+    let src = r#"
+type Row:
+    a: Float
+    b: Float
+
+fn checksum(values: List[Float]) -> Text:
+    let rounded = std.iter.map(values, x => std.math.round_to(x, 9))
+    return std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(rounded)))
+
+fn checksum_of_rows() -> Text:
+    let t: Table[Row] = std.table.from_rows([
+        Row(a: 1.2345678905, b: -0.0),
+        Row(a: 0.0000000005, b: -0.0000000005),
+        Row(a: 100000000000.0, b: -1.2345678905),
+    ])
+    let rows = std.table.to_rows(t)
+    let flat = std.iter.flat_map(
+        std.iter.map(range(0, 3), i => [rows[i].a, rows[i].b]),
+        r => r,
+    )
+    return checksum(flat)
+"#;
+    let got = match run(src, "checksum_of_rows", vec![]) {
+        Value::Str(s) => s.to_string(),
+        other => panic!("expected Text, got {other:?}"),
+    };
+    let values = [
+        1.2345678905f64,
+        -0.0,
+        0.0000000005,
+        -0.0000000005,
+        100000000000.0,
+        -1.2345678905,
+    ];
+    let mut bytes = Vec::new();
+    for x in values {
+        bytes.extend_from_slice(&round9(x).to_le_bytes());
+    }
+    let want: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn fused_tensor_from_vec_flat_map_preserves_values_and_shape() {
+    let src = r#"
+type Row:
+    a: Float
+    b: Float
+    c: Float
+
+fn flattened_tensor() -> List[Float]:
+    let t: Table[Row] = std.table.from_rows([
+        Row(a: 1.0, b: 2.0, c: 3.0),
+        Row(a: 4.0, b: 5.0, c: 6.0),
+    ])
+    let rows = std.table.to_rows(t)
+    let flat = std.iter.flat_map(
+        std.iter.map(range(0, 2), i => [rows[i].a, rows[i].b, rows[i].c]),
+        r => r,
+    )
+    let t2: Tensor[f64, N, 3] = std.tensor.from_vec(flat)
+    return std.tensor.to_vec(t2)
+"#;
+    let v = run(src, "flattened_tensor", vec![]);
+    let got: Vec<f64> = match v {
+        Value::Vec(items) => items
+            .snapshot()
+            .iter()
+            .map(|x| match x {
+                Value::Float(f) => *f,
+                other => panic!("expected Float, got {other:?}"),
+            })
+            .collect(),
+        other => panic!("expected List, got {other:?}"),
+    };
+    assert_eq!(got, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+}

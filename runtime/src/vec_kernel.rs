@@ -15,7 +15,7 @@ use telvax_hir::{Prim, Ty};
 
 use crate::accum::pairwise_sum;
 use crate::bytes::round_decimals;
-use crate::value::{Value, VecStorageRef};
+use crate::value::{Value, VecStorage, VecStorageRef, VecVal};
 use crate::{Interp, RuntimeError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -902,6 +902,22 @@ fn execute_map(
             .map(|e| row_view_field_buf(e, param, env, &outer_bindings(c)))
             .collect::<Option<Vec<_>>>()
     {
+        // Downcast each null-free Arrow column to a slice once, before the row loop.
+        enum ColData<'a> {
+            F64(&'a [f64]),
+            I64(&'a [i64]),
+            Nullable(&'a FastCol),
+            Bool,
+        }
+        let col_data: Vec<ColData<'_>> = cols
+            .iter()
+            .map(|c| match &c.compiled {
+                CompiledCol::F64(a) if !c.nulls => ColData::F64(a.values()),
+                CompiledCol::I64(a) if !c.nulls => ColData::I64(a.values()),
+                CompiledCol::Bool(_) if !c.nulls => ColData::Bool,
+                _ => ColData::Nullable(c),
+            })
+            .collect();
         let width = cols.len();
         let len = cols[0].len;
         let mut out = Vec::with_capacity(n * width);
@@ -917,22 +933,17 @@ fn execute_map(
                     "index out of bounds: the length is {len} but the index is {row}"
                 ))));
             }
-            for col in &cols {
-                if col.nulls {
-                    match read_col(&col.compiled, row).and_then(scalar_f64) {
+            for col in &col_data {
+                match col {
+                    ColData::F64(a) => out.push(a[row]),
+                    ColData::I64(a) => out.push(a[row] as f64),
+                    ColData::Bool => {
+                        return Some(Err(to_err("numeric vector kernel needs Float".to_string())));
+                    }
+                    ColData::Nullable(c) => match read_col(&c.compiled, row).and_then(scalar_f64) {
                         Ok(value) => out.push(value),
                         Err(e) => return Some(Err(to_err(e))),
-                    }
-                } else {
-                    match &col.compiled {
-                        CompiledCol::F64(a) => out.push(a.value(row)),
-                        CompiledCol::I64(a) => out.push(a.value(row) as f64),
-                        CompiledCol::Bool(_) => {
-                            return Some(Err(to_err(
-                                "numeric vector kernel needs Float".to_string(),
-                            )));
-                        }
-                    }
+                    },
                 }
             }
         }
@@ -1199,19 +1210,9 @@ fn row_view_field_buf(
 /// Compiles a closure body that maps each element of `items` to a compact numeric result.
 ///
 /// Returns `None` when the closure is outside the vectorized subset.
-pub fn try_map(interp: &Interp, items: &Value, f: &Value) -> Option<Result<Value, RuntimeError>> {
-    let Value::Vec(v) = items else { return None };
-    let Value::Closure(c) = f else { return None };
-    if c.params.len() != 1 {
-        return None;
-    }
-    let env = env_vals(c);
-    v.with_storage(|s| execute_map(interp, c, &env, input_from_storage(s)))
-}
-
-pub fn try_flat_map(
+pub fn try_map(
     interp: &Interp,
-    items: &Value,
+    items: &mut Value,
     f: &Value,
 ) -> Option<Result<Value, RuntimeError>> {
     let Value::Vec(v) = items else { return None };
@@ -1219,7 +1220,47 @@ pub fn try_flat_map(
     if c.params.len() != 1 {
         return None;
     }
+    // `x => std.math.round_to(x, k)` over a uniquely owned compact F64 vector: round in place
+    // with no new 7 MB buffer, no page faults and no extra pass over the data.
+    if VecVal::is_unique(v)
+        && let Some(prog) =
+            super::f64_expr::compile_f64(&c.body, &[], vec![(c.params[0], Bind::Param)])
+        && let Some(scale) = prog.round_scale()
+        && let mut guard = v.write()
+    {
+        if let VecStorage::F64(xs) = &mut *guard {
+            for x in xs.iter_mut() {
+                *x = crate::bytes::round_with_scale(*x, scale);
+            }
+            drop(guard);
+            return Some(Ok(items.clone()));
+        }
+    }
+    let env = env_vals(c);
+    v.with_storage(|s| execute_map(interp, c, &env, input_from_storage(s)))
+}
+
+pub fn try_flat_map(
+    interp: &Interp,
+    items: &mut Value,
+    f: &Value,
+) -> Option<Result<Value, RuntimeError>> {
+    let Value::Closure(c) = f else { return None };
+    if c.params.len() != 1 {
+        return None;
+    }
     let param = c.params[0];
+    // `flat_map(xs, r => r)` over a uniquely owned compact float vector is the identity:
+    // move its buffer instead of cloning the whole column-major matrix.
+    if let ExprKind::Local(id) = &c.body.kind
+        && *id == param
+    {
+        match VecVal::take_f64_vec(std::mem::replace(items, Value::Unit)) {
+            Ok(data) => return Some(Ok(Value::f64_vec(data))),
+            Err(original) => *items = original,
+        }
+    }
+    let Value::Vec(v) = items else { return None };
     let env = env_vals(c);
     v.with_storage(|s| {
         let input_ref = input_from_storage(s);

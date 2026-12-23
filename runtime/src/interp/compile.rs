@@ -30,6 +30,9 @@ pub(super) fn function(it: &Interp, name: &str) -> Code {
         let name = name.to_string();
         return Box::new(move |_, _| fail(format!("no function `{name}`")));
     };
+    if let Some(code) = super::checksum_fusion::function(it, &f.body, &f.params) {
+        return code;
+    }
     block(it, &f.body)
 }
 
@@ -43,15 +46,33 @@ fn fallback(e: &hir::Expr) -> Code {
     Box::new(move |it, ctx| it.eval(&e, ctx))
 }
 
-fn block(it: &Interp, b: &hir::Block) -> Code {
+pub(super) fn block(it: &Interp, b: &hir::Block) -> Code {
     enum Step {
         Let(LocalId, Code),
         Expr(Code),
     }
     let mut steps = Vec::new();
+    let mut skip = std::collections::HashSet::new();
     let mut i = 0;
     while i < b.stmts.len() {
-        if let Some((len, plan)) = super::native_metrics::auc_block_plan(it, &b.stmts[i..]) {
+        if skip.contains(&i) {
+            i += 1;
+            continue;
+        }
+        if let Some((consumer_offset, plan)) =
+            super::block_fusion::plan(it, &b.stmts[i..], b.tail.as_deref())
+        {
+            let fallback = block_stmts(it, &b.stmts[i..=i + consumer_offset]);
+            steps.push(Step::Expr(Box::new(
+                move |it, ctx| match super::block_fusion::run(&plan, it, ctx) {
+                    Some(Ok(())) => Ok(Value::Unit),
+                    Some(Err(e)) => Err(e),
+                    None => fallback(it, ctx),
+                },
+            )));
+            skip.insert(i + consumer_offset);
+            i += 1;
+        } else if let Some((len, plan)) = super::native_metrics::auc_block_plan(it, &b.stmts[i..]) {
             let fallback = block_stmts(it, &b.stmts[i..i + len]);
             steps.push(Step::Expr(Box::new(
                 move |it, ctx| match super::native_metrics::run_auc_block(&plan, it, ctx) {
@@ -186,11 +207,11 @@ fn field_of(it: &Interp, v: &Value, name: &str) -> Eval {
     }
 }
 
-fn args(it: &Interp, list: &[hir::Expr]) -> Vec<Code> {
+pub(super) fn args(it: &Interp, list: &[hir::Expr]) -> Vec<Code> {
     list.iter().map(|a| expr(it, a)).collect()
 }
 
-fn eval_args(codes: &[Code], it: &Interp, ctx: &mut Ctx) -> Result<Args, Ctrl> {
+pub(super) fn eval_args(codes: &[Code], it: &Interp, ctx: &mut Ctx) -> Result<Args, Ctrl> {
     let mut values = Args::new();
     for c in codes {
         values.push(c(it, ctx)?);
@@ -807,6 +828,20 @@ fn call(it: &Interp, e: &hir::Expr, callee: &hir::Expr, list: &[hir::Expr]) -> C
                 });
             }
             let path = path.joined().to_string();
+            if std::env::var_os("TELVAX_DEBUG_FUSION").is_some() && path.contains("from_vec") {
+                eprintln!(
+                    "COMPILE from_vec path={path} args={:?}",
+                    list.iter().map(|e| &e.kind).collect::<Vec<_>>()
+                );
+            }
+            if path == "std::tensor::from_vec"
+                && let Some(code) = super::tensor_fusion::compile(it, &list, &e.ty)
+            {
+                return code;
+            }
+            if let Some(code) = super::checksum_fusion::compile(it, &path, &list, &e.ty) {
+                return code;
+            }
             if path == "std::math::to_float" {
                 let inner = expr(it, &list[0]);
                 return Box::new(move |it, ctx| {

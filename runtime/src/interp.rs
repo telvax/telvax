@@ -13,9 +13,12 @@ use crate::std_impl;
 #[cfg(feature = "gpu")]
 mod gpu_chain;
 
+mod block_fusion;
+mod checksum_fusion;
 mod compile;
 mod native_loops;
 mod native_metrics;
+mod tensor_fusion;
 
 /// The compiled body of a closure, kept by the closure value.
 #[derive(Clone)]
@@ -825,7 +828,7 @@ impl Interp {
     }
 
     /// The replacement for `key`, counting the call, when a test mocked it.
-    fn mock_for(&self, key: &str) -> Option<Value> {
+    pub(crate) fn mock_for(&self, key: &str) -> Option<Value> {
         if !self.mocked.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
@@ -901,6 +904,11 @@ impl Interp {
     /// The fields of struct `name`, in declaration order.
     pub fn struct_fields(&self, name: &str) -> Option<&[(String, Ty)]> {
         self.structs.get(name).map(Vec::as_slice)
+    }
+
+    /// The names of all functions defined in the program.
+    pub fn fn_names(&self) -> impl Iterator<Item = &str> {
+        self.fns.keys().map(String::as_str)
     }
 
     /// Parameter names / types and the return type of function `name`.
@@ -1745,7 +1753,7 @@ impl Interp {
         crate::show::show(v, Some(ty), &env, quoted)
     }
 
-    fn eval(&self, e: &hir::Expr, ctx: &mut Ctx) -> Eval {
+    pub(crate) fn eval(&self, e: &hir::Expr, ctx: &mut Ctx) -> Eval {
         use std::sync::atomic::Ordering::Relaxed;
         let fuel = self.fuel.load(Relaxed);
         if fuel != u64::MAX {
@@ -2125,6 +2133,9 @@ impl Interp {
                 #[cfg(feature = "gpu")]
                 if let Some(v) = self.gpu_chain(path, args, result, ctx)? {
                     return Ok(v);
+                }
+                if let Some(v) = checksum_fusion::try_call(self, &path.joined(), args, ctx) {
+                    return v;
                 }
                 let mut args = eval_args(self, ctx)?;
                 match path.as_slice() {
