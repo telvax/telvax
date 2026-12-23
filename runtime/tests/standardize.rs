@@ -78,12 +78,20 @@ fn fit(x: Tensor[f64, 300, 2], t: Tensor[f64, 5, 2]) -> (Tensor[f64, 300, 2], Te
         src,
         "fit",
         vec![
-            Value::Tensor(std::sync::Arc::new(TensorVal::from_f64(vec![n, d], x.clone()))),
-            Value::Tensor(std::sync::Arc::new(TensorVal::from_f64(vec![5, d], t.clone()))),
+            Value::Tensor(std::sync::Arc::new(TensorVal::from_f64(
+                vec![n, d],
+                x.clone(),
+            ))),
+            Value::Tensor(std::sync::Arc::new(TensorVal::from_f64(
+                vec![5, d],
+                t.clone(),
+            ))),
         ],
     )
     .unwrap();
-    let Value::Tuple(parts) = out else { panic!("expected tuple") };
+    let Value::Tuple(parts) = out else {
+        panic!("expected tuple")
+    };
     assert_eq!(parts.len(), 4);
     let (sx, mu, sd, st) = (
         tensor_f64(parts[0].clone()),
@@ -140,10 +148,13 @@ fn f(x: Tensor[f64, 3, 2]) -> (Tensor[f64, 3, 2], Tensor[f64, 2], Tensor[f64, 2]
 fn g(x: Tensor[f64, 2, 2], mu: Tensor[f64, 3], sd: Tensor[f64, 3]) -> (Tensor[f64, 2, 2], Tensor[f64, 3], Tensor[f64, 3]):
     return std.tensor.standardize(x, mu, sd)
 "#;
-    let diags = load(bad_shape).err().expect("shape mismatch should be a compile error");
+    let diags = load(bad_shape)
+        .err()
+        .expect("shape mismatch should be a compile error");
     assert!(
-        diags.iter().any(|d| d.contains("std.tensor.standardize")
-            && d.contains("3 column(s), expected 2")),
+        diags
+            .iter()
+            .any(|d| d.contains("std.tensor.standardize") && d.contains("3 column(s), expected 2")),
         "{diags:?}"
     );
 }

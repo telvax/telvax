@@ -2252,6 +2252,35 @@ fn ml_log_loss(args: &[Ty]) -> Result<Ty, String> {
     Ok(float())
 }
 
+/// Evaluation metrics over compact numeric columns (RFC 0055 §2, #665).
+fn metrics_metric(args: &[Ty], max: usize) -> Result<Ty, String> {
+    if !(2..=max).contains(&args.len()) {
+        return Err(format!(
+            "expected 2 to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    want_numbers(args, 0)?;
+    want_numbers(args, 1)?;
+    if args.len() == 3 {
+        want(args, 2, &float())?;
+    }
+    Ok(float())
+}
+
+fn metrics_auc(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 2)
+}
+fn metrics_rank_sum(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 2)
+}
+fn metrics_f1(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 3)
+}
+fn metrics_log_loss(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 2)
+}
+
 fn floats_to_floats(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &vec_of(float()))?;
@@ -6910,6 +6939,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     ("std::metrics::count", sig(metrics_count)),
     ("std::metrics::set", sig(metrics_set)),
+    ("std::metrics::auc", sig(metrics_auc)),
+    ("std::metrics::rank_sum", sig(metrics_rank_sum)),
+    ("std::metrics::f1", sig(metrics_f1)),
+    ("std::metrics::log_loss", sig(metrics_log_loss)),
     ("std::log::debug", sig(log_write)),
     ("std::log::info", sig(log_write)),
     ("std::log::warn", sig(log_write)),

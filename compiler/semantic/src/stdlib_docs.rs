@@ -140,7 +140,7 @@ pub const MODULES: &[(&str, &str)] = &[
     ),
     (
         "metrics",
-        "Counters the program makes, listed by the server's `/metrics`.",
+        "Evaluation metrics over numeric columns (`auc`, `f1`, `log_loss`), plus counters the program makes, listed by the server's `/metrics`.",
     ),
     (
         "log",
@@ -2379,6 +2379,26 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::metrics::set",
         "std.metrics.set(name: Text, value: Float, labels: Map[Text, Text] = {})",
         "Sets the gauge called `name` to `value`, an `Int` or a `Float`: a number that goes up and down, such as the entries of a cache. The last call wins. The server lists it in `/metrics` when it runs with `--metrics`, under its own name with `# TYPE name gauge`: `name value`, or `name{label=\"value\"} value` with labels. A value that is not finite is listed as `NaN`, `+Inf` or `-Inf`. The name and the labels follow the rules of `std.metrics.count`, with at most 1,000 label sets per name, and a name is a counter or a gauge, not both (using one for the other is an error). Needs no capability.",
+    ),
+    f(
+        "std::metrics::auc",
+        "std.metrics.auc(scores: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N]) -> Float",
+        "Rank-based ROC AUC with average ranks for ties, matching scikit-learn's `roc_auc_score`. Scores order with `-0.0 == 0.0` and NaN last; a single-class input gives `0.5`.",
+    ),
+    f(
+        "std::metrics::rank_sum",
+        "std.metrics.rank_sum(scores: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N]) -> Float",
+        "Sum of the average ranks of the positive labels, with the minimum positive rank sum `pos * (pos + 1) / 2` subtracted. `auc` divides this by `pos * neg`.",
+    ),
+    f(
+        "std::metrics::f1",
+        "std.metrics.f1(scores: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N], threshold: Float = 0.5) -> Float",
+        "Binary F1 of `scores >= threshold` against 0/1 `labels`: `2 * tp / (2 * tp + fp + fn)`, or `0.0` when there are no positive predictions or labels.",
+    ),
+    f(
+        "std::metrics::log_loss",
+        "std.metrics.log_loss(probabilities: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N]) -> Float",
+        "Binary log loss of probabilities against 0/1 `labels`, with probabilities clipped to `[1e-15, 1 - 1e-15]` and deterministic pairwise-128 summation.",
     ),
     // ---- log
     f(

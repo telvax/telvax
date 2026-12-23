@@ -1176,17 +1176,11 @@ pub(crate) fn call(
             let float =
                 t.half.is_some() || matches!(t.dtype(), DataType::Float32 | DataType::Float64);
             let data = t.to_f64_vec();
-            Ok(Value::vec(
-                data.into_iter()
-                    .map(|x| {
-                        if float {
-                            Value::Float(x)
-                        } else {
-                            Value::Int(x as i64)
-                        }
-                    })
-                    .collect(),
-            ))
+            if float {
+                Ok(Value::f64_vec(data))
+            } else {
+                Ok(Value::i64_vec(data.into_iter().map(|x| x as i64).collect()))
+            }
         }
         "to_f16" | "to_bf16" | "to_f32" | "to_f64" => {
             if args.len() != 1 {

@@ -28,6 +28,7 @@ pub mod gpu;
 mod image;
 mod interp;
 pub mod lora;
+mod metrics;
 mod ml;
 mod model;
 pub mod native_alloc;

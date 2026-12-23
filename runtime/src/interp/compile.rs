@@ -51,7 +51,16 @@ fn block(it: &Interp, b: &hir::Block) -> Code {
     let mut steps = Vec::new();
     let mut i = 0;
     while i < b.stmts.len() {
-        if let Some((len, plan)) = super::native_loops::split_scale_plan(&b.stmts[i..]) {
+        if let Some((len, plan)) = super::native_metrics::auc_block_plan(it, &b.stmts[i..]) {
+            let fallback = block_stmts(it, &b.stmts[i..i + len]);
+            steps.push(Step::Expr(Box::new(
+                move |it, ctx| match super::native_metrics::run_auc_block(&plan, it, ctx) {
+                    Some(result) => result.map(|()| Value::Unit),
+                    None => fallback(it, ctx),
+                },
+            )));
+            i += len;
+        } else if let Some((len, plan)) = super::native_loops::split_scale_plan(&b.stmts[i..]) {
             let fallback = block_stmts(it, &b.stmts[i..i + len]);
             steps.push(Step::Expr(Box::new(
                 move |it, ctx| match super::native_loops::run_split_scale(&plan, it, ctx) {
@@ -345,6 +354,20 @@ pub(super) fn expr(it: &Interp, e: &hir::Expr) -> Code {
             if let Some(plan) = super::native_loops::standardize_plan(e) {
                 Box::new(move |it, ctx| {
                     match super::native_loops::run_standardize_loop(&plan, it, ctx) {
+                        Some(result) => result.map(|()| Value::Unit),
+                        None => plain(it, ctx),
+                    }
+                })
+            } else if let Some(plan) = super::native_metrics::f1_plan(e) {
+                Box::new(
+                    move |it, ctx| match super::native_metrics::run_f1_loop(&plan, it, ctx) {
+                        Some(result) => result.map(|()| Value::Unit),
+                        None => plain(it, ctx),
+                    },
+                )
+            } else if let Some(plan) = super::native_metrics::log_loss_plan(e) {
+                Box::new(move |it, ctx| {
+                    match super::native_metrics::run_log_loss_loop(&plan, it, ctx) {
                         Some(result) => result.map(|()| Value::Unit),
                         None => plain(it, ctx),
                     }
