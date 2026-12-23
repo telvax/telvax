@@ -471,6 +471,29 @@ mod tests {
     /// `from_floats` matches NumPy's `array.astype("<f8").tobytes()` byte for byte, including
     /// signed zero, infinities, NaN payloads and row-major flattening of nested lists.
     #[test]
+    fn from_floats_compact_f64_buffers_keep_exact_bits() {
+        let vals = vec![
+            0.0f64,
+            -0.0,
+            1.5,
+            -2.25,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::from_bits(0x7ff8_0000_0000_1234),
+            f64::from_bits(0xfff8_0000_0000_4321),
+        ];
+        let expected: Vec<u8> = vals.iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert_eq!(
+            from_floats(&crate::value::Value::f64_vec(vals.clone())).unwrap(),
+            expected
+        );
+        assert_eq!(
+            from_floats(&crate::value::Value::f64_rows(vals, 2)).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
     fn from_floats_matches_ieee_754_little_endian_bytes() {
         let vals = vec![
             0.0f64,
