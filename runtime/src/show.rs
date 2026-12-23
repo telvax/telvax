@@ -6,6 +6,7 @@
 //! value is quoted, so `["a, b", "c"]` is not mistaken for three items.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use telvax_hir::{Prim, Ty};
 
@@ -25,53 +26,80 @@ pub struct TypeEnv<'a> {
 /// `x` as Python writes a float: the fewest digits that read back as `x`, with a `.0` when it is
 /// a whole number and an exponent when it is very large or very small.
 pub fn float_repr(x: f64) -> String {
+    let mut out = String::with_capacity(24);
+    write_float(&mut out, x);
+    out
+}
+
+/// Appends `x` as Python writes a float, straight into `out` with no intermediate allocation.
+pub(crate) fn write_float(out: &mut String, x: f64) {
     if x.is_finite() && x != 0.0 {
         let abs = x.abs();
         // In this range `{:e}` has an exponent of -4..16, so `repr_digits` would use the
-        // plain decimal form. Skip the scientific formatting allocation entirely.
+        // plain decimal form. Write it directly and skip the scientific formatting entirely.
         if (1e-4..1e16).contains(&abs) {
-            let mut plain = x.to_string();
-            if !plain.contains('.') {
-                plain.push_str(".0");
+            let start = out.len();
+            let _ = write!(out, "{x}");
+            if !out[start..].contains('.') {
+                out.push_str(".0");
             }
-            return plain;
+            return;
         }
     }
-    repr_digits(x, &format!("{x:e}"), &x.to_string())
+    write_repr_digits(out, x, &format!("{x:e}"), "");
 }
 
 /// The same for an `f32`, whose value is kept in an `f64`.
 pub fn float32_repr(x: f64) -> String {
-    let y = x as f32;
-    repr_digits(f64::from(y), &format!("{y:e}"), &y.to_string())
+    let mut out = String::with_capacity(16);
+    write_f32(&mut out, x);
+    out
 }
 
-fn repr_digits(x: f64, scientific: &str, plain: &str) -> String {
+pub(crate) fn write_f32(out: &mut String, x: f64) {
+    let y = x as f32;
+    write_repr_digits(out, f64::from(y), &format!("{y:e}"), &y.to_string());
+}
+
+fn write_repr_digits(out: &mut String, x: f64, scientific: &str, plain: &str) {
     if x.is_nan() {
-        return "nan".into();
+        out.push_str("nan");
+        return;
     }
     if x.is_infinite() {
-        return if x < 0.0 { "-inf" } else { "inf" }.into();
+        out.push_str(if x < 0.0 { "-inf" } else { "inf" });
+        return;
     }
     if x == 0.0 {
-        return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
+        out.push_str(if x.is_sign_negative() { "-0.0" } else { "0.0" });
+        return;
     }
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((scientific, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
     if (-4..16).contains(&exponent) {
-        return if plain.contains('.') {
-            plain.to_string()
+        let start = out.len();
+        if plain.is_empty() {
+            let _ = write!(out, "{x}");
         } else {
-            format!("{plain}.0")
-        };
+            out.push_str(plain);
+        }
+        if !out[start..].contains('.') {
+            out.push_str(".0");
+        }
+        return;
     }
     let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.abs())
+    let _ = write!(out, "{mantissa}e{sign}{:02}", exponent.abs());
 }
 
 /// `s` between double quotes, with the escapes a Telvax text can hold.
 pub fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
+    write_quoted(&mut out, s);
+    out
+}
+
+fn write_quoted(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {
@@ -85,7 +113,6 @@ pub fn quote(s: &str) -> String {
         }
     }
     out.push('"');
-    out
 }
 
 /// `v` as text. `ty` is its type when it is known; `quoted` writes a `Text` with quotes (what a
@@ -105,15 +132,19 @@ fn write(out: &mut String, v: &Value, ty: Option<&Ty>, env: &TypeEnv, quoted: bo
     match v {
         Value::Unit => out.push_str("None"),
         Value::Bool(b) => out.push_str(if *b { "True" } else { "False" }),
-        Value::Int(i) => out.push_str(&i.to_string()),
-        Value::Float(x) => out.push_str(&if matches!(ty, Some(Ty::Prim(Prim::F32))) {
-            float32_repr(*x)
-        } else {
-            float_repr(*x)
-        }),
+        Value::Int(i) => {
+            let _ = write!(out, "{i}");
+        }
+        Value::Float(x) => {
+            if matches!(ty, Some(Ty::Prim(Prim::F32))) {
+                write_f32(out, *x);
+            } else {
+                write_float(out, *x);
+            }
+        }
         Value::Str(s) => {
             if quoted {
-                out.push_str(&quote(s));
+                write_quoted(out, s);
             } else {
                 out.push_str(s);
             }

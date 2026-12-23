@@ -2,6 +2,8 @@
 
 use sha2::{Digest, Sha256};
 
+use crate::value::Value;
+
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Lower case hexadecimal, two digits for each byte.
@@ -105,6 +107,199 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
 
 pub fn sha256(data: &[u8]) -> Vec<u8> {
     Sha256::digest(data).to_vec()
+}
+
+/// Rounds `x` to a compile-time-constant decimal scale (ties to even, NumPy `np.round` parity),
+/// preserving non-finite values and `-0.0`. Identical to `round_decimals` with a precomputed scale.
+#[inline]
+pub(crate) fn round_with_scale(x: f64, scale: f64) -> f64 {
+    let scaled = x * scale;
+    if !x.is_finite() || !scaled.is_finite() {
+        return x;
+    }
+    let rounded = scaled.round_ties_even() / scale;
+    if rounded == 0.0 && x.is_sign_negative() {
+        -0.0
+    } else {
+        rounded
+    }
+}
+
+/// Fuses a compiled f64 map, its little-endian byte view and SHA-256 into one pass and one
+/// contiguous byte allocation, with exact byte parity to `from_floats` + `sha256`.
+pub(crate) fn sha256_floats(
+    v: &Value,
+    prog: Option<&crate::f64_expr::F64Program>,
+) -> Result<Vec<u8>, String> {
+    sha256_floats_impl(
+        v,
+        prog.and_then(crate::f64_expr::F64Program::round_scale),
+        prog,
+    )
+}
+
+/// As [`sha256_floats`], with the decimal scale precomputed at compile time.
+pub(crate) fn sha256_floats_scaled(v: &Value, scale: Option<f64>) -> Result<Vec<u8>, String> {
+    sha256_floats_impl(v, scale, None)
+}
+
+fn sha256_floats_impl(
+    v: &Value,
+    scale: Option<f64>,
+    prog: Option<&crate::f64_expr::F64Program>,
+) -> Result<Vec<u8>, String> {
+    use crate::value::{Native, VecStorageRef};
+    use arrow::array::{Float32Array, Float64Array};
+
+    #[inline]
+    fn push_plain(out: &mut Vec<u8>, xs: &[f64]) {
+        out.reserve(xs.len() * 8);
+        for &x in xs {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+
+    #[inline]
+    fn push_rounded(out: &mut Vec<u8>, xs: &[f64], scale: f64) {
+        out.reserve(xs.len() * 8);
+        for &x in xs {
+            let y = round_with_scale(x, scale);
+            out.extend_from_slice(&y.to_le_bytes());
+        }
+    }
+
+    fn push_mapped(
+        out: &mut Vec<u8>,
+        xs: &[f64],
+        prog: &crate::f64_expr::F64Program,
+    ) -> Result<(), String> {
+        out.reserve(xs.len() * 8);
+        for &x in xs {
+            let y = prog.eval(x, 0).map_err(str::to_string)?;
+            out.extend_from_slice(&y.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    fn push_f64(
+        out: &mut Vec<u8>,
+        xs: &[f64],
+        scale: Option<f64>,
+        prog: Option<&crate::f64_expr::F64Program>,
+    ) -> Result<(), String> {
+        match (scale, prog) {
+            (Some(s), _) => {
+                push_rounded(out, xs, s);
+                Ok(())
+            }
+            (None, Some(p)) => push_mapped(out, xs, p),
+            (None, None) => {
+                push_plain(out, xs);
+                Ok(())
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    match v {
+        Value::Vec(vec) => {
+            if vec.with_storage(|s| !matches!(s, VecStorageRef::Boxed(_))) {
+                vec.with_storage(|s| match s {
+                    VecStorageRef::F64(xs) | VecStorageRef::F64Rows { data: xs, .. } => {
+                        push_f64(&mut out, xs, scale, prog)
+                    }
+                    VecStorageRef::I64(xs) => {
+                        out.reserve(xs.len() * 8);
+                        for &n in xs {
+                            let x = n as f64;
+                            let y = match (scale, prog) {
+                                (Some(s), _) => round_with_scale(x, s),
+                                (None, Some(p)) => p.eval(x, 0).map_err(str::to_string)?,
+                                (None, None) => x,
+                            };
+                            out.extend_from_slice(&y.to_le_bytes());
+                        }
+                        Ok(())
+                    }
+                    VecStorageRef::I64Range { start, end } => {
+                        out.reserve((end - start).max(0) as usize * 8);
+                        for n in start..end {
+                            let x = n as f64;
+                            let y = match (scale, prog) {
+                                (Some(s), _) => round_with_scale(x, s),
+                                (None, Some(p)) => p.eval(x, 0).map_err(str::to_string)?,
+                                (None, None) => x,
+                            };
+                            out.extend_from_slice(&y.to_le_bytes());
+                        }
+                        Ok(())
+                    }
+                    VecStorageRef::Boxed(_) | VecStorageRef::RowView(_) => unreachable!(),
+                })?;
+                return Ok(sha256(&out));
+            }
+        }
+        Value::Tensor(t) => {
+            if t.array.null_count() != 0 {
+                return Err("from_floats cannot hash a tensor with nulls".to_string());
+            }
+            match t.array.data_type() {
+                arrow::datatypes::DataType::Float64 => {
+                    let a = t
+                        .array
+                        .as_any()
+                        .downcast_ref::<Float64Array>()
+                        .expect("Float64 array");
+                    push_f64(&mut out, a.values(), scale, prog)?;
+                    return Ok(sha256(&out));
+                }
+                arrow::datatypes::DataType::Float32 => {
+                    let a = t
+                        .array
+                        .as_any()
+                        .downcast_ref::<Float32Array>()
+                        .expect("Float32 array");
+                    out.reserve(a.len() * 8);
+                    for &x in a.values() {
+                        let x = f64::from(x);
+                        let y = match (scale, prog) {
+                            (Some(s), _) => round_with_scale(x, s),
+                            (None, Some(p)) => p.eval(x, 0).map_err(str::to_string)?,
+                            (None, None) => x,
+                        };
+                        out.extend_from_slice(&y.to_le_bytes());
+                    }
+                    return Ok(sha256(&out));
+                }
+                arrow::datatypes::DataType::UInt16 if t.half.is_some() => {
+                    let xs = t.to_f64_vec();
+                    push_f64(&mut out, &xs, scale, prog)?;
+                    return Ok(sha256(&out));
+                }
+                other => {
+                    return Err(format!(
+                        "from_floats needs a tensor of f64, f32, f16 or bf16, found {other}"
+                    ));
+                }
+            }
+        }
+        Value::Native(Native::Bytes(_)) => {
+            return Err("from_floats needs Float values, found Bytes".to_string());
+        }
+        _ => {}
+    }
+    // Fallback for boxed lists and scalars: honour `from_floats` validation and map semantics.
+    let bytes = from_floats(v)?;
+    if scale.is_some() || prog.is_some() {
+        let xs: Vec<f64> = bytes
+            .chunks_exact(8)
+            .map(|c| f64::from_le_bytes(c.try_into().expect("8 bytes")))
+            .collect();
+        push_f64(&mut out, &xs, scale, prog)?;
+        Ok(sha256(&out))
+    } else {
+        Ok(sha256(&bytes))
+    }
 }
 
 /// Round a float to `decimals` decimal places with ties to even (NumPy's `np.round`).

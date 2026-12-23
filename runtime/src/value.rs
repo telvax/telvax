@@ -809,7 +809,7 @@ pub(crate) enum VecStorageRef<'a> {
 }
 
 #[derive(Debug)]
-enum VecStorage {
+pub(crate) enum VecStorage {
     Boxed(Vec<Value>),
     /// Compact `List[Float]` storage: one `f64` per element, no `Value` boxing.
     F64(Vec<f64>),
@@ -852,8 +852,14 @@ impl VecVal {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn write(&self) -> std::sync::RwLockWriteGuard<'_, VecStorage> {
+    pub(crate) fn write(&self) -> std::sync::RwLockWriteGuard<'_, VecStorage> {
         self.0.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether this vector has no other live reference, so a consumer may safely mutate it in
+    /// place instead of allocating a copy.
+    pub(crate) fn is_unique(arc: &Arc<Self>) -> bool {
+        Arc::strong_count(arc) == 1 && Arc::weak_count(arc) == 0
     }
 
     /// Borrows the storage once under the read lock, without boxing numeric elements.
@@ -871,6 +877,25 @@ impl VecVal {
                 start: *start,
                 end: *end,
             }),
+        }
+    }
+
+    /// Moves the backing `Vec<f64>` out of a uniquely owned compact float vector. Returns the
+    /// original `Value` untouched when it is shared or not compact, so copy-on-write semantics
+    /// stay intact and callers can safely reuse the buffer they own.
+    pub(crate) fn take_f64_vec(v: Value) -> Result<Vec<f64>, Value> {
+        let Value::Vec(arc) = v else {
+            return Err(v);
+        };
+        match Arc::try_unwrap(arc) {
+            Ok(vv) => {
+                let storage = vv.0.into_inner().unwrap_or_else(|e| e.into_inner());
+                match storage {
+                    VecStorage::F64(xs) | VecStorage::F64Rows { data: xs, .. } => Ok(xs),
+                    other => Err(Value::Vec(Arc::new(VecVal(RwLock::new(other))))),
+                }
+            }
+            Err(arc) => Err(Value::Vec(arc)),
         }
     }
 

@@ -997,7 +997,7 @@ fn reduce_argmax(path: &str, args: &[Value], result: &Ty) -> Res {
 /// Abramowitz & Stegun 7.1.26 error function, accurate to ~1.5e-7 (well within f32 tolerances).
 pub(crate) fn call(
     path: &str,
-    args: &[Value],
+    args: &mut crate::value::Args,
     result: &Ty,
     quantization: telvax_hir::Quantization,
     device: crate::interp::Device,
@@ -1023,12 +1023,24 @@ pub(crate) fn call(
         }
         "from_vec" => {
             let (named_shape, dtype) = target_opt(result, path)?;
-            let Value::Vec(items) = &args[0] else {
-                return err("`from_vec` needs a Vec");
+            let owned = match crate::value::VecVal::take_f64_vec(std::mem::replace(
+                &mut args[0],
+                Value::Unit,
+            )) {
+                Ok(data) => Some(data),
+                Err(original) => {
+                    args[0] = original;
+                    None
+                }
             };
-            let data = if let Some(data) = crate::vec_kernel::try_to_f64_vec(&args[0]) {
+            let data = if let Some(data) = owned {
+                data
+            } else if let Some(data) = crate::vec_kernel::try_to_f64_vec(&args[0]) {
                 data
             } else {
+                let Value::Vec(items) = &args[0] else {
+                    return err("`from_vec` needs a Vec");
+                };
                 let mut data = Vec::new();
                 for v in items.snapshot() {
                     data.push(match v {

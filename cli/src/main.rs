@@ -1317,11 +1317,11 @@ fn run_program(
     let (quant, args) = take_quantize(&args)?;
     let (device, args) = take_device(&args)?;
     let (workers, args) = take_workers(&args);
-    let mut names: Vec<String> = hir.fns.iter().map(|f| f.name.clone()).collect();
-    names.sort();
     let interp = Interp::with_caps(hir, false, caps).or_else(|e| failed(e.to_string()))?;
     interp.set_max_depth(max_depth);
     if interp.signature(func).is_none() {
+        let mut names: Vec<&str> = interp.fn_names().collect();
+        names.sort_unstable();
         return failed(format!(
             "`{}` has no function `{func}`; it has: {}",
             usage.program,

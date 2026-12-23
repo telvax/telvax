@@ -943,7 +943,13 @@ pub(crate) fn call_function(
         {
             return r;
         }
-        let out = crate::tensor::call(path, &args, result, interp.quantization(), interp.device())?;
+        let out = crate::tensor::call(
+            path,
+            &mut args,
+            result,
+            interp.quantization(),
+            interp.device(),
+        )?;
         crate::autograd::record(&interp.autograd, path, &args, &out)?;
         return Ok(out);
     }
@@ -1958,7 +1964,8 @@ pub(crate) fn call_function(
             ))
         }
         "std::iter::map" => {
-            if let Some(res) = crate::vec_kernel::try_map(interp, &args[0], &args[1]) {
+            let f = args[1].clone();
+            if let Some(res) = crate::vec_kernel::try_map(interp, &mut args[0], &f) {
                 return res;
             }
             let items = want_vec(&args[0])?;
@@ -2386,7 +2393,11 @@ pub(crate) fn call_function(
             // The common case for `str(number)` when assembling reports: avoid the general
             // `show` writer and the `TypeEnv` it needs, while keeping identical output.
             Value::Str(s) => Value::Str(s.clone()),
-            Value::Float(x) => Value::str(crate::show::float_repr(*x)),
+            Value::Float(x) => {
+                let mut s = String::with_capacity(24);
+                crate::show::write_float(&mut s, *x);
+                Value::str(s)
+            }
             Value::Int(i) => Value::str(i.to_string()),
             Value::Bool(b) => Value::str(if *b { "True" } else { "False" }),
             other => Value::str(other.to_string()),
@@ -2796,7 +2807,8 @@ pub(crate) fn call_function(
             Ok(Value::vec(out))
         }
         "std::iter::flat_map" => {
-            if let Some(res) = crate::vec_kernel::try_flat_map(interp, &args[0], &args[1]) {
+            let f = args[1].clone();
+            if let Some(res) = crate::vec_kernel::try_flat_map(interp, &mut args[0], &f) {
                 return res;
             }
             let mut out: Vec<Value> = Vec::new();
