@@ -600,9 +600,16 @@ pub(crate) fn conform(
             .index_of(name)
             .map_err(|_| RuntimeError::new(format!("the data has no column `{name}`")))?;
         let want = arrow_type(ty)?;
-        let col = cast(batch.column(idx), &want).map_err(|e| {
-            RuntimeError::new(format!("column `{name}` cannot be read as {want}: {e}"))
-        })?;
+        let src = batch.column(idx);
+        // When the Parquet/Arrow decoder already produced the column's exact compact type,
+        // keep its buffer (and null bitmap) as-is instead of going through the cast kernel.
+        let col = if src.data_type() == &want {
+            src.clone()
+        } else {
+            cast(src, &want).map_err(|e| {
+                RuntimeError::new(format!("column `{name}` cannot be read as {want}: {e}"))
+            })?
+        };
         if col.null_count() > 0 && !matches!(ty, Ty::Option(_)) {
             return err(format!(
                 "column `{name}` contains empty values; declare it `{ty}?` to allow them"
@@ -1236,13 +1243,25 @@ fn parquet_batches(
     path: &str,
     size: Option<usize>,
 ) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeError> {
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
+    use parquet::file::metadata::ParquetStatisticsPolicy;
     let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
-    let mut builder =
-        ParquetRecordBatchReaderBuilder::try_new(file).map_err(io("reading Parquet"))?;
-    if let Some(n) = size {
-        builder = builder.with_batch_size(n);
-    }
+    // Eager reads never prune row groups or columns, so decoding column/size/encoding
+    // statistics from the footer is wasted work.
+    let options = ArrowReaderOptions::new()
+        .with_column_stats_policy(ParquetStatisticsPolicy::SkipAll)
+        .with_size_stats_policy(ParquetStatisticsPolicy::SkipAll)
+        .with_encoding_stats_policy(ParquetStatisticsPolicy::SkipAll);
+    let mut builder = ParquetRecordBatchReaderBuilder::try_new_with_options(file, options)
+        .map_err(io("reading Parquet"))?;
+    // Eager readers materialise every row anyway: decode the whole file in one batch (up to a
+    // 1M-row cap) rather than slicing row groups into 1024-row batches and concatenating them.
+    // Bounded batch callers pass `size` explicitly and keep their requested chunk size.
+    let batch_size = size.unwrap_or_else(|| {
+        let rows = builder.metadata().file_metadata().num_rows() as usize;
+        rows.clamp(1, 1 << 20)
+    });
+    builder = builder.with_batch_size(batch_size);
     let file_schema = builder.schema().clone();
     let batches = builder
         .build()
@@ -1254,8 +1273,12 @@ fn parquet_batches(
 
 #[cfg(feature = "tables")]
 fn read_parquet(path: &str, fields: &[(String, Ty)]) -> Result<RecordBatch, RuntimeError> {
-    let (file_schema, batches) = parquet_batches(path, None)?;
-    let all = concat_batches(&file_schema, &batches).map_err(io("reading Parquet"))?;
+    let (file_schema, mut batches) = parquet_batches(path, None)?;
+    let all = match batches.len() {
+        1 => batches.pop().expect("one batch"),
+        0 => RecordBatch::new_empty(file_schema),
+        _ => concat_batches(&file_schema, &batches).map_err(io("reading Parquet"))?,
+    };
     conform(&all, fields)
 }
 
