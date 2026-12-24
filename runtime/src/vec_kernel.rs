@@ -418,8 +418,8 @@ impl Compiler<'_, '_> {
                     let idx_code = self.compile(index)?;
                     let array = match &self.env[env_idx] {
                         EnvVal::RowView(t) => {
-                            let idx = t.batch.schema().index_of(name).ok()?;
-                            compile_col(&t.batch.column(idx))?
+                            let idx = t.batch().ok()?.schema().index_of(name).ok()?;
+                            compile_col(&t.batch().ok()?.column(idx))?
                         }
                         _ => return None,
                     };
@@ -1109,8 +1109,8 @@ fn row_view_field_col(
     let EnvVal::RowView(t) = &env[idx] else {
         return None;
     };
-    let col = t.batch.schema().index_of(name).ok()?;
-    compile_col(&t.batch.column(col))
+    let col = t.batch().ok()?.schema().index_of(name).ok()?;
+    compile_col(&t.batch().ok()?.column(col))
 }
 
 fn local_id(e: &hir::Expr) -> Option<LocalId> {

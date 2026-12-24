@@ -1544,16 +1544,12 @@ pub(crate) fn call_function(
         "std::frame::to_json" => {
             let t = want_frame(&args[0])?;
             let path = want_str(&args[1])?;
-            let json = crate::table::frame_summary(t);
-            let text = serde_json::to_string_pretty(&json)
-                .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))?;
-            std::fs::write(&*path, text)
-                .map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
+            crate::native_table::frame_to_json(t, &path)?;
             Ok(Value::Unit)
         }
         "std::frame::columns" => Ok(Value::vec(
             want_frame(&args[0])?
-                .batch
+                .batch()?
                 .schema()
                 .fields()
                 .iter()
@@ -1574,10 +1570,7 @@ pub(crate) fn call_function(
             Ok(
                 match crate::table::frame_read_csv(&path, columns.as_deref()) {
                     Ok(batch) => {
-                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
-                            schema: String::new(),
-                            batch,
-                        }))))
+                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal::new(String::new(), batch)))))
                     }
                     Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
                 },
@@ -1608,10 +1601,7 @@ pub(crate) fn call_function(
             Ok(
                 match crate::table::frame_from_image_dir(&path, classes.as_deref(), limit) {
                     Ok(batch) => {
-                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
-                            schema: String::new(),
-                            batch,
-                        }))))
+                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal::new(String::new(), batch)))))
                     }
                     Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
                 },
@@ -1633,7 +1623,7 @@ pub(crate) fn call_function(
         "std::frame::column" => {
             let t = want_frame(&args[0])?;
             let name = want_str(&args[1])?;
-            let schema = t.batch.schema();
+            let schema = t.batch()?.schema();
             let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
             let Some(idx) = names.iter().position(|n| *n == &*name) else {
                 return Err(RuntimeError::new(format!(

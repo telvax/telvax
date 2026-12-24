@@ -128,12 +128,9 @@ fn shuffle(g: &GeneratorVal, xs: &mut [u64]) {
 }
 
 fn take(t: &TableVal, rows: Vec<u64>) -> Result<Value, RuntimeError> {
-    let batch = take_record_batch(&t.batch, &UInt64Array::from(rows))
+    let batch = take_record_batch(t.batch()?, &UInt64Array::from(rows))
         .map_err(|e| RuntimeError::new(format!("taking rows: {e}")))?;
-    Ok(Value::Table(Arc::new(TableVal {
-        schema: t.schema.clone(),
-        batch,
-    })))
+    Ok(Value::Table(Arc::new(TableVal::new(t.schema.clone(), batch))))
 }
 
 fn split_pair(
@@ -499,7 +496,7 @@ impl FeaturesVal {
         categorical: Vec<String>,
     ) -> Result<Self, RuntimeError> {
         let what = "Features.fit";
-        column(&t.batch, &target, what)?;
+        column(t.batch()?, &target, what)?;
         let mut seen = BTreeSet::new();
         for name in numeric.iter().chain(&categorical) {
             if *name == target {
@@ -517,14 +514,14 @@ impl FeaturesVal {
         let numeric = numeric
             .into_iter()
             .map(|n| {
-                let xs = numbers(&column(&t.batch, &n, what)?, &n)?;
+                let xs = numbers(&column(t.batch()?, &n, what)?, &n)?;
                 Ok((n, fit_scaler(&xs)?))
             })
             .collect::<Result<_, RuntimeError>>()?;
         let categorical = categorical
             .into_iter()
             .map(|n| {
-                let col = column(&t.batch, &n, what)?;
+                let col = column(t.batch()?, &n, what)?;
                 let values = labels_of(&col)?;
                 Ok((n, sorted_labels(values.iter())))
             })
@@ -542,14 +539,14 @@ impl FeaturesVal {
         let (rows, width) = (t.rows(), self.width());
         let mut out = vec![0f32; rows * width];
         for (j, (name, s)) in self.numeric.iter().enumerate() {
-            let xs = numbers(&column(&t.batch, name, "Features.transform")?, name)?;
+            let xs = numbers(&column(t.batch()?, name, "Features.transform")?, name)?;
             for (r, x) in xs.iter().enumerate() {
                 out[r * width + j] = s.apply(*x) as f32;
             }
         }
         let mut base = self.numeric.len();
         for (name, classes) in &self.categorical {
-            let values = labels_of(&column(&t.batch, name, "Features.transform")?)?;
+            let values = labels_of(&column(t.batch()?, name, "Features.transform")?)?;
             let at: HashMap<&String, usize> =
                 classes.iter().enumerate().map(|(i, c)| (c, i)).collect();
             for (r, v) in values.iter().enumerate() {
@@ -1182,7 +1179,7 @@ pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value,
         }
         "split_stratified" => {
             let t = want_table(interp, &args[0])?;
-            let col = column(&t.batch, &want_str(&args[1])?, "split_stratified")?;
+            let col = column(t.batch()?, &want_str(&args[1])?, "split_stratified")?;
             let share = test_size(&args[2], "split_stratified")?;
             let g = GeneratorVal::new(want_i64(&args[3])?);
             let values = labels_of(&col)?;

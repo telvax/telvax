@@ -1192,7 +1192,55 @@ impl TensorVal {
 #[derive(Debug, Clone)]
 pub struct TableVal {
     pub schema: String,
-    pub batch: arrow::record_batch::RecordBatch,
+    batch: Arc<std::sync::OnceLock<Result<arrow::record_batch::RecordBatch, String>>>,
+    /// CSV source of a table returned by `std.table.read_csv`, so a column access can decode
+    /// just that column instead of the whole file.
+    pub(crate) csv_source: Option<(Arc<str>, Vec<(String, Ty)>)>,
+    cols: Arc<Mutex<HashMap<String, arrow::array::ArrayRef>>>,
+}
+
+impl TableVal {
+    pub fn new(schema: String, batch: arrow::record_batch::RecordBatch) -> Self {
+        let cell = Arc::new(std::sync::OnceLock::new());
+        let _ = cell.set(Ok(batch));
+        Self { schema, batch: cell, csv_source: None, cols: Arc::new(Mutex::new(HashMap::new())) }
+    }
+
+    pub fn from_csv(schema: String, path: Arc<str>, fields: Vec<(String, Ty)>) -> Self {
+        Self {
+            schema,
+            batch: Arc::new(std::sync::OnceLock::new()),
+            csv_source: Some((path, fields)),
+            cols: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn batch(&self) -> Result<&arrow::record_batch::RecordBatch, crate::interp::RuntimeError> {
+        let res = self.batch.get_or_init(|| {
+            let Some((path, fields)) = &self.csv_source else {
+                return Err("table has no batch".to_string());
+            };
+            crate::table::read_csv(path, fields)
+                .map_err(|e| e.to_string())
+        });
+        res.as_ref().map_err(|e| crate::interp::RuntimeError::new(e.clone()))
+    }
+
+    /// Decode one column straight from the CSV, caching it for repeated reads.
+    pub fn csv_column(
+        &self,
+        name: &str,
+    ) -> Option<Result<arrow::array::ArrayRef, crate::interp::RuntimeError>> {
+        let (path, fields) = self.csv_source.as_ref()?;
+        if let Some(col) = self.cols.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
+            return Some(Ok(col.clone()));
+        }
+        let res = crate::table::read_csv_column(path, fields, name);
+        if let Ok(col) = &res {
+            self.cols.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), col.clone());
+        }
+        Some(res)
+    }
 }
 
 /// A table whose batches are read from a file only when a result is asked for.
@@ -2111,7 +2159,7 @@ impl Value {
             Value::LazyTable(t) => format!("Table[{} stream]", t.schema),
             Value::Frame(t) => format!(
                 "Frame[{} columns, {} rows]",
-                t.batch.num_columns(),
+                t.batch().map(|b| b.num_columns()).unwrap_or(0),
                 t.rows()
             ),
             Value::Status(code, msg) => format!("{code}: {msg}"),
@@ -2216,10 +2264,7 @@ pub fn from_json(
                 .collect::<Result<Vec<_>, _>>()?;
             crate::table::rows_to_batch(fields, &rows)
                 .map(|batch| {
-                    Value::Table(Arc::new(TableVal {
-                        schema: name.clone(),
-                        batch,
-                    }))
+                    Value::Table(Arc::new(TableVal::new(name.clone(), batch)))
                 })
                 .map_err(|e| e.message)
         }

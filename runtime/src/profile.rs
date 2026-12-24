@@ -525,8 +525,8 @@ fn size(v: &Value) -> (u64, u64) {
                 .map_or(0, |rows| rows.len() as u64),
         ),
         Value::Table(t) => (
-            t.batch.num_rows() as u64,
-            t.batch.get_array_memory_size() as u64,
+            t.batch().map(|b| b.num_rows()).unwrap_or(0) as u64,
+            t.batch().map(|b| b.get_array_memory_size()).unwrap_or(0) as u64,
         ),
         Value::Tensor(t) => (
             t.shape.iter().product::<usize>() as u64,

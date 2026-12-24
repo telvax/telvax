@@ -15,26 +15,22 @@ python3 benchmarks/tables/bench_tables_aot.py --telvax target/release/telvax --n
 python3 benchmarks/tables/bench_tables_aot.py --telvax target/release/telvax --n 1000000
 ```
 
-## Measured 2026-12-15 — final release build, 2-core arm64 VM (Oracle Ampere, 11 GB)
+## Measured 2026-12-24 — final release build, 2-core arm64 VM (Oracle Ampere, 11 GB)
 
-CSV columns `id,region,units,price`; four regions; `id` is unique per row. Medians in ms.
+CSV columns `id,region,units,price`; four regions; `id` is unique per row. Medians in ms,
+one discarded warm-up + 5 measured runs, differential check `all four agree` on both workloads
+(`describe` JSON digest `ea8ad9bacbb1`, `group_by` count 4):
 
 | rows | workload | Interpreter | Native (AOT) | pandas | Python stdlib |
 |---:|---|---:|---:|---:|---:|
-| 200,000 | `read_csv().describe().to_json()` | 369.4 | **180.8** | 597.3 | 639.7 |
-| 200,000 | `read_csv().group_by().len()` | 76.2 | **61.7** | 499.7 | 460.5 |
-| 1,000,000 | `read_csv().describe().to_json()` | 1747.3 | **968.0** | 1137.5 | 3150.9 |
-| 1,000,000 | `read_csv().group_by().len()` | 294.3 | **265.4** | 606.6 | 2137.9 |
+| 1,000,000 | `read_csv().describe().to_json()` | 1127.2 | **1027.8** | 1177.8 | 3225.8 |
+| 1,000,000 | `read_csv().group_by().len()` | 344.8 | **298.2** | 633.4 | 2184.5 |
 
-Phase 1 tied pandas at 1M rows (1094 vs 1125 ms, within the 5% tie rule). Phase 2 streams the
-profile JSON straight to a buffered file instead of building a `serde_json::Value` tree of every
-distinct value: 1M `describe()` is now **968 ms, 15% faster than pandas** on the same CSV and
-machine, and 1.8x faster than the interpreter. The output is byte-identical to the interpreter's
-(checked in the differential test and by JSON digest in the harness). `group_by` is 2.3x faster
-than pandas and 11% faster than the interpreter.
-
-The JIT harness remains in the repository; JIT compilation adds a fixed ~40 ms per process, so the
-AOT executable is the path the RFC's performance bar is measured on.
+The interpreted `describe()` now uses the native streaming summary (`distinct_texts` with typed
+hash sets and one formatting pass per distinct value) instead of building one `Value`/`String`
+per cell: the 1.5× loss to pandas became a narrow win/technical tie (4–7% depending on run),
+while native AOT is 12.7% faster than pandas. `group_by` is 1.8× faster interpreted and 2.1×
+faster native than pandas.
 
 ## What was optimised
 
