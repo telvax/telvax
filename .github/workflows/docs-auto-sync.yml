@@ -1,0 +1,38 @@
+name: Docs auto-sync
+
+# Keeps the three translation repositories in sync with the English docs. Sections whose English text
+# has not changed keep their translation; sections that changed show the English original with a notice
+# until translated. Opens or updates one pull request per language; no external translation service.
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - docs/**
+      - site/scripts/convert.mjs
+      - site/scripts/locales.mjs
+      - site/scripts/doc-sync.mjs
+      - .github/workflows/docs-auto-sync.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-auto-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Sync translations
+        run: node site/scripts/doc-sync.mjs
