@@ -1,19 +1,14 @@
 //! PTX module cache and kernel launcher over the CUDA Driver API (RFC 0049 sections 3-4).
 //!
-//! `cuModuleLoadDataEx` compiles the embedded PTX emitted by `compiler/accel/src/ptx.rs` with
-//! `CU_JIT_TARGET = sm_<major><minor>`, `CU_JIT_OPTIMIZATION_LEVEL = 3`, `CU_JIT_FMA = 0` and a
-//! 4 KiB `CU_JIT_ERROR_LOG_BUFFER`. Modules are cached per `(device_ordinal, sm, hash(ptx), mode)`.
+//! `cuModuleLoadData` compiles the embedded PTX emitted by `compiler/accel/src/ptx.rs` using the
+//! current context target and no JIT option buffers. Modules are cached per `(device_ordinal, sm, hash(ptx), mode)`.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_uint, c_void};
+use std::ffi::{CString, c_void};
 
 use super::MatmulMode;
 use super::context::CudaContext;
-use super::driver::{
-    CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_FMA,
-    CU_JIT_OPTIMIZATION_LEVEL, CU_JIT_TARGET, CUDA_SUCCESS, CUfunction, CUmodule, CudaError,
-    JIT_ERROR_LOG_BYTES, MIN_SM,
-};
+use super::driver::{CUDA_SUCCESS, CUfunction, CUmodule, CudaError, MIN_SM};
 
 /// PTX emitted by `compiler/accel/src/ptx.rs` (`sm_80`, LLVM 22 NVPTX).
 pub const EMBEDDED_PTX: &str = include_str!("kernels.sm_80.ptx");
@@ -330,6 +325,9 @@ pub fn num_partials(n: usize) -> usize {
 pub struct CachedModule {
     pub module: CUmodule,
     pub functions: HashMap<String, CUfunction>,
+    /// Keep the NUL-terminated PTX alive for the lifetime of the module: Windows CUDA drivers
+    /// compile lazily and may read the PTX after `cuModuleLoadData` returns.
+    _ptx: CString,
 }
 
 #[derive(Debug, Default)]
@@ -358,7 +356,7 @@ impl ModuleCache {
         ctx: &CudaContext,
         name: &str,
         ptx: &str,
-        allow_fma: bool,
+        _allow_fma: bool,
     ) -> Result<CUfunction, CudaError> {
         let sm = ctx.sm();
         if sm < MIN_SM as u32 || sm < 80 {
@@ -373,51 +371,32 @@ impl ModuleCache {
         {
             return Ok(*f);
         }
+        if let Some(entry) = self.entries.get_mut(&key) {
+            let c_name = CString::new(name)
+                .map_err(|e| CudaError::new(format!("cuda: invalid kernel name: {e}")))?;
+            let mut func: CUfunction = CUfunction::default();
+            let rc = ctx.with_current(|| unsafe {
+                (ctx.driver().cuModuleGetFunction)(&mut func, entry.module, c_name.as_ptr())
+            })?;
+            if rc != CUDA_SUCCESS {
+                return Err(CudaError::from_result(
+                    rc,
+                    "cuModuleGetFunction",
+                    ctx.driver(),
+                ));
+            }
+            entry.functions.insert(name.to_string(), func);
+            return Ok(func);
+        }
         let c_ptx = CString::new(ptx)
             .map_err(|e| CudaError::new(format!("cuda: PTX text contains a NUL byte: {e}")))?;
-        let mut jit_log = vec![0 as c_char; JIT_ERROR_LOG_BYTES];
-        let mut log_size: c_uint = JIT_ERROR_LOG_BYTES as c_uint;
-        let mut opt_level: c_uint = 3;
-        let mut target: c_uint = sm as c_uint;
-        let mut fma: c_uint = u32::from(allow_fma);
-        let options: [c_uint; 5] = [
-            CU_JIT_ERROR_LOG_BUFFER,
-            CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
-            CU_JIT_OPTIMIZATION_LEVEL,
-            CU_JIT_TARGET,
-            CU_JIT_FMA,
-        ];
-        let mut values: [*mut c_void; 5] = [
-            jit_log.as_mut_ptr().cast(),
-            (&mut log_size as *mut c_uint).cast(),
-            (&mut opt_level as *mut c_uint).cast(),
-            (&mut target as *mut c_uint).cast(),
-            (&mut fma as *mut c_uint).cast(),
-        ];
         let api = ctx.driver();
         let mut module: CUmodule = CUmodule::default();
         let rc = ctx.with_current(|| unsafe {
-            (api.cuModuleLoadDataEx)(
-                &mut module,
-                c_ptx.as_ptr().cast(),
-                options.len() as c_uint,
-                options.as_ptr(),
-                values.as_mut_ptr(),
-            )
+            (api.cuModuleLoadData)(&mut module, c_ptx.as_ptr().cast())
         })?;
         if rc != CUDA_SUCCESS {
-            let log = unsafe { CStr::from_ptr(jit_log.as_ptr()) }
-                .to_string_lossy()
-                .into_owned();
-            let text = if log.trim().is_empty() {
-                api.error_string(rc)
-                    .unwrap_or_else(|| format!("CUresult {rc}"))
-            } else {
-                log
-            };
-            return Err(CudaError::new(format!(
-                "cuda: cuModuleLoadDataEx failed for sm_{sm:02}: {text}"
-            )));
+            return Err(CudaError::from_result(rc, "cuModuleLoadData", api));
         }
         let c_name = CString::new(name)
             .map_err(|e| CudaError::new(format!("cuda: invalid kernel name: {e}")))?;
@@ -426,17 +405,17 @@ impl ModuleCache {
             (api.cuModuleGetFunction)(&mut func, module, c_name.as_ptr())
         })?;
         if rc != CUDA_SUCCESS {
+            unsafe { (api.cuModuleUnload)(module) };
             return Err(CudaError::from_result(rc, "cuModuleGetFunction", api));
         }
-        let entry = self.entries.entry(key).or_insert_with(|| CachedModule {
-            module,
-            functions: HashMap::new(),
-        });
-        if entry.module != module {
-            unsafe { (api.cuModuleUnload)(module) };
-            return Ok(func);
-        }
-        entry.functions.insert(name.to_string(), func);
+        self.entries.insert(
+            key,
+            CachedModule {
+                module,
+                functions: HashMap::from([(name.to_string(), func)]),
+                _ptx: c_ptx,
+            },
+        );
         Ok(func)
     }
 }
