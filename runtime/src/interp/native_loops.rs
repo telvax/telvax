@@ -647,7 +647,7 @@ pub(super) fn run_split_scale(
         return None;
     }
     use arrow::array::{Array, BooleanArray, Float64Array};
-    let batch = &row_view.batch;
+    let batch = row_view.batch().ok()?;
     let mut cols = Vec::with_capacity(plan.cols);
     for name in &plan.features {
         let idx = batch.schema().index_of(name).ok()?;

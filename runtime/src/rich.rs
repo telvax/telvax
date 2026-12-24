@@ -21,7 +21,7 @@ pub fn html(v: &Value) -> Option<String> {
     match v {
         Value::LazyTable(_) => None,
         Value::Table(t) => {
-            let batch = &t.batch;
+            let batch = t.batch().ok()?;
             let schema = batch.schema();
             let mut out = String::from("<table class=\"telvax-table\"><thead><tr>");
             for f in schema.fields() {

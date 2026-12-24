@@ -45,6 +45,8 @@ onnx = ["dep:ort", "dep:tokenizers", "ort/download-binaries", "ort/lax-feature-m
 onnx-dynamic = ["dep:ort", "dep:tokenizers", "ort/load-dynamic", "onnx-providers"]
 
 [dependencies]
+libc = "0.2"
+memchr = "2"
 arrow = { version = "59", default-features = false, features = ["csv", "ipc"] }
 bytes = "1"
 # IEEE 754 binary16 and bfloat16 tensor buffers (RFC 0048).
