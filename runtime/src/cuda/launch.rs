@@ -417,6 +417,7 @@ impl CudaContext {
         grid: (u32, u32, u32),
         block: (u32, u32, u32),
     ) -> Result<(), CudaError> {
+        eprintln!("DBG enter launch {name}");
         let sig = signature(name).ok_or_else(|| {
             CudaError::new(format!("cuda: no launch signature for kernel `{name}`"))
         })?;
@@ -468,7 +469,7 @@ impl CudaContext {
             )
         })?;
         if rc != CUDA_SUCCESS {
-            return Err(CudaError::from_result(rc, "cuLaunchKernel", api));
+            return Err(CudaError::new(format!("cuda: cuLaunchKernel({name}) failed with {}", CudaError::from_result(rc, "cuLaunchKernel", api))));
         }
         self.record_launch();
         Ok(())
