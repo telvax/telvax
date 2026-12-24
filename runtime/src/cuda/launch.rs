@@ -356,7 +356,7 @@ impl ModuleCache {
         ctx: &CudaContext,
         name: &str,
         ptx: &str,
-        allow_fma: bool,
+        _allow_fma: bool,
     ) -> Result<CUfunction, CudaError> {
         let sm = ctx.sm();
         if sm < MIN_SM as u32 || sm < 80 {
@@ -366,17 +366,30 @@ impl ModuleCache {
             )));
         }
         let key = (ctx.ordinal, sm, ptx_hash(ptx), ctx.matmul_mode());
-        eprintln!("DBG function name={name} cache_len={}", self.entries.len());
         if let Some(module) = self.entries.get(&key)
             && let Some(f) = module.functions.get(name)
         {
             return Ok(*f);
         }
+        if let Some(entry) = self.entries.get_mut(&key) {
+            let c_name = CString::new(name)
+                .map_err(|e| CudaError::new(format!("cuda: invalid kernel name: {e}")))?;
+            let mut func: CUfunction = CUfunction::default();
+            let rc = ctx.with_current(|| unsafe {
+                (ctx.driver().cuModuleGetFunction)(&mut func, entry.module, c_name.as_ptr())
+            })?;
+            if rc != CUDA_SUCCESS {
+                return Err(CudaError::from_result(
+                    rc,
+                    "cuModuleGetFunction",
+                    ctx.driver(),
+                ));
+            }
+            entry.functions.insert(name.to_string(), func);
+            return Ok(func);
+        }
         let c_ptx = CString::new(ptx)
             .map_err(|e| CudaError::new(format!("cuda: PTX text contains a NUL byte: {e}")))?;
-        // Load the NUL-terminated PTX with no JIT options. Driver 581.60 on Windows rejects
-        // explicit CU_JIT_TARGET and can corrupt the heap when an error-log option buffer is
-        // supplied; cuModuleLoadData inherits the current context target cleanly.
         let api = ctx.driver();
         let mut module: CUmodule = CUmodule::default();
         let rc = ctx.with_current(|| unsafe {
@@ -392,18 +405,17 @@ impl ModuleCache {
             (api.cuModuleGetFunction)(&mut func, module, c_name.as_ptr())
         })?;
         if rc != CUDA_SUCCESS {
+            unsafe { (api.cuModuleUnload)(module) };
             return Err(CudaError::from_result(rc, "cuModuleGetFunction", api));
         }
-        let entry = self.entries.entry(key).or_insert_with(|| CachedModule {
-            module,
-            functions: HashMap::new(),
-            _ptx: c_ptx,
-        });
-        if entry.module != module {
-            unsafe { (api.cuModuleUnload)(module) };
-            return Ok(func);
-        }
-        entry.functions.insert(name.to_string(), func);
+        self.entries.insert(
+            key,
+            CachedModule {
+                module,
+                functions: HashMap::from([(name.to_string(), func)]),
+                _ptx: c_ptx,
+            },
+        );
         Ok(func)
     }
 }
@@ -417,7 +429,6 @@ impl CudaContext {
         grid: (u32, u32, u32),
         block: (u32, u32, u32),
     ) -> Result<(), CudaError> {
-        eprintln!("DBG enter launch {name}");
         let sig = signature(name).ok_or_else(|| {
             CudaError::new(format!("cuda: no launch signature for kernel `{name}`"))
         })?;
@@ -452,7 +463,6 @@ impl CudaContext {
         let func = cache.function(self, name, EMBEDDED_PTX, false)?;
         drop(cache);
         let api = self.driver();
-        eprintln!("DBG launch name={name} func={:?} stream={:?} grid={grid:?} block={block:?}", func, self.stream);
         let rc = self.with_current(|| unsafe {
             (api.cuLaunchKernel)(
                 func,
@@ -469,7 +479,7 @@ impl CudaContext {
             )
         })?;
         if rc != CUDA_SUCCESS {
-            return Err(CudaError::new(format!("cuda: cuLaunchKernel({name}) failed with {}", CudaError::from_result(rc, "cuLaunchKernel", api))));
+            return Err(CudaError::from_result(rc, "cuLaunchKernel", api));
         }
         self.record_launch();
         Ok(())
