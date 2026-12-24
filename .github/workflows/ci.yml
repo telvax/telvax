@@ -47,6 +47,8 @@ jobs:
         run: sh scripts/test-install.sh
       - name: Packaging scripts
         run: python3 scripts/test-packaging.py
+      - name: Linux packages
+        run: python3 scripts/test-package-linux.py
 
   check:
     needs: changes
