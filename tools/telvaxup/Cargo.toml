@@ -1,0 +1,23 @@
+[package]
+name = "telvaxup"
+description = "Telvax: version manager for telvax and tvpm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "telvaxup"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = "1.1.10"
+semver = "1.0.28"
+sha2 = "0.11.0"
+tar = "0.4.46"
+ureq = "3"

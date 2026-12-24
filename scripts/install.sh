@@ -52,10 +52,67 @@ add_to_path() {
   fi
 }
 
+# Delegates to a native package manager when the caller asks for one explicitly (`TELVAX_METHOD`).
+# The default remains the self-contained archive install, which needs no repository setup.
+native_install() {
+  method="$1"
+  version="$2"
+  case "$method" in
+    apt)
+      command -v apt-get >/dev/null 2>&1 || fail "apt-get is not available"
+      [ "$(id -u)" = 0 ] || fail "apt needs root: run this with sudo"
+      curl -fsSL "https://raw.githubusercontent.com/$repo/main/scripts/apt-setup.sh" | sh
+      if [ "$version" = latest ]; then
+        apt-get install -y telvax
+      else
+        apt-get install -y "telvax=$version"
+      fi
+      ;;
+    dnf)
+      command -v dnf >/dev/null 2>&1 || fail "dnf is not available"
+      [ "$(id -u)" = 0 ] || fail "dnf needs root: run this with sudo"
+      curl -fsSL "https://raw.githubusercontent.com/$repo/main/scripts/dnf-setup.sh" | sh
+      if [ "$version" = latest ]; then
+        dnf install -y telvax
+      else
+        dnf install -y "telvax-$version"
+      fi
+      ;;
+    pacman)
+      command -v pacman >/dev/null 2>&1 || fail "pacman is not available"
+      [ "$(id -u)" = 0 ] || fail "pacman needs root: run this with sudo"
+      echo "see https://github.com/telvax/telvax#arch-linux to add the Telvax repository, then: pacman -S telvax"
+      pacman -S --noconfirm telvax
+      ;;
+    brew)
+      command -v brew >/dev/null 2>&1 || fail "brew is not available (https://brew.sh)"
+      brew install telvax/tap/telvax
+      ;;
+    scoop)
+      command -v scoop >/dev/null 2>&1 || fail "scoop is not available (https://scoop.sh)"
+      scoop bucket add telvax https://github.com/telvax/scoop-bucket
+      scoop install telvax
+      ;;
+    winget)
+      command -v winget >/dev/null 2>&1 || fail "winget is not available on this shell; use PowerShell"
+      winget install --id Telvax.Telvax -e
+      ;;
+  esac
+}
+
 # The whole script is in a function, so a download cut in the middle runs nothing.
 main() {
   version="${1:-latest}"
   version="${version#v}"
+  method="${TELVAX_METHOD:-auto}"
+  case "$method" in
+    apt|dnf|pacman|brew|scoop|winget)
+      native_install "$method" "$version"
+      return $?
+      ;;
+    auto|archive|source) ;;
+    *) fail "unknown TELVAX_METHOD `$method` (use apt, dnf, pacman, brew, scoop, winget, archive or source)" ;;
+  esac
   prefix="${TELVAX_HOME:-$HOME/.telvax}"
   releases="${TELVAX_DOWNLOAD_BASE:-https://github.com/$repo/releases}"
   asset=telvax
@@ -109,6 +166,14 @@ Build from source instead:  cargo install --locked --git https://github.com/$rep
       mkdir -p "$prefix/bin"
       # A move replaces the file even while the old program runs (`telvax self update`).
       mv -f "$tmp/bin/telvax$suffix" "$tmp/bin/tvpm$suffix" "$prefix/bin/"
+      if [ -f "$tmp/bin/telvaxup$suffix" ]; then
+        mv -f "$tmp/bin/telvaxup$suffix" "$prefix/bin/"
+        "$prefix/bin/telvaxup$suffix" shims || true
+        case ":$PATH:" in
+          *":$prefix/shims:"*) ;;
+          *) [ -n "${TELVAX_NO_MODIFY_PATH:-}" ] || add_to_path "$prefix/shims" ;;
+        esac
+      fi
       echo "$asset" >"$prefix/bin/.telvax-install"
       echo "installed $installed to $prefix/bin"
       case ":$PATH:" in

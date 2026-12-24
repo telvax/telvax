@@ -11,6 +11,7 @@ mod repl;
 mod selfcmd;
 mod serve;
 mod watch;
+mod workspace;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -44,6 +45,12 @@ usage:
   telvax eval --base <dir> [--adapter <dir>] --data <eval.jsonl> [--batch-size 4]
               [--seed 0] [--warmup 1] [--runs 3] [--quantize nf4] [--out <report.json>]
                                                             deterministic LLM evaluation
+  telvax new <name> [--lib | --template lib|job|service]    create a project (delegates to `tvpm new`)
+  telvax init                                               initialize a project here (`tvpm init`)
+  telvax add <name>[@req] [--path DIR]                      add a dependency (`tvpm add`)
+  telvax publish                                            publish this package (`tvpm publish`)
+  telvax upgrade [version]                                  update the compiler (`telvaxup` or `telvax self`)
+  telvax env [list|use|install|uninstall|active] [version]  manage installed compiler versions (`telvaxup`)
   telvax doctor                                             what this build can do and how it is set up
   telvax self update [version] | self uninstall             update or remove what the install script installed
   telvax repl [file.tvx...] [--allow list] [--max-depth N]  type definitions, variables and expressions and see the result
@@ -88,6 +95,7 @@ fn real_main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Exit(code)) => ExitCode::from(code as u8),
         Err(CliError::Unknown(word)) => {
             eprint!("error: unknown command `{word}`");
             if let Some(near) = doctor::closest_command(&word) {
@@ -150,6 +158,15 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         ["eval", rest @ ..] => {
             let args: Vec<&str> = rest.iter().copied().collect();
             eval::run(&args).map_err(CliError::Failed)
+        }
+        [
+            "new" | "init" | "add" | "publish" | "upgrade" | "env",
+            rest @ ..,
+        ] => {
+            let all: Vec<&str> = std::iter::once(args[0].as_str())
+                .chain(rest.iter().copied())
+                .collect();
+            workspace::run(&all)
         }
         ["doctor"] => {
             print!("{}", doctor::report());
@@ -497,6 +514,8 @@ pub enum CliError {
     /// The first word is not a command.
     Unknown(String),
     Failed(String),
+    /// A companion tool (`tvpm`, `telvaxup`) exited with this status.
+    Exit(i32),
 }
 
 pub fn failed<T>(msg: impl Into<String>) -> Result<T, CliError> {

@@ -799,7 +799,7 @@ impl SetVal {
 
 /// A read-only view of `VecVal`'s storage, used by vectorized numeric kernels (RFC 0047 §4).
 #[derive(Debug)]
-pub(crate) enum VecStorageRef<'a> {
+pub enum VecStorageRef<'a> {
     Boxed(&'a [Value]),
     F64(&'a [f64]),
     F64Rows { data: &'a [f64], width: usize },

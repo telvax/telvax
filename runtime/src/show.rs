@@ -25,6 +25,7 @@ pub struct TypeEnv<'a> {
 
 /// `x` as Python writes a float: the fewest digits that read back as `x`, with a `.0` when it is
 /// a whole number and an exponent when it is very large or very small.
+#[allow(dead_code)]
 pub fn float_repr(x: f64) -> String {
     let mut out = String::with_capacity(24);
     write_float(&mut out, x);
@@ -50,6 +51,7 @@ pub(crate) fn write_float(out: &mut String, x: f64) {
 }
 
 /// The same for an `f32`, whose value is kept in an `f64`.
+#[allow(dead_code)]
 pub fn float32_repr(x: f64) -> String {
     let mut out = String::with_capacity(16);
     write_f32(&mut out, x);
@@ -93,6 +95,7 @@ fn write_repr_digits(out: &mut String, x: f64, scientific: &str, plain: &str) {
 }
 
 /// `s` between double quotes, with the escapes a Telvax text can hold.
+#[allow(dead_code)]
 pub fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     write_quoted(&mut out, s);

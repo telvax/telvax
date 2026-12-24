@@ -29,6 +29,7 @@ pub(super) enum InputKind {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(super) enum EnvVal {
     F(f64),
     I(i64),
@@ -111,6 +112,7 @@ impl Scalar {
     }
 }
 
+#[allow(dead_code)]
 pub(super) struct Frame<'a> {
     input: InputRef<'a>,
     env: &'a [EnvVal],
@@ -127,6 +129,7 @@ pub(super) enum Bind {
     /// A captured expression (used when inlining small pure user functions).
     Code(Arc<ScalarCode>),
     /// The index of the current element of `std.iter.enumerate(row)`.
+    #[allow(dead_code)]
     J,
     /// The `(index, value)` tuple from `std.iter.enumerate(row)`.
     Enumerated,
