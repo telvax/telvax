@@ -101,7 +101,9 @@ with tempfile.TemporaryDirectory() as folder:
             requires = check(["rpm", "-qp", "--requires", rpm])
             assert "glibc >= 2.35" in requires
             verified = check(["rpm", "-Kv", rpm])
-            assert "BAD" not in verified and verified.count("OK") == 3, verified
+            # Older rpm prints an MD5 line in addition to the two SHA256 digests.
+            assert "BAD" not in verified and verified.count("OK") >= 2, verified
+            assert verified.count("SHA256 digest: OK") == 2, verified
         cpio = subprocess.run(["rpm2cpio", rpms[0]], capture_output=True, check=True).stdout
         listed = check(["cpio", "-t"], input=cpio.decode("latin1"), text=True)
         assert "./usr/bin/telvax" in listed and "./usr/bin/tvpm" in listed, listed
