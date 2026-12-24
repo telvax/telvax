@@ -34,6 +34,10 @@ check yes examples/rag-service.tvx
 check yes stdlib/core/option.tvx
 check yes scripts/install.sh
 check yes scripts/install.ps1
+check yes scripts/install-telvaxup.sh
+check yes scripts/install-telvaxup.ps1
+check yes scripts/apt-setup.sh
+check yes scripts/dnf-setup.sh
 check yes scripts/set-version.sh
 check yes Dockerfile
 

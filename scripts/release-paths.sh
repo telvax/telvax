@@ -25,7 +25,9 @@ while IFS= read -r file; do
     Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | \
     compiler/* | runtime/* | server/* | cli/* | tools/* | python/* | \
     examples/* | stdlib/* | \
-    scripts/set-version.sh | scripts/install.sh | scripts/install.ps1 | Dockerfile | .dockerignore)
+    scripts/set-version.sh | scripts/install.sh | scripts/install.ps1 | \
+    scripts/install-telvaxup.sh | scripts/install-telvaxup.ps1 | \
+    scripts/apt-setup.sh | scripts/dnf-setup.sh | Dockerfile | .dockerignore)
       echo yes
       exit 0
       ;;
