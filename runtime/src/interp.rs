@@ -965,10 +965,7 @@ impl Interp {
             .get(schema)
             .ok_or_else(|| RuntimeError::new(format!("unknown type `{schema}`")))?;
         let batch = crate::table::conform(batch, fields)?;
-        Ok(Value::Table(Arc::new(crate::value::TableVal {
-            schema: schema.to_string(),
-            batch,
-        })))
+        Ok(Value::Table(Arc::new(crate::value::TableVal::new(schema.to_string(), batch))))
     }
 
     pub fn endpoint_names(&self) -> Vec<String> {

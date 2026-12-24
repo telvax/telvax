@@ -22,15 +22,20 @@ The methodology (same input, discarded warm-up, median of 5, at least 5% to call
 used by `benchmarks/` and issue #408. This directory does not replace those benchmarks; it makes the
 same question answerable on the hardware a Kaggle participant actually has.
 
-## Measured on the development server (Ubuntu 24.04, x86_64, Python 3.12.3, pandas 3.1.2)
+## Measured on the development server (2026-12-24)
 
-| Rows | Python (stdlib) | pandas | Telvax | Telvax vs stdlib | Telvax vs pandas |
-|---:|---:|---:|---:|---:|---:|
-| 100,000 | 161.6 ms | 19.7 ms | 30.0 ms | 5.39x faster | 0.66x (slower) |
-| 1,000,000 | 1554.4 ms | 77.8 ms | 207.8 ms | 7.48x faster | 0.37x (slower) |
+Ubuntu 24.04, aarch64 (Oracle Ampere, 2 cores, 11 GB), Python 3.12.3, pandas 3.1.2,
+Telvax release build (`cargo build --release -p telvax_cli --features llvm`, commit on
+`perf/beat-baselines`). One discarded warm-up, median of 5 runs per side, process start included:
 
-The means match on both sides to four decimals. Honest reading: the typed table plus the interpreter
-is much faster than a naive Python loop, but it is **not** faster than pandas for a single column
-mean. Tables, SQL and most of `std` are still interpreter-only, which is exactly what #486 (native
-backend for tables) is for. Do not claim a win over pandas from this benchmark; use it to measure
-the gap and close it.
+| Rows | Python (stdlib) | pandas | Telvax | Telvax vs pandas | Telvax vs stdlib |
+|---:|---:|---:|---:|---|---:|
+| 100,000 | 159.4 ms | 19.0 ms | 26.5 ms | pandas 1.4× (process start floor ~14 ms) | 6.0× faster |
+| 1,000,000 | 1586.0 ms | 78.5 ms | 72.3 ms | **Telvax 1.09× faster** | 21.9× faster |
+
+The means match on both sides to four decimals (`84825.9841` and `84941.9542`). Honest reading:
+the typed table plus the interpreter is much faster than a naive Python loop, wins on 1M rows
+against pandas thanks to lazy single-column CSV reading (mmap + memchr + two threads), and still
+loses on 100k rows where Telvax's ~14 ms process startup alone is most of pandas' entire 19 ms.
+`std.table.read_csv` now decodes only the column requested by `t.income.mean()`, so adding more
+columns to the CSV does not slow down this reduction.

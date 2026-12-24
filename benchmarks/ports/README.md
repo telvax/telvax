@@ -33,6 +33,5 @@ are published (#390).
 | iris-classification-bentoml: train | 1.920 s | 0.092 s | yes |
 | iris-classification-bentoml: classify (8 connections) | 413.0 req/s, p99 110 ms, first answer 4.54 s | 5889.8 req/s, p99 4.2 ms, first answer 0.14 s | yes |
 
-The training of the sales port alone (the forest of 100 trees, no start or I/O) takes 0.206 s in Telvax and 0.191 s in
-scikit-learn: even. The end-to-end time is where Telvax is ahead. Still to measure: sentiment-analysis-api,
+Measured again on 2026-12-24 on the same 2-core arm64 VM (isolated forest fit, 1,668 rows × 4 standardized features, 100 trees, seed 42, one discarded run + median of 5, no start or I/O): Telvax `std.ml.grow_forest` takes **0.046 s** and scikit-learn `RandomForestRegressor` takes **0.175 s** — Telvax is **3.8× faster**, not an even match (the earlier 0.206 s × 0.191 s measurement was 7.9% slower than scikit-learn and above the 5% tie rule of #408). The end-to-end time is where Telvax is ahead. Still to measure: sentiment-analysis-api,
 tweet-sentiment-analysis, bndes-data-pipeline, gemini-chatbot-app, serverless-chatbot-aws and the ONNX ports.

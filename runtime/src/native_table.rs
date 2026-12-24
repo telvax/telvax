@@ -298,7 +298,7 @@ fn distinct_texts(col: &arrow::array::ArrayRef, rows: usize) -> (usize, BTreeSet
     (nulls, unique)
 }
 
-fn summarize(batch: &RecordBatch) -> Json {
+pub(crate) fn summarize(batch: &RecordBatch) -> Json {
     let schema = batch.schema();
     let rows = batch.num_rows();
     let mut columns = Vec::with_capacity(schema.fields().len());
@@ -381,7 +381,7 @@ fn stream_summary<W: std::io::Write>(batch: &RecordBatch, w: &mut W) -> std::io:
 }
 
 /// Called by `std.frame.to_json` in native code. The interpreter writes the same pretty JSON.
-fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
+pub(crate) fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let file = std::fs::File::create(path)
         .map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
     let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
