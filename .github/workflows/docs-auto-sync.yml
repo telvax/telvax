@@ -28,7 +28,7 @@ jobs:
     runs-on: [self-hosted, linux, arm64, telvax-translate]
     timeout-minutes: 90
     env:
-      GH_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+      GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
       LOCAL_TRANSLATE: '1'
       LOCAL_TRANSLATE_PYTHON: /home/ubuntu/translate-env/bin/python
     steps:

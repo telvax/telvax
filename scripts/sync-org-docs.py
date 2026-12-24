@@ -77,7 +77,7 @@ def block(spec, canonical):
 def main():
     data = json.loads(MANIFEST.read_text())
     canonical = data["canonical"]
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    token = os.environ.get("PACKAGES_TOKEN") or os.environ.get("GH_TOKEN") or ""
     dry_run = os.environ.get("DRY_RUN") == "1" or not token
     head = git(["rev-parse", "--short", "HEAD"], ROOT)
     summary = []
