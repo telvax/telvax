@@ -364,3 +364,64 @@ fn finetune_and_eval_and_benchmark_dry_run_on_tiny_cpu_fixture() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn finetune_resume_restores_optimizer_and_continues_steps() {
+    let dir = temp_dir("resume");
+    let base = dir.join("base");
+    std::fs::create_dir_all(&base).unwrap();
+    write_fixture(&base, true);
+    let train = dir.join("train.jsonl");
+    std::fs::write(&train, TRAIN_JSONL).unwrap();
+    let base_s = base.to_str().unwrap();
+    let train_s = train.to_str().unwrap();
+    let common = [
+        "finetune",
+        "--base",
+        base_s,
+        "--data",
+        train_s,
+        "--lora",
+        "r=4,alpha=8,dropout=0.0",
+        "--targets",
+        "q_proj,v_proj",
+        "--lr",
+        "0.02",
+        "--batch-size",
+        "2",
+        "--grad-accum",
+        "2",
+        "--max-seq-len",
+        "32",
+        "--seed",
+        "0",
+    ];
+    let first = dir.join("first");
+    let mut a = common.to_vec();
+    a.extend_from_slice(&["--epochs", "1", "--out", first.to_str().unwrap()]);
+    let (ok, out, err) = run(&a);
+    assert!(ok, "first finetune failed: {err}\n{out}");
+    let first_report = json(&first.join("train_report.json"));
+    assert_eq!(first_report["steps"].as_i64().unwrap(), 2);
+
+    let second = dir.join("second");
+    let ckpt = first.join("checkpoint");
+    let ckpt_s = ckpt.to_str().unwrap();
+    let out2_s = second.to_str().unwrap();
+    let mut b = common.to_vec();
+    b.extend_from_slice(&[
+        "--epochs",
+        "2",
+        "--resume",
+        ckpt_s,
+        "--out",
+        out2_s,
+    ]);
+    let (ok, out, err) = run(&b);
+    assert!(ok, "resumed finetune failed: {err}\n{out}");
+    let report = json(&second.join("train_report.json"));
+    assert_eq!(report["resumed"].as_bool().unwrap(), true);
+    assert_eq!(report["steps"].as_i64().unwrap(), 4);
+    assert!(report["final_loss"].as_f64().unwrap().is_finite());
+    assert!(second.join("adapter_model.safetensors").exists());
+}

@@ -184,7 +184,32 @@ pub unsafe extern "C" fn cuCtxDestroy_v2(ctx: *mut c_void) -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cuModuleLoadData(module: *mut *mut c_void, image: *const c_void) -> c_int {
-    unsafe { cuModuleLoadDataEx(module, image, 0, std::ptr::null(), std::ptr::null_mut()) }
+    unsafe {
+        if image.is_null() {
+            return INVALID_VALUE;
+        }
+        let ptx = CStr::from_ptr(image.cast::<c_char>())
+            .to_string_lossy()
+            .into_owned();
+        common::log(
+            "cuModuleLoadData",
+            &[
+                ("ptx_bytes", serde_json::json!(ptx.len())),
+                (
+                    "entries",
+                    serde_json::json!(
+                        ptx.lines()
+                            .filter(|l| l.starts_with(".visible .entry "))
+                            .count()
+                    ),
+                ),
+            ],
+        );
+        if std::env::var("TELVAX_FAKE_CUDA_JIT_LOG").is_ok() {
+            return INVALID_SOURCE;
+        }
+        cuModuleLoadDataEx(module, image, 0, std::ptr::null(), std::ptr::null_mut())
+    }
 }
 
 #[unsafe(no_mangle)]

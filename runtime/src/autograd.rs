@@ -242,10 +242,10 @@ pub(crate) struct AutogradState {
 
 #[derive(Clone, Debug)]
 enum Scope {
-    Tape(std::sync::Weak<Tape>),
+    Tape(Arc<Tape>),
     NoGrad,
     /// A temporary tape running a `checkpoint` segment (forward or recompute).
-    Local(std::sync::Weak<Tape>),
+    Local(Arc<Tape>),
 }
 
 impl AutogradState {
@@ -262,10 +262,7 @@ impl AutogradState {
     fn push(&self, scope: Scope) {
         #[cfg(feature = "cuda")]
         match &scope {
-            Scope::Tape(w) | Scope::Local(w) => match w.upgrade() {
-                Some(t) => self.cuda.push_tape(t.cuda_tape.clone()),
-                None => self.cuda.push_no_grad(),
-            },
+            Scope::Tape(t) | Scope::Local(t) => self.cuda.push_tape(t.cuda_tape.clone()),
             Scope::NoGrad => self.cuda.push_no_grad(),
         }
         self.active
@@ -470,7 +467,7 @@ struct Captures {
 /// A dynamic, multi-call reverse-mode tape.
 #[derive(Debug)]
 pub struct Tape {
-    pub(crate) state: Arc<AutogradState>,
+    pub(crate) state: std::sync::Weak<AutogradState>,
     #[cfg(feature = "cuda")]
     pub(crate) cuda_tape: Arc<crate::cuda::autograd::DeviceTape>,
     pub(crate) graph: Mutex<Graph>,
@@ -483,11 +480,17 @@ pub struct Tape {
 }
 
 impl Tape {
-    pub(crate) fn new_in(state: Arc<AutogradState>) -> Arc<Self> {
+    pub(crate) fn state(&self) -> Arc<AutogradState> {
+        self.state
+            .upgrade()
+            .expect("autograd state is alive while a tape exists")
+    }
+
+    pub(crate) fn new_in(state: &Arc<AutogradState>) -> Arc<Self> {
         Arc::new(Self {
             #[cfg(feature = "cuda")]
-            cuda_tape: crate::cuda::autograd::DeviceTape::new_in(state.clone()),
-            state,
+            cuda_tape: crate::cuda::autograd::DeviceTape::new_in(state),
+            state: Arc::downgrade(state),
             graph: Mutex::new(Graph::default()),
             grads: Mutex::new(HashMap::new()),
             retained: AtomicBool::new(false),
@@ -496,11 +499,11 @@ impl Tape {
         })
     }
 
-    fn checkpoint_forward(state: Arc<AutogradState>, outer: Arc<Tape>) -> Arc<Self> {
+    fn checkpoint_forward(state: &Arc<AutogradState>, outer: Arc<Tape>) -> Arc<Self> {
         Arc::new(Self {
             #[cfg(feature = "cuda")]
-            cuda_tape: crate::cuda::autograd::DeviceTape::new_in(state.clone()),
-            state,
+            cuda_tape: crate::cuda::autograd::DeviceTape::new_in(state),
+            state: Arc::downgrade(state),
             graph: Mutex::new(Graph::default()),
             grads: Mutex::new(HashMap::new()),
             retained: AtomicBool::new(true),
@@ -510,7 +513,7 @@ impl Tape {
     }
 
     fn checkpoint_replay(
-        state: Arc<AutogradState>,
+        state: &Arc<AutogradState>,
         captures: &[(usize, Arc<TensorVal>)],
     ) -> Arc<Self> {
         let t = Self::new_in(state);
@@ -541,7 +544,8 @@ impl Tape {
                 og.node_of(t)
             }
             .or_else(|| {
-                let vars = self.state.vars.lock().unwrap_or_else(|e| e.into_inner());
+                let st = self.state();
+                let vars = st.vars.lock().unwrap_or_else(|e| e.into_inner());
                 vars.var_of(t).map(|vid| {
                     outer
                         .graph
@@ -585,7 +589,8 @@ impl Tape {
             g.capture_ids[idx] = Some(id);
             return Some(id);
         }
-        let vars = self.state.vars.lock().unwrap_or_else(|e| e.into_inner());
+        let st = self.state();
+        let vars = st.vars.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(vid) = vars.var_of(t) {
             let mut g = self.graph.lock().unwrap_or_else(|e| e.into_inner());
             return Some(g.var_node(vid, t));
@@ -827,10 +832,7 @@ pub(crate) fn record(
         return state.cuda.record(path, args, out);
     }
     let tape = match scope {
-        Scope::Tape(w) | Scope::Local(w) => match w.upgrade() {
-            Some(t) => t,
-            None => return Ok(()),
-        },
+        Scope::Tape(t) | Scope::Local(t) => t,
         Scope::NoGrad => return Ok(()),
     };
     if tape
@@ -1571,10 +1573,10 @@ fn replay_segment(
     captures: &[(usize, Arc<TensorVal>)],
     closure: &Value,
 ) -> Res<(Value, Arc<Tape>)> {
-    let local = Tape::checkpoint_replay(interp.autograd.clone(), captures);
+    let local = Tape::checkpoint_replay(&interp.autograd, captures);
     let out = interp
         .autograd
-        .with_active(Scope::Local(Arc::downgrade(&local)), || {
+        .with_active(Scope::Local(local.clone()), || {
             interp.apply(
                 closure,
                 vec![Value::Native(Native::AutoTape(local.clone()))],
@@ -1612,7 +1614,7 @@ fn checkpoint_adjoint(
     seed: &[f64],
 ) -> Res<Vec<(usize, Vec<f64>)>> {
     let (out, local) = replay_segment(interp, captures, closure)?;
-    let lid = local_output_node(&local, &out, &local.state)?;
+    let lid = local_output_node(&local, &out, &local.state())?;
     let g = local.graph.lock().unwrap_or_else(|e| e.into_inner());
     let n = g.nodes.len();
     let mut grads: Vec<Option<Vec<f64>>> = vec![None; n];
@@ -1666,7 +1668,7 @@ pub(crate) fn backward(
     let lid = match loss {
         Value::Tensor(t) => graph.node_of(t),
         Value::Float(x) => tape
-            .state
+            .state()
             .scalars
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1704,7 +1706,8 @@ pub(crate) fn backward(
             }
         }
     }
-    let vars = tape.state.vars.lock().unwrap_or_else(|e| e.into_inner());
+    let st = tape.state();
+    let vars = st.vars.lock().unwrap_or_else(|e| e.into_inner());
     let mut result = Grads::default();
     for var in &vars.vars {
         let Some(id) = graph
@@ -1750,11 +1753,11 @@ pub(crate) fn backward(
         let mut g = tape.graph.lock().unwrap_or_else(|e| e.into_inner());
         g.clear();
         g.consumed = true;
-        tape.state
+        tape.state()
             .active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|scope| !matches!(scope, Scope::Tape(w) if w.upgrade().is_some_and(|t| Arc::ptr_eq(&t, tape))));
+            .retain(|scope| !matches!(scope, Scope::Tape(t) if Arc::ptr_eq(&t, tape)));
     }
     Ok(Value::Native(Native::AutoGrad(Arc::new(result))))
 }
@@ -1850,8 +1853,8 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
     let state = &interp.autograd;
     match name {
         "new" if path.contains("Tape") => {
-            let t = Tape::new_in(state.clone());
-            state.push(Scope::Tape(Arc::downgrade(&t)));
+            let t = Tape::new_in(state);
+            state.push(Scope::Tape(t.clone()));
             Ok(Value::Native(Native::AutoTape(t)))
         }
         "watch" => {
@@ -1985,8 +1988,8 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let (Value::Closure(_) | Value::Func(_)) = &args[1] else {
                 return err("std.autograd.checkpoint: argument 2 must be a segment function");
             };
-            let local = Tape::checkpoint_forward(state.clone(), tape.clone());
-            let seg_out = state.with_active(Scope::Local(Arc::downgrade(&local)), || {
+            let local = Tape::checkpoint_forward(state, tape.clone());
+            let seg_out = state.with_active(Scope::Local(local.clone()), || {
                 interp.apply(
                     &args[1],
                     vec![Value::Native(Native::AutoTape(local.clone()))],
@@ -2021,12 +2024,9 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             Ok(seg_out)
         }
         "mse" | "bce" | "cross_entropy" => {
-            if let Some(Scope::Tape(w)) | Some(Scope::Local(w)) = state.active()
-                && let Some(t) = w.upgrade()
-            {
-                explicit_loss(&t, name, args, result)
-            } else {
-                explicit_loss(&Tape::new_in(state.clone()), name, args, result)
+            match state.active() {
+                Some(Scope::Tape(t) | Scope::Local(t)) => explicit_loss(&t, name, args, result),
+                _ => explicit_loss(&Tape::new_in(state), name, args, result),
             }
         }
         _ => err(format!("std.autograd has no function `{name}`")),
@@ -2205,7 +2205,7 @@ fn forward_ckpt() -> f32:
         let loss = interp.call(name, vec![]).unwrap();
         let forward = started.elapsed();
         let tape = match interp.autograd.active() {
-            Some(Scope::Tape(t)) => t.upgrade().unwrap(),
+            Some(Scope::Tape(t)) => t.clone(),
             other => panic!("expected active tape, found {other:?}"),
         };
         let g = tape.graph.lock().unwrap_or_else(|e| e.into_inner());

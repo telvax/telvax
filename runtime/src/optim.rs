@@ -110,7 +110,7 @@ impl AdamW {
             let shape = like.shape.clone();
             let mut updated = pvec.clone();
             for i in 0..n {
-                let gi = g[i] * self.loss_scale as f32;
+                let gi = g[i] / self.loss_scale as f32;
                 slot.m[i] = b1 * slot.m[i] + (1.0 - b1) * gi;
                 slot.v[i] = b2 * slot.v[i] + (1.0 - b2) * gi * gi;
                 let mhat = slot.m[i] / bc1 as f32;

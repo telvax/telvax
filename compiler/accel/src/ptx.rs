@@ -468,9 +468,9 @@ fn transpose_2d() -> String {
     )
     .replace("  %ok = ", "  %total = mul i32 %rows, %cols\n  %ok = ")
         + "body:
-  %r = sdiv i32 %i, %cols
-  %c = srem i32 %i, %cols
-  %src = mul i32 %c, %rows
+  %r = sdiv i32 %i, %rows
+  %c = srem i32 %i, %rows
+  %src = mul i32 %c, %cols
   %si = add i32 %src, %r
   %pa = getelementptr float, ptr addrspace(1) %a, i32 %si
   %v = load float, ptr addrspace(1) %pa

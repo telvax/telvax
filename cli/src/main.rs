@@ -40,7 +40,8 @@ usage:
                                                             interactive local decoding over `infer`
   telvax finetune --base <dir> --data <jsonl> [--lora r=16,alpha=32,dropout=0.05]
                   [--quantize nf4] [--targets q_proj,v_proj] [--epochs 2] [--lr 2e-4]
-                  [--batch-size 4] [--grad-accum 4] [--max-seq-len 512] [--seed 0] [--out <dir>]
+                  [--batch-size 4] [--grad-accum 4] [--max-seq-len 512] [--seed 0]
+                  [--resume <checkpoint-dir>] [--out <dir>]
                                                             native LoRA/QLoRA SFT on CPU
   telvax eval --base <dir> [--adapter <dir>] --data <eval.jsonl> [--batch-size 4]
               [--seed 0] [--warmup 1] [--runs 3] [--quantize nf4] [--out <report.json>]

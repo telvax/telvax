@@ -141,7 +141,7 @@ impl DeviceVarRegistry {
 
 #[derive(Debug)]
 pub(crate) struct DeviceTape {
-    pub(crate) state: Arc<AutogradState>,
+    pub(crate) state: std::sync::Weak<AutogradState>,
     pub(crate) graph: Mutex<DeviceGraph>,
     pub(crate) grads: Mutex<HashMap<usize, Arc<DeviceTensor>>>,
     retained: AtomicBool,
@@ -149,9 +149,15 @@ pub(crate) struct DeviceTape {
 }
 
 impl DeviceTape {
-    pub(crate) fn new_in(state: Arc<AutogradState>) -> Arc<Self> {
+    fn state(&self) -> Arc<AutogradState> {
+        self.state
+            .upgrade()
+            .expect("autograd state is alive while a device tape exists")
+    }
+
+    pub(crate) fn new_in(state: &Arc<AutogradState>) -> Arc<Self> {
         Arc::new(Self {
-            state,
+            state: Arc::downgrade(state),
             graph: Mutex::new(DeviceGraph::default()),
             grads: Mutex::new(HashMap::new()),
             retained: AtomicBool::new(false),
@@ -166,8 +172,8 @@ impl DeviceTape {
     pub(crate) fn clear(&self) {
         self.graph.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.grads.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        let vars = self
-            .state
+        let st = self.state();
+        let vars = st
             .cuda
             .vars
             .lock()
@@ -175,7 +181,7 @@ impl DeviceTape {
         for v in &vars.vars {
             v.set_grad(None);
         }
-        self.state
+        self.state()
             .cuda
             .opt_slots
             .lock()
@@ -196,8 +202,8 @@ impl DeviceTape {
         if let Some(id) = g.node_of(t) {
             return Some(id);
         }
-        let vars = self
-            .state
+        let st = self.state();
+        let vars = st
             .cuda
             .vars
             .lock()
@@ -560,8 +566,8 @@ pub(crate) fn backward(
     let mut var_grads: HashMap<usize, Arc<DeviceTensor>> = HashMap::new();
     {
         let g = tape.graph.lock().unwrap_or_else(|e| e.into_inner());
-        let vars = tape
-            .state
+        let st = tape.state();
+        let vars = st
             .cuda
             .vars
             .lock()
@@ -616,14 +622,13 @@ pub(crate) fn adamw_step(
     if grads.is_empty() {
         return err("std.optim.step: no device gradients recorded; call backward first");
     }
-    let vars = tape
-        .state
+    let st = tape.state();
+    let vars = st
         .cuda
         .vars
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let mut slots = tape
-        .state
+    let mut slots = st
         .cuda
         .opt_slots
         .lock()

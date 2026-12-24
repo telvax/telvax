@@ -75,7 +75,11 @@ impl Capability {
             | "std::model::describe"
             | "std::vecstore::load"
             | "std::transformer::Config::from_file"
-            | "std::transformer::load" => Capability::FsRead,
+            | "std::transformer::load"
+            | "std::lora::load_adapter"
+            | "std::data::load_jsonl"
+            | "std::data::load_parquet"
+            | "std::checkpoint::load" => Capability::FsRead,
             "std::fs::write"
             | "std::fs::write_bytes"
             | "std::fs::create_dir"
@@ -88,7 +92,10 @@ impl Capability {
             | "std::table::write_csv"
             | "std::table::write_parquet"
             | "std::table::write_ipc"
-            | "std::frame::to_json" => Capability::FsWrite,
+            | "std::frame::to_json"
+            | "std::lora::save_adapter"
+            | "std::lora::save_merged"
+            | "std::checkpoint::save" => Capability::FsWrite,
             "std::env::get" | "std::env::set" => Capability::Env,
             "std::process::run" | "std::process::run_with" => Capability::Process,
             "std::table::read_flight"

@@ -217,6 +217,57 @@ pub struct Optimizer {
     updates: AtomicU64,
 }
 
+impl Optimizer {
+    /// Snapshot into the native `AdamW` representation used by `std.checkpoint` and `std.lora`.
+    /// The slot key format (`m:<p>`, `v:<p>`, `master:<p>`, `step`) is identical in both modules.
+    pub(crate) fn to_adamw(&self) -> Result<crate::optim::AdamW, crate::RuntimeError> {
+        if self.kind != OptKind::AdamW {
+            return Err(crate::RuntimeError::new(
+                "std.checkpoint.State::new: only AdamW optimizers can be checkpointed",
+            ));
+        }
+        let flat: std::collections::BTreeMap<String, crate::value::TensorVal> = self
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        crate::optim::AdamW::from_flat_state(
+            self.lr,
+            self.beta1,
+            self.beta2,
+            self.eps,
+            self.weight_decay,
+            self.loss_scale,
+            self.master_weights,
+            self.updates.load(Ordering::Relaxed),
+            &flat,
+        )
+        .map_err(crate::RuntimeError::new)
+    }
+}
+
+impl Schedule {
+    /// Snapshot into the native `CosineSchedule` representation used by `std.checkpoint`.
+    pub(crate) fn to_cosine(&self) -> Option<crate::optim::CosineSchedule> {
+        match self.kind {
+            ScheduleKind::Cosine {
+                total_steps,
+                min_lr,
+                warmup_steps,
+            } => Some(crate::optim::CosineSchedule {
+                total_steps: total_steps.max(0) as usize,
+                min_lr,
+                warmup_steps: warmup_steps.max(0) as usize,
+                base_lr: 0.0,
+                step: 0,
+            }),
+            ScheduleKind::LinearWarmup { .. } => None,
+        }
+    }
+}
+
 /// Gradient accumulation across `microsteps` backward calls.
 #[derive(Debug)]
 pub struct Accumulator {
@@ -267,7 +318,8 @@ fn transform_grads(tape: &Arc<autograd::Tape>, f: impl Fn(f64) -> f64) -> Result
             DType::from_tensor(t).unwrap_or(DType::F32),
         );
     }
-    let vars = tape.state.vars.lock().unwrap_or_else(|e| e.into_inner());
+    let st = tape.state();
+    let vars = st.vars.lock().unwrap_or_else(|e| e.into_inner());
     for (id, t) in grads.iter() {
         if let Some(var) = vars.vars.iter().find(|v| v.id == *id) {
             var.set_grad(Some(t.clone()));
@@ -359,7 +411,8 @@ pub(crate) fn step(
             update,
         );
     }
-    let mut vars = tape.state.vars.lock().unwrap_or_else(|e| e.into_inner());
+    let st = tape.state();
+    let mut vars = st.vars.lock().unwrap_or_else(|e| e.into_inner());
     let grads = tape.grads.lock().unwrap_or_else(|e| e.into_inner());
     let grad_norm = grad_norm_of(&grads);
     let mut slots = opt.slots.lock().unwrap_or_else(|e| e.into_inner());

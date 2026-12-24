@@ -16,7 +16,7 @@ usage:
   telvax finetune --base <dir> --data <jsonl> [--lora r=16,alpha=32,dropout=0.05]
                   [--quantize nf4] [--targets q_proj,v_proj] [--epochs 2] [--lr 2e-4]
                   [--batch-size 4] [--grad-accum 4] [--max-seq-len 512] [--seed 0]
-                  [--out <dir>]
+                  [--resume <checkpoint-dir>] [--out <dir>]
                                                             native LoRA/QLoRA SFT on CPU";
 
 struct Options {
@@ -35,6 +35,7 @@ struct Options {
     max_seq_len: usize,
     seed: i64,
     out: String,
+    resume: Option<String>,
 }
 
 fn parse_lora(s: &str) -> Result<(usize, f64, f64, bool), String> {
@@ -90,6 +91,7 @@ fn parse(args: &[&str]) -> Result<Options, String> {
         max_seq_len: 512,
         seed: 0,
         out: String::new(),
+        resume: None,
     };
     let mut it = args.iter().copied();
     while let Some(flag) = it.next() {
@@ -125,6 +127,7 @@ fn parse(args: &[&str]) -> Result<Options, String> {
             }
             "--seed" => opts.seed = value.parse().map_err(|_| "--seed needs an integer")?,
             "--out" => opts.out = value.into(),
+            "--resume" => opts.resume = Some(value.into()),
             other => return Err(format!("unknown option `{other}`\n{USAGE}")),
         }
     }
@@ -169,8 +172,20 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     let adam = AdamW::new(opts.lr, 0.9, 0.95, 1e-8, 0.0, 1.0, true)?;
     let schedule = CosineSchedule::new(total_steps.max(1), 0.0, total_steps.max(1) / 10, opts.lr)?;
     let mut trainer = LoraTrainer::new(adam, Some(schedule), opts.grad_accum, opts.seed)?;
+    let mut start_epoch = 0_usize;
+    if let Some(dir) = &opts.resume {
+        let state = checkpoint::load(dir)?;
+        model.load_adapter_tensors(&state.params)?;
+        trainer.opt = state.to_adamw()?;
+        trainer.schedule = state.schedule.clone();
+        trainer.rng = telvax_runtime::GeneratorVal::from_state(
+            state.rng.ok_or_else(|| "checkpoint has no RNG state".to_string())?,
+        );
+        trainer.step = state.step;
+        start_epoch = state.epoch.max(0) as usize;
+    }
     let mut last_loss = 0.0_f64;
-    for epoch in 0..opts.epochs {
+    for epoch in start_epoch..opts.epochs {
         let bs = data::batches(
             &enc,
             opts.batch_size,
@@ -227,6 +242,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
             opts.base, opts.data, opts.r, fmt_lr(opts.alpha), fmt_lr(opts.dropout)),
         "steps": trainer.step,
         "epochs": opts.epochs,
+        "resumed": opts.resume.is_some(),
         "final_loss": last_loss,
         "lr": opts.lr,
         "quantize": if opts.quantize_nf4 { "nf4" } else { "bf16" },

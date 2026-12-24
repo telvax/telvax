@@ -1830,9 +1830,9 @@ $L__BB31_2:
 	@%p1 bra 	$L__BB32_2;
 	bra.uni 	$L__BB32_1;
 $L__BB32_1:
-	div.s32 	%r9, %r1, %r3;
-	rem.s32 	%r10, %r1, %r3;
-	mul.lo.s32 	%r11, %r10, %r2;
+	div.s32 	%r9, %r1, %r2;
+	rem.s32 	%r10, %r1, %r2;
+	mul.lo.s32 	%r11, %r10, %r3;
 	add.s32 	%r12, %r11, %r9;
 	cvt.s64.s32 	%rd3, %r12;
 	shl.b64 	%rd4, %rd3, 2;
