@@ -646,23 +646,37 @@ fn opt_arg(v: Option<&Value>) -> Result<bool, RuntimeError> {
     }
 }
 
+fn native_opt(v: &Value) -> Result<Option<AdamW>, RuntimeError> {
+    match v {
+        Value::Native(Native::Opt(o)) => {
+            Ok(Some(o.read().unwrap_or_else(|e| e.into_inner()).clone()))
+        }
+        Value::Native(Native::OptV2(o)) => Ok(Some(o.to_adamw()?)),
+        _ => err(format!("{CKPT}.State::new: optimizer must be AdamW")),
+    }
+}
+
 fn want_opt(v: Option<&Value>) -> Result<Option<AdamW>, RuntimeError> {
     match v {
         None => Ok(None),
         Some(Value::Enum(e)) if e.variant == "None" => Ok(None),
-        Some(Value::Enum(e)) => match e.fields.first() {
-            Some(Value::Native(Native::Opt(o))) => {
-                Ok(Some(o.read().unwrap_or_else(|e| e.into_inner()).clone()))
-            }
-            _ => err(format!("{CKPT}.State::new: optimizer must be AdamW")),
-        },
-        Some(Value::Native(Native::Opt(o))) => {
-            Ok(Some(o.read().unwrap_or_else(|e| e.into_inner()).clone()))
+        Some(Value::Enum(e)) => native_opt(e.fields.first().unwrap_or(&Value::Unit)),
+        Some(other) => native_opt(other).map_err(|_| {
+            RuntimeError::new(format!(
+                "{CKPT}.State::new: optimizer must be an Optimizer, found {}",
+                other.type_name()
+            ))
+        }),
+    }
+}
+
+fn native_sched(v: &Value) -> Result<Option<CosineSchedule>, RuntimeError> {
+    match v {
+        Value::Native(Native::Schedule(s)) => {
+            Ok(Some(s.read().unwrap_or_else(|e| e.into_inner()).clone()))
         }
-        Some(other) => err(format!(
-            "{CKPT}.State::new: optimizer must be an Optimizer, found {}",
-            other.type_name()
-        )),
+        Value::Native(Native::ScheduleV2(s)) => Ok(s.to_cosine()),
+        _ => err(format!("{CKPT}.State::new: schedule must be a Schedule")),
     }
 }
 
@@ -670,19 +684,13 @@ fn want_sched(v: Option<&Value>) -> Result<Option<CosineSchedule>, RuntimeError>
     match v {
         None => Ok(None),
         Some(Value::Enum(e)) if e.variant == "None" => Ok(None),
-        Some(Value::Enum(e)) => match e.fields.first() {
-            Some(Value::Native(Native::Schedule(s))) => {
-                Ok(Some(s.read().unwrap_or_else(|e| e.into_inner()).clone()))
-            }
-            _ => err(format!("{CKPT}.State::new: schedule must be a Schedule")),
-        },
-        Some(Value::Native(Native::Schedule(s))) => {
-            Ok(Some(s.read().unwrap_or_else(|e| e.into_inner()).clone()))
-        }
-        Some(other) => err(format!(
-            "{CKPT}.State::new: schedule must be a Schedule, found {}",
-            other.type_name()
-        )),
+        Some(Value::Enum(e)) => native_sched(e.fields.first().unwrap_or(&Value::Unit)),
+        Some(other) => native_sched(other).map_err(|_| {
+            RuntimeError::new(format!(
+                "{CKPT}.State::new: schedule must be a Schedule, found {}",
+                other.type_name()
+            ))
+        }),
     }
 }
 

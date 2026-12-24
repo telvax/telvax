@@ -226,6 +226,31 @@ impl LoRAModel {
         out
     }
 
+    /// Restores A/B weights from a checkpoint's flat PEFT tensor map (used by `--resume`).
+    pub fn load_adapter_tensors(
+        &mut self,
+        tensors: &BTreeMap<String, Arc<TensorVal>>,
+    ) -> Result<(), String> {
+        for (key, pair) in &mut self.adapters {
+            let a_key = Self::peft_key(key, "A");
+            let b_key = Self::peft_key(key, "B");
+            let a = tensors.get(&a_key).ok_or_else(|| {
+                format!("{LORA}.load_adapter_tensors: missing `{a_key}` in checkpoint")
+            })?;
+            let b = tensors.get(&b_key).ok_or_else(|| {
+                format!("{LORA}.load_adapter_tensors: missing `{b_key}` in checkpoint")
+            })?;
+            if a.shape != pair.a.shape || b.shape != pair.b.shape {
+                return Err(format!(
+                    "{LORA}.load_adapter_tensors: shape mismatch for `{key}`"
+                ));
+            }
+            pair.a = a.clone();
+            pair.b = b.clone();
+        }
+        Ok(())
+    }
+
     fn write_adapter_tensors(&self, dir: &Path) -> Result<(), String> {
         let map = self.adapter_tensors();
         safetensors_hf::write_safetensors(&dir.join("adapter_model.safetensors"), &map)?;

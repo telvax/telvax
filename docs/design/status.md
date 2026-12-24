@@ -420,8 +420,8 @@ path.
   entry points (currently interpreter only), and NEON/AVX2 tiled half GEMM.
 * Autodiff adjoints / `std.autograd.watch` and LoRA wrapping of `CausalLM.params()` (RFC 0051
   #623, RFC 0053 #628): the differentiability smoke test in RFC 0052 acceptance test 8 cannot run
-  until `std.transformer.forward` records `std.nn.Tape` nodes; `std.nn.cross_entropy` also does
-  not yet implement `ignore_index = -100` (RFC 0051).
+  until `std.transformer.forward` records `std.nn.Tape` nodes. `std.autograd.cross_entropy`
+  implements `ignore_index = -100`, while `std.nn.cross_entropy` does not yet (RFC 0051).
 * RoPE `yarn`, `dynamic` and `longrope` scaling, sliding-window attention, chat template (Jinja
   subset) and `tokenizer.model` SentencePiece loading inside `std.transformer.generate` (the
   runtime checks for the file, and `std.tokenize.sentencepiece` constructs such a tokenizer).
