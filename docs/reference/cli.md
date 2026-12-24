@@ -19,6 +19,23 @@ usage:
   telvax run <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--quantize int8|int8-channel|int4-channel] [--device gpu]
   telvax profile <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--top N] [--json f] [--collapsed f] [--speedscope f]
                                                             time per function, line and std operation, and memory
+  telvax infer <dir> --prompt <text> [--max-new-tokens N] [--temperature F] [--top-p F] [--top-k K] [--seed N]
+                                                            local HF Qwen2/Llama decoding (CPU)
+  telvax chat <dir> [--max-new-tokens N] [--temperature F] [--top-p F] [--top-k K] [--seed N]
+                                                            interactive local decoding over `infer`
+  telvax finetune --base <dir> --data <jsonl> [--lora r=16,alpha=32,dropout=0.05]
+                  [--quantize nf4] [--targets q_proj,v_proj] [--epochs 2] [--lr 2e-4]
+                  [--batch-size 4] [--grad-accum 4] [--max-seq-len 512] [--seed 0] [--out <dir>]
+                                                            native LoRA/QLoRA SFT on CPU
+  telvax eval --base <dir> [--adapter <dir>] --data <eval.jsonl> [--batch-size 4]
+              [--seed 0] [--warmup 1] [--runs 3] [--quantize nf4] [--out <report.json>]
+                                                            deterministic LLM evaluation
+  telvax new <name> [--lib | --template lib|job|service]    create a project (delegates to `tvpm new`)
+  telvax init                                               initialize a project here (`tvpm init`)
+  telvax add <name>[@req] [--path DIR]                      add a dependency (`tvpm add`)
+  telvax publish                                            publish this package (`tvpm publish`)
+  telvax upgrade [version]                                  update the compiler (`telvaxup` or `telvax self`)
+  telvax env [list|use|install|uninstall|active] [version]  manage installed compiler versions (`telvaxup`)
   telvax doctor                                             what this build can do and how it is set up
   telvax self update [version] | self uninstall             update or remove what the install script installed
   telvax repl [file.tvx...] [--allow list] [--max-depth N]  type definitions, variables and expressions and see the result
@@ -30,8 +47,8 @@ usage:
   telvax build --bundle <file.tvx> [-o out] [--function f] [--dockerfile]
                                                             single binary that runs `main` (or `f`) with its flags
   telvax jit <file.tvx> <function> [args...]                 (native, needs --features llvm)
-  telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo|device] [-O 0-3] [--sm sm_80]
-                                                    (all but stablehlo and device need --features llvm)
+  telvax build <file.tvx> [-o out] [--emit exe|obj|llvm-ir|mlir|ptx|stablehlo] [-O 0-3] [--sm sm_80]
+                                                    (all but stablehlo need --features llvm)
 
 --allow takes a list of fs.read, fs.write, fs, env, net, process, all, none. Without it everything is allowed.
 ```
@@ -165,12 +182,62 @@ Runs a function like `run` and reports where the time and the memory went: per f
 operation. `--top N` limits the report to the `N` statements that took the longest. `--json file`, `--collapsed file` (for flame graph tools) and
 `--speedscope file` also write the report in those formats.
 
+### `telvax new`
+
+Creates a project directory with `telvax.toml`, `src/main.tvx` and the files a new project needs.
+Delegates to `tvpm new`; the forms are `--lib`, `--template lib|job|service` and `<name>`.
+
+### `telvax init`
+
+Initializes `telvax.toml` in the current directory (delegates to `tvpm init`).
+
+### `telvax add`
+
+Adds a dependency to `telvax.toml` — `telvax add <name>[@req] [--path DIR]` — and downloads it on
+the next `telvax check`/`telvax run`. Delegates to `tvpm add`.
+
+### `telvax publish`
+
+Publishes this package to a registry directory (delegates to `tvpm publish`).
+
+### `telvax upgrade`
+
+Updates the installed compiler. If `telvaxup` is on `PATH`, runs `telvaxup install [version]`;
+otherwise runs `telvax self update [version]` on what the install script put on the machine.
+
+### `telvax env`
+
+Manages installed compiler versions through `telvaxup`: `telvax env` lists them, and
+`telvax env use|install|uninstall|active [version]` switches or inspects the active version.
+
+### `telvax infer`
+
+Local decoding over a Hugging Face Qwen2/Llama model directory (`--prompt`, `--max-new-tokens`,
+`--temperature`, `--top-p`, `--top-k`, `--seed`), on CPU.
+
+### `telvax chat`
+
+Interactive local decoding over `telvax infer` for a model directory, with the same generation flags.
+
+### `telvax finetune`
+
+Native LoRA/QLoRA supervised fine-tuning on CPU over a base model directory and a JSONL dataset
+(`--base`, `--data`, `--lora`, `--quantize`, `--targets`, `--epochs`, `--lr`, `--batch-size`,
+`--grad-accum`, `--max-seq-len`, `--seed`, `--out`).
+
+### `telvax eval`
+
+Deterministic LLM evaluation over a base model (and optional `--adapter`) and a JSONL dataset
+(`--batch-size`, `--runs`, `--warmup`, `--quantize`, `--out`).
+
 ### `telvax doctor`
 
-Prints the version, the syntax editions it reads, what this build can do (`tables`, live services, GPU, native
-backend) and the environment variables that matter (`TELVAX_LIVE`, `OLLAMA_HOST`, `OPENAI_API_KEY`,
-`TELVAX_WORKERS`, `TELVAX_CLUSTER_TOKEN`). A key or a token is shown as `set` or `not set`, never its value. Put the
-output in a bug report.
+Prints `Telvax Environment Diagnostics`: one `[OK]` or `[WARN]` line for the CLI, the package manager,
+architecture, runtime, standard library, package registry, LLVM backend, version manager and `PATH`,
+followed by `Environment is ready.`. A `Details` section below lists the syntax editions, what this build
+can do (`tables`, live services, GPU, native backend) and the environment variables that matter
+(`TELVAX_LIVE`, `OLLAMA_HOST`, `OPENAI_API_KEY`, `TELVAX_WORKERS`, `TELVAX_CLUSTER_TOKEN`). A key or a
+token is shown as `set` or `not set`, never its value. Put the output in a bug report.
 
 ### `telvax self`
 
