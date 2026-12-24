@@ -135,7 +135,6 @@ fn abi_symbols_jit_options_launch_params_and_buffer_accounting() {
     assert_eq!(opt(driver::CU_JIT_ERROR_LOG_BUFFER as u64), 0); // pointer written into log buffer
     assert_eq!(opt(driver::CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES as u64), 4096);
     assert_eq!(opt(driver::CU_JIT_OPTIMIZATION_LEVEL as u64), 3);
-    assert_eq!(opt(driver::CU_JIT_TARGET as u64), 120);
     assert_eq!(opt(driver::CU_JIT_FMA as u64), 0);
 
     let launch = e

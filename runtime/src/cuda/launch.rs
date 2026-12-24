@@ -1,7 +1,7 @@
 //! PTX module cache and kernel launcher over the CUDA Driver API (RFC 0049 sections 3-4).
 //!
 //! `cuModuleLoadDataEx` compiles the embedded PTX emitted by `compiler/accel/src/ptx.rs` with
-//! `CU_JIT_TARGET = sm_<major><minor>`, `CU_JIT_OPTIMIZATION_LEVEL = 3`, `CU_JIT_FMA = 0` and a
+//! `CU_JIT_TARGET omitted (JIT inherits the current context target)`, `CU_JIT_OPTIMIZATION_LEVEL = 3`, `CU_JIT_FMA = 0` and a
 //! 4 KiB `CU_JIT_ERROR_LOG_BUFFER`. Modules are cached per `(device_ordinal, sm, hash(ptx), mode)`.
 
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use super::MatmulMode;
 use super::context::CudaContext;
 use super::driver::{
     CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_FMA,
-    CU_JIT_OPTIMIZATION_LEVEL, CU_JIT_TARGET, CUDA_SUCCESS, CUfunction, CUmodule, CudaError,
+    CU_JIT_OPTIMIZATION_LEVEL, CUDA_SUCCESS, CUfunction, CUmodule, CudaError,
     JIT_ERROR_LOG_BYTES, MIN_SM,
 };
 
@@ -378,20 +378,17 @@ impl ModuleCache {
         let mut jit_log = vec![0 as c_char; JIT_ERROR_LOG_BYTES];
         let mut log_size: c_uint = JIT_ERROR_LOG_BYTES as c_uint;
         let mut opt_level: c_uint = 3;
-        let mut target: c_uint = sm as c_uint;
         let mut fma: c_uint = u32::from(allow_fma);
-        let options: [c_uint; 5] = [
+        let options: [c_uint; 4] = [
             CU_JIT_ERROR_LOG_BUFFER,
             CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
             CU_JIT_OPTIMIZATION_LEVEL,
-            CU_JIT_TARGET,
             CU_JIT_FMA,
         ];
-        let mut values: [*mut c_void; 5] = [
+        let mut values: [*mut c_void; 4] = [
             jit_log.as_mut_ptr().cast(),
             (&mut log_size as *mut c_uint).cast(),
             (&mut opt_level as *mut c_uint).cast(),
-            (&mut target as *mut c_uint).cast(),
             (&mut fma as *mut c_uint).cast(),
         ];
         let api = ctx.driver();
@@ -405,6 +402,8 @@ impl ModuleCache {
                 values.as_mut_ptr(),
             )
         })?;
+        // Keep the NUL-terminated PTX alive until the driver has finished reading it.
+        drop(c_ptx);
         if rc != CUDA_SUCCESS {
             let log = unsafe { CStr::from_ptr(jit_log.as_ptr()) }
                 .to_string_lossy()
