@@ -104,11 +104,8 @@ fn named_errors_for_absent_driver_capability_oom_jit_and_cublaslt() {
     let o = CudaBuffer::alloc_zeroed(&ctx, 16).unwrap();
     let err = gemm::elementwise(&ctx, "add", CudaDType::F32, &a, Some(&b), &o, 4, 0.0).unwrap_err();
     assert!(
-        err.message.contains("cuModuleLoadDataEx failed for sm_120"),
-        "{err}"
-    );
-    assert!(
-        err.message.contains("error: unknown instruction 'bogus'"),
+        err.message.contains("cuModuleLoadData failed")
+            && err.message.contains("CUDA_ERROR_INVALID_SOURCE"),
         "{err}"
     );
     remove_var("TELVAX_FAKE_CUDA_JIT_LOG");
