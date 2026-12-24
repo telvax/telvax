@@ -8,9 +8,7 @@ use std::ffi::{CString, c_void};
 
 use super::MatmulMode;
 use super::context::CudaContext;
-use super::driver::{
-    CUDA_SUCCESS, CUfunction, CUmodule, CudaError, MIN_SM,
-};
+use super::driver::{CUDA_SUCCESS, CUfunction, CUmodule, CudaError, MIN_SM};
 
 /// PTX emitted by `compiler/accel/src/ptx.rs` (`sm_80`, LLVM 22 NVPTX).
 pub const EMBEDDED_PTX: &str = include_str!("kernels.sm_80.ptx");
@@ -375,6 +373,8 @@ impl ModuleCache {
         // Load the NUL-terminated PTX with no JIT options. Driver 581.60 on Windows rejects
         // explicit CU_JIT_TARGET and can corrupt the heap when an error-log option buffer is
         // supplied; cuModuleLoadData inherits the current context target cleanly.
+        let api = ctx.driver();
+        let mut module: CUmodule = CUmodule::default();
         let rc = ctx.with_current(|| unsafe {
             (api.cuModuleLoadData)(&mut module, c_ptx.as_ptr().cast())
         })?;
