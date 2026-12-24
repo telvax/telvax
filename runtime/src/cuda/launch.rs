@@ -366,6 +366,7 @@ impl ModuleCache {
             )));
         }
         let key = (ctx.ordinal, sm, ptx_hash(ptx), ctx.matmul_mode());
+        eprintln!("DBG function name={name} cache_len={}", self.entries.len());
         if let Some(module) = self.entries.get(&key)
             && let Some(f) = module.functions.get(name)
         {
