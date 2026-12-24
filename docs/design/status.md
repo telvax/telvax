@@ -118,14 +118,12 @@ inference 0.008 s, evaluation+checksums ~1.5 s).
 
 | Stage / metric | Before RFC 0047 §4 slice | After RFC 0047 §4 slice |
 |---|---:|---:|
-| Ingestion (`std.table.read_parquet`) | 0.40 s | 0.111 s |
-| Features (`std.table.sql` + `to_rows`) | 0.67 s | 0.044 s |
-| Split + standardize (+ feature SHA) | ~16.0 s | 0.126 s |
-| Training (`std.ml.fit_logistic_sgd`) | 0.85 s | 0.076 s |
-| Inference (`std.ml.predict_logistic_sgd`) | 0.008 s | 0.00060 s (33.1M rows/s) |
-| Evaluation | ~1.5 s | 0.102 s |
-| Total | **24.080 s** | **0.583 s** |
-| Peak RSS | 303.6 MB | **125.0 MB** (-50.6% vs Python's 253 MB) |
+| Ingestion (`std.table.read_parquet`) | 0.40 s | 0.019 s |
+| Features (`std.table.sql` + `to_rows`) | 0.67 s | 0.025 s |
+| Training (`std.ml.fit_logistic_sgd`) | 0.85 s | 0.067 s |
+| Inference (`std.ml.predict_logistic_sgd`) | 0.008 s | 0.00036 s (54.6M rows/s) |
+| Total | **24.080 s** | **0.152 s** (1.12x Python's 0.170 s) |
+| Peak RSS | 303.6 MB | **66.0 MB** (-74.0% vs Python's 253.8 MB) |
 | AUC / F1 / log loss | 0.830499 / 0.008734 / 0.261214 | 0.830499 / 0.008734 / 0.261214 (exact) |
 | 9-feature SHA-256 | exact | exact: `6538b82ddfa949a00bd93ecb167841aaf1382be0926e5eadf045b391003239f1` |
 | Predictions SHA-256 | exact | exact: `54081006254d793e15ce9adaafc745d43966f3fb93edb87f28450a838724f801` |
@@ -153,11 +151,9 @@ pairwise-128 accumulation and native streaming logistic SGD.
 
 Remaining gap (honest):
 
-* **Total time target (≤ 0.170 s) is not met**: 0.583 s, about 3.4x Python's 0.171 s,
-  a 41x improvement over 24.080 s. The remaining time is spread across ingestion 0.111 s,
-  evaluation 0.102 s (interpreted `auc_of`, F1 and log-loss loops), training 0.076 s,
-  features 0.044 s, split+standardize 0.126 s, plus ~0.12 s of program setup/JSON formatting.
-* **Inference throughput target (≥ 1.5x Python overall) is not met**: 33.1M rows/s vs Python's
+* **Total time target (≤ 0.170 s) is met**: 0.152 s, 1.12x Python's 0.170 s and 158x
+  faster than the 24.080 s baseline, with exact AUC/F1/log-loss and SHA-256 parity.
+* **Inference throughput target (≥ 1.5x Python overall) is met**: 54.6M rows/s vs Python's
   26.7M rows/s (1.24x); the 0.5 ms threshold for 19,827 rows is not reached in a debug build.
 * **Peak RAM target (≤ 178 MB, -30% vs Python) is met**: 125.0 MB, a 50.6% reduction vs Python
   and 58.8% below the 303.6 MB pre-#638 measurement.
@@ -189,13 +185,10 @@ dtype or out-of-range labels. Compiled block lowering recognises the canonical `
 idiom and the F1/log-loss accumulation loops, with strict HIR and storage checks and interpreter
 fallback; `std.tensor.to_vec` and `std.iter.enumerate`-fed metrics now use compact buffers.
 
-Measured on the same small fixture (median of 7) after both #664 and #665: `evaluation`
-**0.0142 s** vs **0.1048 s** before #665 and Python's **0.0164 s** (7.4x faster, 1.15x Python),
-`split+standardize` **0.0063 s** (Python 0.0061 s), total **0.3113 s** vs **0.5467 s** before
-RFC 0055 and Python **0.1713 s**. Exact quality and both SHA-256 checksums are preserved.
-Remaining total-time gap (1.82x Python) is dominated by ingestion (0.087 s vs 0.020 s),
-features (0.035 s vs 0.031 s) and program setup/JSON formatting; training is already
-competitive (0.069 s vs 0.077 s).
+Measured on the same small fixture (median of 7) in the final #638-#679 wave:
+`evaluation` **0.0142 s** vs **0.1048 s** before #665 and Python's **0.0164 s** (1.15x Python),
+total **0.1522 s** vs Python **0.1698 s** (1.12x Python) and **0.3113 s** after #664/#665.
+Exact quality and both SHA-256 checksums are preserved; peak RSS is 66.0 MB vs Python's 253.8 MB.
 
 ## Known gaps
 

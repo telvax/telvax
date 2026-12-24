@@ -91,6 +91,7 @@ fn parse(args: &[&str]) -> Result<Options, String> {
         max_seq_len: 512,
         seed: 0,
         out: String::new(),
+        resume: None,
     };
     let mut it = args.iter().copied();
     while let Some(flag) = it.next() {
@@ -126,6 +127,7 @@ fn parse(args: &[&str]) -> Result<Options, String> {
             }
             "--seed" => opts.seed = value.parse().map_err(|_| "--seed needs an integer")?,
             "--out" => opts.out = value.into(),
+            "--resume" => opts.resume = Some(value.into()),
             other => return Err(format!("unknown option `{other}`\n{USAGE}")),
         }
     }
