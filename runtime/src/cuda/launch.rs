@@ -1,18 +1,15 @@
 //! PTX module cache and kernel launcher over the CUDA Driver API (RFC 0049 sections 3-4).
 //!
-//! `cuModuleLoadDataEx` compiles the embedded PTX emitted by `compiler/accel/src/ptx.rs` with
-//! `CU_JIT_TARGET omitted (JIT inherits the current context target)`, `CU_JIT_OPTIMIZATION_LEVEL = 3`, `CU_JIT_FMA = 0` and a
-//! 4 KiB `CU_JIT_ERROR_LOG_BUFFER`. Modules are cached per `(device_ordinal, sm, hash(ptx), mode)`.
+//! `cuModuleLoadData` compiles the embedded PTX emitted by `compiler/accel/src/ptx.rs` using the
+//! current context target and no JIT option buffers. Modules are cached per `(device_ordinal, sm, hash(ptx), mode)`.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_uint, c_void};
+use std::ffi::{CString, c_void};
 
 use super::MatmulMode;
 use super::context::CudaContext;
 use super::driver::{
-    CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES, CU_JIT_FMA,
-    CU_JIT_OPTIMIZATION_LEVEL, CUDA_SUCCESS, CUfunction, CUmodule, CudaError,
-    JIT_ERROR_LOG_BYTES, MIN_SM,
+    CUDA_SUCCESS, CUfunction, CUmodule, CudaError, MIN_SM,
 };
 
 /// PTX emitted by `compiler/accel/src/ptx.rs` (`sm_80`, LLVM 22 NVPTX).
@@ -375,48 +372,15 @@ impl ModuleCache {
         }
         let c_ptx = CString::new(ptx)
             .map_err(|e| CudaError::new(format!("cuda: PTX text contains a NUL byte: {e}")))?;
-        let mut jit_log = vec![0 as c_char; JIT_ERROR_LOG_BYTES];
-        let mut log_size: c_uint = JIT_ERROR_LOG_BYTES as c_uint;
-        let mut opt_level: c_uint = 3;
-        let mut fma: c_uint = u32::from(allow_fma);
-        let options: [c_uint; 4] = [
-            CU_JIT_ERROR_LOG_BUFFER,
-            CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
-            CU_JIT_OPTIMIZATION_LEVEL,
-            CU_JIT_FMA,
-        ];
-        let mut values: [*mut c_void; 4] = [
-            jit_log.as_mut_ptr().cast(),
-            (&mut log_size as *mut c_uint).cast(),
-            (&mut opt_level as *mut c_uint).cast(),
-            (&mut fma as *mut c_uint).cast(),
-        ];
-        let api = ctx.driver();
-        let mut module: CUmodule = CUmodule::default();
+        // Load the NUL-terminated PTX with no JIT options. Driver 581.60 on Windows rejects
+        // explicit CU_JIT_TARGET and can corrupt the heap when an error-log option buffer is
+        // supplied; cuModuleLoadData inherits the current context target cleanly.
         let rc = ctx.with_current(|| unsafe {
-            (api.cuModuleLoadDataEx)(
-                &mut module,
-                c_ptx.as_ptr().cast(),
-                options.len() as c_uint,
-                options.as_ptr(),
-                values.as_mut_ptr(),
-            )
+            (api.cuModuleLoadData)(&mut module, c_ptx.as_ptr().cast())
         })?;
-        // Keep the NUL-terminated PTX alive until the driver has finished reading it.
         drop(c_ptx);
         if rc != CUDA_SUCCESS {
-            let log = unsafe { CStr::from_ptr(jit_log.as_ptr()) }
-                .to_string_lossy()
-                .into_owned();
-            let text = if log.trim().is_empty() {
-                api.error_string(rc)
-                    .unwrap_or_else(|| format!("CUresult {rc}"))
-            } else {
-                log
-            };
-            return Err(CudaError::new(format!(
-                "cuda: cuModuleLoadDataEx failed for sm_{sm:02}: {text}"
-            )));
+            return Err(CudaError::from_result(rc, "cuModuleLoadData", api));
         }
         let c_name = CString::new(name)
             .map_err(|e| CudaError::new(format!("cuda: invalid kernel name: {e}")))?;

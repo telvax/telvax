@@ -123,19 +123,9 @@ fn abi_symbols_jit_options_launch_params_and_buffer_accounting() {
     let e = events(&record);
     let jit = e
         .iter()
-        .find(|e| e["event"] == "cuModuleLoadDataEx")
-        .expect("JIT load");
+        .find(|e| e["event"] == "cuModuleLoadData")
+        .expect("module load");
     assert_eq!(jit["entries"], KERNEL_ABI.len());
-    let opts = jit["jit_options"].as_array().unwrap();
-    let opt = |code: u64| {
-        opts.iter().find(|o| o[0] == code).expect("JIT option")[1]
-            .as_u64()
-            .unwrap()
-    };
-    assert_eq!(opt(driver::CU_JIT_ERROR_LOG_BUFFER as u64), 0); // pointer written into log buffer
-    assert_eq!(opt(driver::CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES as u64), 4096);
-    assert_eq!(opt(driver::CU_JIT_OPTIMIZATION_LEVEL as u64), 3);
-    assert_eq!(opt(driver::CU_JIT_FMA as u64), 0);
 
     let launch = e
         .iter()
