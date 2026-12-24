@@ -325,6 +325,9 @@ pub fn num_partials(n: usize) -> usize {
 pub struct CachedModule {
     pub module: CUmodule,
     pub functions: HashMap<String, CUfunction>,
+    /// Keep the NUL-terminated PTX alive for the lifetime of the module: Windows CUDA drivers
+    /// compile lazily and may read the PTX after `cuModuleLoadData` returns.
+    _ptx: CString,
 }
 
 #[derive(Debug, Default)]
@@ -378,7 +381,6 @@ impl ModuleCache {
         let rc = ctx.with_current(|| unsafe {
             (api.cuModuleLoadData)(&mut module, c_ptx.as_ptr().cast())
         })?;
-        drop(c_ptx);
         if rc != CUDA_SUCCESS {
             return Err(CudaError::from_result(rc, "cuModuleLoadData", api));
         }
@@ -394,6 +396,7 @@ impl ModuleCache {
         let entry = self.entries.entry(key).or_insert_with(|| CachedModule {
             module,
             functions: HashMap::new(),
+            _ptx: c_ptx,
         });
         if entry.module != module {
             unsafe { (api.cuModuleUnload)(module) };
