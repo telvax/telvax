@@ -1,13 +1,15 @@
 name: Docs auto-sync
 
 # Keeps the three translation repositories in sync with the English docs. Sections whose English text
-# has not changed keep their translation; sections that changed show the English original with a notice
-# until translated. Opens or updates one pull request per language; no external translation service.
+# has not changed keep their translation; new or changed sections are translated on the self-hosted
+# server (no external service or credentials) and marked for review, or fall back to English with a
+# notice. Opens or updates one pull request per language.
 on:
   push:
     branches: [develop, main]
     paths:
       - docs/**
+      - scripts/local-translate.py
       - site/scripts/convert.mjs
       - site/scripts/locales.mjs
       - site/scripts/doc-sync.mjs
@@ -23,9 +25,12 @@ concurrency:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, arm64, telvax-translate]
+    timeout-minutes: 90
     env:
       GH_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+      LOCAL_TRANSLATE: '1'
+      LOCAL_TRANSLATE_PYTHON: /home/ubuntu/translate-env/bin/python
     steps:
       - uses: actions/checkout@v7
         with:
