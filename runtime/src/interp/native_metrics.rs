@@ -543,6 +543,7 @@ fn increment_stmt(s: &hir::Stmt, counter: LocalId) -> bool {
         || (local(rhs) == Some(counter) && int_lit(lhs) == Some(1))
 }
 
+#[allow(dead_code)]
 fn inc_block(b: &hir::Block, counter: LocalId) -> bool {
     b.tail.is_none() && b.stmts.len() == 1 && increment_stmt(&b.stmts[0], counter)
 }

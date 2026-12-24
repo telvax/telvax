@@ -172,6 +172,7 @@ struct Compiler<'a> {
     f64_env: Vec<F64Env>,
     env_map: Vec<Option<usize>>,
     max_sp: usize,
+    #[allow(dead_code)]
     sp: isize,
 }
 
@@ -402,11 +403,13 @@ pub(crate) fn compile_f64(
 }
 
 /// Whether `e` has a static `Float` type.
+#[allow(dead_code)]
 pub(crate) fn is_f64(e: &hir::Expr) -> bool {
     matches!(&e.ty, Ty::Prim(p) if p.is_float())
 }
 
 /// Direct `VecVal` F64 check used by the bytecode compiler's env setup.
+#[allow(dead_code)]
 pub(crate) fn boxed_f64(v: &Value) -> Option<Vec<f64>> {
     match v {
         Value::Vec(items) => items.with_storage(|s| match s {
