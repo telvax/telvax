@@ -452,11 +452,6 @@ impl CudaContext {
         let api = self.driver();
         eprintln!("DBG launch name={name} func={:?} stream={:?} grid={grid:?} block={block:?}", func, self.stream);
         let rc = self.with_current(|| unsafe {
-            let mode = std::mem::MaybeUninit::<std::ffi::c_int>::uninit();
-            let mut m = mode;
-            let _ = (api.cuModuleGetLoadingMode)(m.as_mut_ptr());
-            eprintln!("DBG loading_mode={}", m.assume_init());
-            let _ = (api.cuFuncLoad)(func);
             (api.cuLaunchKernel)(
                 func,
                 grid.0,
