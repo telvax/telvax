@@ -112,9 +112,8 @@ can be installed directly with `dpkg -i`, `rpm -i` or `pacman -U` even before th
 The release workflow also writes the repository metadata — APT `Packages.gz` and `Release`, DNF `repodata`
 (`repomd.xml` and `primary.xml.gz`) and the Arch `telvax.db.tar.gz` — for a static repository served at
 `https://telvax.github.io/packages/` (the `gh-pages` branch of `telvax/packages`), following the same pattern as
-[the registry](https://telvax.github.io/registry). **This hosted channel is not live until the maintainer creates
-the public `telvax/packages` repository with GitHub Pages enabled on `gh-pages` and sets the `PACKAGES_TOKEN`
-secret** (a token that can push to it). Stable releases then publish the repository automatically; pre-releases
+[the registry](https://telvax.github.io/registry). **The `telvax/packages` repository with GitHub Pages on `gh-pages` exists, but packages are only
+published there once the `PACKAGES_TOKEN` secret is set** (a token that can push to it). Stable releases then publish the repository automatically; pre-releases
 only attach the package files. Until that setup is done, the setup scripts below stop with a clear message and
 leave no repository configured.
 
@@ -184,10 +183,10 @@ archive exists. They put `telvaxup` in `~/.telvaxup/bin` and `~/.telvaxup/shims`
 root with `TELVAXUP_HOME`, skip the `PATH` edit with `TELVAXUP_NO_MODIFY_PATH=1`).
 
 ```sh
-telvaxup install 1.1.0         # download and install a release (--use activates it, --no-use does not)
-telvaxup use 1.1.0             # select an installed version
+telvaxup install 1.0.5         # download and install a release (--use activates it, --no-use does not)
+telvaxup use 1.0.5             # select an installed version
 telvaxup list                  # list installed versions (* marks the active one)
-telvaxup uninstall 1.1.0       # remove an installed version
+telvaxup uninstall 1.0.5       # remove an installed version
 ```
 
 `telvaxup active`, `telvaxup current`, `telvaxup shims` and `telvaxup self update` are also available; run
