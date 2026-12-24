@@ -4554,6 +4554,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "telvaxup"
+version = "1.0.0"
+dependencies = [
+ "flate2",
+ "semver",
+ "sha2",
+ "tar",
+ "ureq",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
