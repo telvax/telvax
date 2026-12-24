@@ -433,13 +433,16 @@ type Row:
     score: f32
 
 fn sample(path: Text) -> List[Row]:
-    std.table.lazy_parquet(path, 65536).filter(r => r.region == "north").take(100).to_rows()
+    let lazy: Table[Row] = std.table.lazy_parquet(path, 65536)
+    lazy.filter(r => r.region == "north").take(100).to_rows()
 
 fn how_many(path: Text) -> u64:
-    std.table.lazy_csv(path, 65536).len()
+    let lazy: Table[Row] = std.table.lazy_csv(path, 65536)
+    lazy.len()
 
 fn all_rows(path: Text) -> Table[Row]:
-    std.table.collect(std.table.lazy_csv(path, 65536))
+    let lazy: Table[Row] = std.table.lazy_csv(path, 65536)
+    std.table.collect(lazy)
 ```
 
 ```telvax

@@ -1,7 +1,7 @@
 # Installing Telvax
 
-Telvax is a command-line tool: two programs, `telvax` and `tvpm` (the package manager). It needs no other
-software, and nothing opens when the installation ends.
+Telvax is a command-line tool: two programs, `telvax` and `tvpm` (the package manager), with `telvaxup` as an
+optional version manager. It needs no other software, and nothing opens when the installation ends.
 
 ## macOS and Linux
 
@@ -18,7 +18,8 @@ telvax --version
 ```
 
 The script downloads the latest stable release, checks its checksum, puts the programs in `~/.telvax/bin` and
-adds that folder to your `PATH` in the startup file of your shell.
+adds that folder to your `PATH` in the startup file of your shell. It also installs `telvaxup` when the release
+archive contains it.
 
 > **macOS and Gatekeeper:** the programs are not signed with an Apple Developer ID, so macOS may stop the first
 > run with "Apple could not verify that this app is free of malware". Open **System Settings → Privacy & Security**,
@@ -66,6 +67,146 @@ curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.
 A specific version: `curl -fsSL .../install.sh | sh -s -- 1.0.0`, or `$env:TELVAX_VERSION = "1.0.0"` before the
 PowerShell command.
 
+## Choosing a channel with the installer
+
+`scripts/install.sh` and `scripts/install.ps1` are the single entry point for all channels. By default they
+install the self-contained release archive (no repository setup, works on every release). Set `TELVAX_METHOD`
+to delegate to a native package manager instead:
+
+| `TELVAX_METHOD` | Channel | Needs |
+|---|---|---|
+| `apt` | Debian / Ubuntu, via the Telvax APT repository | root (`sudo`) |
+| `dnf` | Fedora / RHEL, via the Telvax DNF repository | root (`sudo`) |
+| `pacman` | Arch Linux, via the Telvax repository | root (`sudo`) |
+| `brew` | Homebrew | `brew` |
+| `scoop` | Scoop | `scoop` |
+| `winget` | winget | PowerShell |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.sh | sudo TELVAX_METHOD=apt sh
+```
+
+On Windows, set `$env:TELVAX_METHOD = "winget"` (or `"scoop"`) before running `install.ps1`:
+
+```powershell
+$env:TELVAX_METHOD = "winget"; irm https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.ps1 | iex
+```
+
+The `apt` and `dnf` methods run `scripts/apt-setup.sh` and `scripts/dnf-setup.sh` first. Those scripts, and the
+`pacman` method, require the hosted Linux package repository described below to be published.
+
+## Native Linux packages (APT, DNF, Arch)
+
+Each release builds native packages from its official tarballs (after checking each `.sha256`), for both x86_64
+and arm64:
+
+| Package | Systems | Installs | Dependency |
+|---|---|---|---|
+| `.deb` | Debian 12+, Ubuntu 22.04+ (`amd64`, `arm64`) | `/usr/bin/telvax`, `/usr/bin/tvpm`, `/usr/share/doc/telvax/copyright` | `libc6 >= 2.35` |
+| `.rpm` | Fedora, RHEL and compatible (`x86_64`, `aarch64`) | `/usr/bin/telvax`, `/usr/bin/tvpm` | `glibc >= 2.35` |
+| `.pkg.tar.zst` | Arch Linux (`x86_64`, `aarch64`) | `/usr/bin/telvax`, `/usr/bin/tvpm` | `glibc>=2.35` |
+
+The `.deb`, `.rpm`, `.pkg.tar.zst`, `PKGBUILD` and repository setup snippet are attached to every release, so they
+can be installed directly with `dpkg -i`, `rpm -i` or `pacman -U` even before the hosted repositories exist.
+
+The release workflow also writes the repository metadata — APT `Packages.gz` and `Release`, DNF `repodata`
+(`repomd.xml` and `primary.xml.gz`) and the Arch `telvax.db.tar.gz` — for a static repository served at
+`https://telvax.github.io/packages/` (the `gh-pages` branch of `telvax/packages`), following the same pattern as
+[the registry](https://telvax.github.io/registry). **This hosted channel is not live until the maintainer creates
+the public `telvax/packages` repository with GitHub Pages enabled on `gh-pages` and sets the `PACKAGES_TOKEN`
+secret** (a token that can push to it). Stable releases then publish the repository automatically; pre-releases
+only attach the package files. Until that setup is done, the setup scripts below stop with a clear message and
+leave no repository configured.
+
+**Debian / Ubuntu:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/apt-setup.sh | sudo sh
+sudo apt-get install -y telvax
+```
+
+**Fedora / RHEL:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/dnf-setup.sh | sudo sh
+sudo dnf install -y telvax
+```
+
+**Arch Linux:** add the repository to `/etc/pacman.conf` and install:
+
+```ini
+[telvax]
+Server = https://telvax.github.io/packages/
+SigLevel = Never
+```
+
+```sh
+sudo pacman -Sy telvax
+```
+
+Alternatively, `curl -fsSL https://telvax.github.io/packages/install-telvax.sh | sudo sh` configures whichever of
+APT, DNF or pacman is present. The static repository layout is:
+
+| Channel | Configuration | Base URL |
+|---|---|---|
+| APT | `deb [signed-by=/usr/share/keyrings/telvax-archive-keyring.gpg] https://telvax.github.io/packages/ stable main` | `https://telvax.github.io/packages/` |
+| DNF | `/etc/yum.repos.d/telvax.repo` with `baseurl=https://telvax.github.io/packages/`, `gpgcheck=1`, `gpgkey=https://telvax.github.io/packages/KEY.gpg` | `https://telvax.github.io/packages/` |
+| Arch | `[telvax] Server = https://telvax.github.io/packages/` | `https://telvax.github.io/packages/` |
+
+**Signing:** when the repository secret `PACKAGES_GPG_KEY` (an ASCII-armored private key, with optional
+`PACKAGES_GPG_PASSPHRASE`) is set, the workflow exports `KEY.gpg` and signs the APT `InRelease`/`Release.gpg`,
+the DNF `repodata/repomd.xml.asc` and the Arch `telvax.db.sig`. The setup scripts then download and verify the
+key automatically (`signed-by=`, `gpgcheck=1`, `pacman-key` + `SigLevel = Required`). **Without that secret the
+repository is unsigned**: `apt-setup.sh` uses `[trusted=yes]`, `dnf-setup.sh` writes `gpgcheck=0` and the Arch
+snippet uses `SigLevel = Never`, so integrity relies on HTTPS alone. Configure `PACKAGES_GPG_KEY` before
+publishing the repository if you want signature verification.
+
+**Alpine:** `.apk` packages are not generated yet; use the release archive or build from source on Alpine.
+
+## Version manager (`telvaxup`)
+
+`telvaxup` installs and switches between Telvax releases. It is included in the release archives installed by
+`install.sh` and `install.ps1`, and can also be installed on its own:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install-telvaxup.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/telvax/telvax/main/scripts/install-telvaxup.ps1 | iex
+```
+
+These one-liners download `telvaxup-<target>.tar.gz` (or `.zip` on Windows) and check its `.sha256` from the
+latest release, falling back to `cargo install --locked --git https://github.com/telvax/telvax telvaxup` when no
+archive exists. They put `telvaxup` in `~/.telvaxup/bin` and `~/.telvaxup/shims` on your `PATH` (override the
+root with `TELVAXUP_HOME`, skip the `PATH` edit with `TELVAXUP_NO_MODIFY_PATH=1`).
+
+```sh
+telvaxup install 1.1.0         # download and install a release (--use activates it, --no-use does not)
+telvaxup use 1.1.0             # select an installed version
+telvaxup list                  # list installed versions (* marks the active one)
+telvaxup uninstall 1.1.0       # remove an installed version
+```
+
+`telvaxup active`, `telvaxup current`, `telvaxup shims` and `telvaxup self update` are also available; run
+`telvaxup --help` for the full list. Pre-releases such as `1.1.0-rc.2` are supported.
+
+## CLI shortcuts
+
+The `telvax` command includes shortcuts for the everyday project and toolchain operations:
+
+| Command | What it does |
+|---|---|
+| `telvax new <name>` | create a project (`--lib`, `--template lib\|job\|service`), delegates to `tvpm new` |
+| `telvax init` | initialize a project in the current directory (`tvpm init`) |
+| `telvax add <name>[@req]` | add a dependency (`tvpm add`) |
+| `telvax publish` | publish this package (`tvpm publish`) |
+| `telvax upgrade [version]` | update the compiler (`telvaxup` or `telvax self`) |
+| `telvax env [list\|use\|install\|uninstall\|active] [version]` | manage installed compiler versions (`telvaxup`) |
+| `telvax doctor` | report what this build can do and how it is set up |
+
 ## Optional native capabilities
 
 The normal `telvax` binary is small: it does not carry ONNX Runtime. If a program uses `std.onnx`, install the
@@ -96,6 +237,7 @@ telvax self uninstall    # removes the programs and the PATH line
 ```
 
 `telvax self` is not in 1.0.0: there, run the install script again to update, and delete `~/.telvax` to remove.
+For a native package, use your package manager (`apt upgrade`, `dnf upgrade`, `pacman -Syu`) or `telvaxup` instead.
 
 ## Other ways
 
