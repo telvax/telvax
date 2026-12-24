@@ -38,7 +38,9 @@ curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.
 irm https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.ps1 | iex
 ```
 
-Open a new terminal and run `telvax --version`. For an `std.onnx` build, see the
+The same entry point supports Homebrew, WinGet, Scoop and the native Linux repositories (`TELVAX_METHOD=apt|dnf|pacman|brew|scoop|winget`), and installs `telvaxup`, the compiler version manager, alongside `telvax` and `tvpm`.
+
+Open a new terminal and run `telvax --version` (or `telvax doctor` for a full environment check). For an `std.onnx` build, see the
 [models guide](docs/guide/models.md); for Docker and Colab see [Install](docs/guide/install.md) and the
 [Colab notebook](benchmarks/fruit-classification/colab.ipynb).
 
@@ -85,7 +87,7 @@ A program with nothing to set up is in [Quick start](#quick-start).
 * **Typed tables.** `Table[Row]` is an Arrow table whose columns are the fields of `Row`; it reads CSV, Parquet and Arrow, and runs SQL.
 * **Services without glue.** `@endpoint` turns a function into a validated JSON route; `telvax build --serve` makes one binary and a Dockerfile.
 * **Errors are values.** `Result`, `Option`, `T?`, the `?` operator and and `if x is Some(v)`.
-* **Tools included.** Formatter, type checker with exact spans, REPL, test runner with coverage, profiler, debugger (DAP), language server, VS Code extension, package manager (`tvpm`) and a Jupyter kernel.
+* **Tools included.** Formatter, type checker with exact spans, REPL, test runner with coverage, profiler, debugger (DAP), language server, VS Code extension, package manager (`tvpm`), version manager (`telvaxup`) and a Jupyter kernel; `telvax new`, `init`, `add`, `publish`, `upgrade`, `env` and `doctor` cover the first steps.
 * **Interpreter and native backend.** Run a program right away, or compile it with MLIR and LLVM; StableHLO and PTX generators are available for accelerators.
 
 ## What you can build
@@ -108,9 +110,12 @@ curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.
 ```
 
 Then open a new terminal and run `telvax --version`. Telvax is a command-line tool, with no window and no app:
-the script puts `telvax` and `tvpm` (the package manager) in `~/.telvax/bin` and adds that folder to your `PATH`.
-`telvax self update` updates them and `telvax self uninstall` removes them. Options, requirements and other ways
-to install are in [Installing Telvax](docs/guide/install.md).
+the script puts `telvax`, `tvpm` (the package manager) and `telvaxup` (the version manager) in `~/.telvax/bin`
+and adds that folder and `~/.telvaxup/shims` to your `PATH`. `telvax upgrade` / `telvax env` use `telvaxup`
+to install and switch compiler versions; `telvax self update` updates the folder installed by the script and
+`telvax self uninstall` removes it. Set `TELVAX_METHOD` to delegate the install to a native package manager
+(`apt`, `dnf`, `pacman`, `brew`, `scoop`, `winget`). Options, requirements and every channel — including
+APT/DNF/Arch packages, Homebrew, WinGet, Scoop and `telvaxup` — are in [Installing Telvax](docs/guide/install.md).
 
 Two builds are published for each system: the full `telvax` (about 50 MB, with SQL and Parquet)
 and `telvax-lite` (about 10 MB). The lite build has everything else, in-memory tables and CSV
