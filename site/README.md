@@ -48,6 +48,16 @@ The site takes the pages that a language has, one at a time (`localePages` in `s
 the repository is left out (with a line in the log), the language shows the English page with Starlight's notice, and the
 links of a translated page go to the page of the language when it has it and to the English one when it does not.
 
+**Automatic translation sync.** `scripts/doc-sync.mjs` (run by `.github/workflows/docs-auto-sync.yml`
+on the self-hosted server) compares each translation's source-note commit with the current English docs.
+Unchanged sections keep their translation; changed or new sections are translated locally with
+`scripts/local-translate.py` — NLLB-200 distilled 600M int8 (CTranslate2) for `pt-br` and `es`,
+Qwen3 1.7B Q4 (Ollama) for `zh-cn` — with code spans, flags, paths and identifiers shielded, and a
+local disk cache. A translated section carries a review notice; if the model is unavailable, the
+English original with a localized notice is used instead. No external translation service or
+credentials are needed. The models live under `/home/ubuntu/.local/telvax-translate/` and
+`/home/ubuntu/.ollama/`, and `TELVAX_TRANSLATE_HOME` / `OLLAMA_HOST` override their locations.
+
 **The library reference** is written from the code with every change of the standard library, so it is not translated as a
 page. The generator also writes `docs/reference/std.segments.json`: the page cut into the Markdown that stays the same (the
 names, the signatures, the tables) and the English texts, each with a key (`fn.std::text::trim`, `type.std::ml::Features`,
