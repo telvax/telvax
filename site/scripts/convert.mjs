@@ -51,6 +51,7 @@ export const PAGES = [
  */
 export function localePages(locale) {
   return [
+    { src: 'docs/guide/install.md', out: `${locale.code}/guide/install`, order: 0 },
     { src: 'docs/guide/tour.md', out: `${locale.code}/guide/tour`, order: 1 },
     { src: 'docs/guide/use-cases.md', out: `${locale.code}/guide/use-cases`, order: 2 },
     { src: 'docs/guide/stability.md', out: `${locale.code}/guide/stability`, order: 3 },

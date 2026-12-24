@@ -45,6 +45,7 @@ export const LOCALES = [
       olderReleases: 'As versões anteriores à {version} estão na [página em inglês]({link}).',
       reference: '{n} de {total} textos traduzidos; os demais aparecem em inglês.',
       fallback: 'Esta página ainda não foi traduzida; o conteúdo em inglês aparece abaixo.',
+      pending: 'Esta seção ainda não foi traduzida; o texto em inglês aparece abaixo.',
     },
   },
   {
@@ -76,6 +77,7 @@ export const LOCALES = [
       olderReleases: 'Las versiones anteriores a la {version} están en la [página en inglés]({link}).',
       reference: '{n} de {total} textos traducidos; el resto aparece en inglés.',
       fallback: 'Esta página aún no está traducida; el contenido en inglés aparece abajo.',
+      pending: 'Esta sección aún no se ha traducido; el texto en inglés aparece a continuación.',
     },
   },
   {
@@ -107,6 +109,7 @@ export const LOCALES = [
       olderReleases: '{version} 之前的版本见[英文页面]({link})。',
       reference: '已翻译 {total} 段中的 {n} 段，其余显示英文。',
       fallback: '此页面尚未翻译，下方显示英文内容。',
+      pending: '本节尚未翻译；下方显示英文原文。',
     },
   },
 ].map((l) => ({ ...l, url: `https://github.com/telvax/${l.repo}` }));
