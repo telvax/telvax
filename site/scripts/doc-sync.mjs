@@ -16,7 +16,8 @@ import { LOCALES } from './locales.mjs';
 
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.resolve(site, '..');
-const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+// Only a cross-repo token (PACKAGES_TOKEN / GH_TOKEN) can open PRs in the translation repositories.
+const token = process.env.PACKAGES_TOKEN || process.env.GH_TOKEN || '';
 const dryRun = process.env.DRY_RUN === '1' || !token;
 const useLocal = process.env.LOCAL_TRANSLATE === '1' && !dryRun;
 const python = process.env.LOCAL_TRANSLATE_PYTHON || 'python3';
