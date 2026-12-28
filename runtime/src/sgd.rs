@@ -323,13 +323,13 @@ fn fit_logistic_sgd_batches(interp: &Interp, args: &[Value]) -> Result<Value, Ru
     let (epochs, learning_rate, batch_size, l2) =
         check_args(WHAT, epochs, learning_rate, batch_size, l2)?;
 
-    let schema = table.batch.schema();
+    let schema = table.batch()?.schema();
     let y_idx = schema.index_of(&y_column).map_err(|_| {
         RuntimeError::new(format!(
             "std.ml.{WHAT}: y_column `{y_column}` is not in the table"
         ))
     })?;
-    let n = table.batch.num_rows();
+    let n = table.batch()?.num_rows();
     let mut columns: Vec<ArrayRef> = Vec::new();
     for (i, field) in schema.fields().iter().enumerate() {
         if i == y_idx {
@@ -343,7 +343,7 @@ fn fit_logistic_sgd_batches(interp: &Interp, args: &[Value]) -> Result<Value, Ru
             ));
         }
         columns.push(
-            cast(table.batch.column(i), &DataType::Float64).map_err(|e| {
+            cast(table.batch()?.column(i), &DataType::Float64).map_err(|e| {
                 RuntimeError::new(format!("std.ml.{WHAT}: casting `{}`: {e}", field.name()))
             })?,
         );
@@ -362,7 +362,7 @@ fn fit_logistic_sgd_batches(interp: &Interp, args: &[Value]) -> Result<Value, Ru
                 .as_ref()
         })
         .collect();
-    let y_col = cast(table.batch.column(y_idx), &DataType::Float64)
+    let y_col = cast(table.batch()?.column(y_idx), &DataType::Float64)
         .map_err(|e| RuntimeError::new(format!("std.ml.{WHAT}: casting `y_column`: {e}")))?;
     let y = y_col
         .as_any()
