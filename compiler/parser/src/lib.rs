@@ -2565,6 +2565,21 @@ where
                 })
             });
 
+        // Script mode com anotação, sem `let`/`var`: `t: Table[Row] = read_csv("a.csv")`.
+        let bare_annotated = ident()
+            .then_ignore(just(Token::Colon))
+            .then(type_())
+            .then_ignore(just(Token::Eq))
+            .then(expr.clone())
+            .map_with(|((name, ty), init), e| {
+                BlockItem::Let(Let {
+                    mutable: false,
+                    name,
+                    ty: Some(ty),
+                    init,
+                    span: rng(e.span()),
+                })
+            });
         let simple = choice((
             return_,
             break_,
@@ -2572,6 +2587,7 @@ where
             pass,
             binding_many,
             binding_one,
+            bare_annotated,
             simple_expr,
         ))
         .then_ignore(just(Token::Newline));

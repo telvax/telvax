@@ -154,6 +154,38 @@ std.text.repeat(text: Text, n: Int) -> Text
 
 The text `n` times. A negative `n` is an error.
 
+#### `std.text.unescape_html`
+
+```text
+std.text.unescape_html(text: Text) -> Text
+```
+
+Decodes HTML entities (`&amp;`, `&lt;`, `&quot;`, numeric decimal/hex and common Latin-1 names), as `html.unescape` does for social-media comments.
+
+#### `std.text.remove_emoji`
+
+```text
+std.text.remove_emoji(text: Text) -> Text
+```
+
+Removes emoji codepoints and their variation selectors, ZWJ, skin-tone and keycap extensions from the text.
+
+#### `std.text.to_int`
+
+```text
+std.text.to_int(text: Text) -> Int?
+```
+
+Parses the trimmed text as a 64-bit integer, returning `None` when it is not a number.
+
+#### `std.text.to_float`
+
+```text
+std.text.to_float(text: Text) -> Float?
+```
+
+Parses the trimmed text as a floating-point number, returning `None` when it is not a number.
+
 ### `string`
 
 Deprecated: its functions are in `std.text` (`std.text.join`, `slice`, `repeat`). Edition 2027-preview removes it, and `telvax migrate` rewrites a program.
@@ -1495,6 +1527,126 @@ std.tensor.sample(logits: Tensor[d, V], generator: Generator, temperature: Float
 
 One categorical token drawn with the explicit `std.random.Generator`: divides by `temperature > 0`, keeps `top_k` largest logits (`0` = all), applies nucleus `top_p` in `(0, 1]` by pairwise-summed probabilities, and draws with `generator.float()`. Deterministic for the same seed.
 
+#### `std.tensor.sqrt`
+
+```text
+std.tensor.sqrt(t: Tensor[d, dims]) -> Tensor[d, dims]
+```
+
+Element-wise square root, in the accumulator precision of the input.
+
+#### `std.tensor.clip`
+
+```text
+std.tensor.clip(t: Tensor[d, dims], min: Float, max: Float) -> Tensor[d, dims]
+```
+
+Clamps every element between `min` and `max`.
+
+#### `std.tensor.cumsum`
+
+```text
+std.tensor.cumsum(t: Tensor[d, N]) -> Tensor[d, N]
+```
+
+Inclusive cumulative sum along a rank-1 tensor.
+
+#### `std.tensor.argsort`
+
+```text
+std.tensor.argsort(t: Tensor[d, N]) -> Tensor[i64, N]
+```
+
+Indices that sort a rank-1 tensor in ascending order; ties break by lowest index, as `np.argsort`.
+
+#### `std.tensor.argmin`
+
+```text
+std.tensor.argmin(t: Tensor[d, dims], axis?: Int, keepdims?: Bool) -> Int | Tensor[i64, dims]
+```
+
+Index of the minimum value along `axis` (or of the whole tensor), with `axis` negative counting from the end.
+
+#### `std.tensor.searchsorted`
+
+```text
+std.tensor.searchsorted(edges: Tensor[d, E], values: Tensor[d, V], side?: Text) -> Tensor[i64, V]
+```
+
+Insertion indices for `values` in the sorted `edges`, with `side` `"right"` (default) or `"left"`, as `np.searchsorted`.
+
+#### `std.tensor.bincount`
+
+```text
+std.tensor.bincount(t: Tensor[d, N], minlength?: Int) -> Tensor[f64, M]
+```
+
+Counts of each non-negative integer in `t`, with at least `minlength` bins, as `np.bincount`.
+
+#### `std.tensor.quantile`
+
+```text
+std.tensor.quantile(t: Tensor[d, N], q: Float) -> Float
+```
+
+Linear-interpolated `q`-quantile (`0 <= q <= 1`) of the non-NaN values of a rank-1 tensor, as `np.quantile`.
+
+#### `std.tensor.unique_counts`
+
+```text
+std.tensor.unique_counts(t: Tensor[d, N]) -> (Tensor[f64, K], Tensor[f64, K])
+```
+
+Sorted distinct values and their counts, ignoring NaN, as `np.unique(..., return_counts=True)`.
+
+#### `std.tensor.pairwise_distances`
+
+```text
+std.tensor.pairwise_distances(t: Tensor[d, N, D]) -> Tensor[f64, N, N]
+```
+
+Euclidean distances between every pair of rows via `||x_i||² + ||x_j||² - 2 x_i·x_j`.
+
+#### `std.tensor.from_vec_dyn`
+
+```text
+std.tensor.from_vec_dyn(xs: List[Float]) -> Tensor[f64, N]
+```
+
+A rank-1 `f64` tensor whose length is inferred at runtime, without a static dimension annotation.
+
+#### `std.tensor.reshape_as`
+
+```text
+std.tensor.reshape_as(t: Tensor[d, dims], shape: List[Int]) -> Tensor[d, dims]
+```
+
+Reinterprets the buffer of `t` with a runtime `shape` that has the same number of elements.
+
+#### `std.tensor.load_npy`
+
+```text
+std.tensor.load_npy(path: Text) -> Tensor[f64, dims]
+```
+
+Reads a C-order NumPy `.npy` v1/v2/v3 array (`<f8`, `<f4`, `<i8`, `<i4`) into an `f64` tensor with the shape from its header.
+
+#### `std.tensor.save_npy`
+
+```text
+std.tensor.save_npy(path: Text, t: Tensor[d, dims]) -> ()
+```
+
+Writes an `f64` tensor as a C-order `.npy` v1.0 file with `<f8` elements.
+
+#### `std.tensor.from_table`
+
+```text
+std.tensor.from_table(t: Table) -> Tensor[f64, N, D]
+```
+
+Converts the numeric columns of a `Table` into an `[N, D]` f64 tensor (e.g. feeding `std.ml.cfa_loadings`).
+
 ### `image`
 
 JPEG and PNG images as `Tensor[f32, H, W, 3]` of RGB pixels in `0..=1`, with bilinear resizing and per-channel normalization. `load` needs the `fs.read` permission; `decode` takes bytes already in memory.
@@ -1932,6 +2084,14 @@ std.table.take(t: Table[Row], n: Int) -> Table[Row]
 
 The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error. On a lazy table the second form keeps the first `n` surviving rows and stops reading as soon as it has them.
 
+#### `std.table.read_json`
+
+```text
+std.table.read_json(path: Text, multiline?: Bool) -> Table[Row]
+```
+
+Reads newline-delimited JSON, a JSON array of objects, or a directory of JSON files (Spark `multiline=True`) into the declared `Table[Row]`. `multiline=true` parses each file as a complete JSON document first.
+
 ### `frame`
 
 A dynamic profile of a table: `Table.describe()` gives a `Frame` whose columns are known at run time. `to_json` writes a pandas-like summary and needs the `fs.write` permission.
@@ -2215,6 +2375,14 @@ std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) ->
 ```
 
 A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.
+
+#### `std.time.sleep_until`
+
+```text
+std.time.sleep_until(epoch_seconds: Int | Float) -> None
+```
+
+Sleeps until the given Unix timestamp in seconds; returns immediately if it has passed. Useful for quota-aware scheduling instead of fixed sleeps.
 
 ### `set`
 
@@ -2699,6 +2867,54 @@ std.ml.Features.fit(train: Table[Row], target: Text, numeric: List[Text], catego
 ```
 
 Learns, from the training rows only, how a row becomes the input of a model: each `numeric` column standardized with its training mean and deviation (a `Date` or `Timestamp` as seconds since 1970, a `Bool` as 1 or 0), then each `categorical` column one-hot with its training classes. `target` names the column the model predicts; giving it as a feature is an error, since the model would read its answer. A column with missing values is an error.
+
+#### `std.ml.medoid`
+
+```text
+std.ml.medoid(points: Tensor[f64, N, D], weights: Tensor[f64, N]) -> List[Float]
+```
+
+The point minimizing `sum_j weights[j] * ||points[i] - points[j]||`, computed in a fused `O(N² D)` kernel with `O(N)` scratch using the symmetry of Euclidean distance.
+
+#### `std.ml.kmeans`
+
+```text
+std.ml.kmeans(x: Tensor[f64, N, D], k: Int, seed?: Int, n_init?: Int) -> (Tensor[i64, N], Tensor[f64, k, D], Float)
+```
+
+K-means with k-means++ seeding compatible with `np.random.RandomState(seed)` and Lloyd iterations: gives `(labels, centers, inertia)`. `seed` defaults to 42 and `n_init` to 1.
+
+#### `std.ml.kmeans_probabilities`
+
+```text
+std.ml.kmeans_probabilities(x: Tensor[f64, N, D], centers: Tensor[f64, k, D], labels: Tensor[i64, N]) -> List[Float]
+```
+
+Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist`, as `KMeansWrapper.fit` in `co044-topic-modeling` computes it.
+
+#### `std.ml.silhouette_score`
+
+```text
+std.ml.silhouette_score(x: Tensor[f64, N, D], labels: Tensor[i64, N]) -> Float
+```
+
+Mean silhouette coefficient over Euclidean distances. Returns `-1` when there is only one cluster or one point per cluster, as `safe_silhouette` does.
+
+#### `std.ml.silhouette_precomputed`
+
+```text
+std.ml.silhouette_precomputed(distances: Tensor[f64, N, N], labels: Tensor[i64, N]) -> Float
+```
+
+Mean silhouette coefficient over an already computed `[N, N]` distance matrix, so selecting `k` reuses the distances.
+
+#### `std.ml.cfa_loadings`
+
+```text
+std.ml.cfa_loadings(x: Tensor[f64, N, D], names: List[Text], spec: Text) -> (Tensor[f64, D, F], List[Text])
+```
+
+Confirmatory Factor Analysis (SEM/AFC) by maximum likelihood, compatible with `semopy.Model("f =~ x1 + x2 + ...").fit(df)`: the first loading of each factor is fixed to 1, factor variances/covariances and residual variances are free. Returns `(loadings, factor_names)`; normalize with `abs(loadings) / sum(abs(loadings))` as `ad012` does.
 
 ### `nn`
 
@@ -3497,6 +3713,14 @@ std.crypto.hmac_sha256(key: Bytes, data: Bytes) -> Bytes
 
 The HMAC-SHA256 (RFC 2104) of `data` with `key`, 32 bytes long. The result is `Bytes`, so it can be the key of the next step, as a request signature needs.
 
+#### `std.crypto.rsa_sign_jwt`
+
+```text
+std.crypto.rsa_sign_jwt(private_key_pem: Text, header_json: Text, claims_json: Text) -> Result[Text, Text]
+```
+
+Signs a JWT with RS256 (PKCS#1 v1.5, SHA-256) using a PKCS#8 PEM private key and returns the compact base64url `header.claims.signature` token (SharePoint Graph / OIDC client assertions).
+
 ### `plot`
 
 Charts as SVG text: give the data and a title, get the image, and write it with `std.fs.write`. The same call gives the same text.
@@ -3903,6 +4127,38 @@ std.http.Status.Internal(message: Text) -> Status
 
 An HTTP 500.
 
+#### `std.http.get_batch`
+
+```text
+std.http.get_batch(urls: List[Text], headers?: Map[Text, Text]) -> Result[List[Result[HttpResponse, Text]], Text]
+```
+
+Short alias of `std.http.client.get_batch` for module-prefix syntax without `std.` or imports.
+
+#### `std.http.client.get_batch`
+
+```text
+std.http.client.get_batch(urls: List[Text], headers?: Map[Text, Text]) -> Result[List[Result[HttpResponse, Text]], Text]
+```
+
+Runs bounded parallel GET requests (one `Result[HttpResponse, Text]` per URL, in order). Concurrency is `TELVAX_HTTP_CONCURRENCY` (default 16) and an optional process-wide quota is `TELVAX_HTTP_RATE_LIMIT=max/window_seconds` (e.g. `60/60`).
+
+#### `std.http.get`
+
+```text
+std.http.get(url: Text, headers?: Map[Text, Text]) -> Result[HttpResponse, Text]
+```
+
+Short alias of `std.http.client.get` for module-prefix syntax without `std.` or imports.
+
+#### `std.http.post`
+
+```text
+std.http.post(url: Text, body: Text | Bytes, headers?: Map[Text, Text]) -> Result[HttpResponse, Text]
+```
+
+Short alias of `std.http.client.post` for module-prefix syntax without `std.` or imports.
+
 ### `ai`
 
 Embeddings and language models. Without `--live` they are offline stand-ins that need no network.
@@ -3943,7 +4199,71 @@ std.db.pgvector.PgVectorClient.connect(url: Text) -> PgVectorClient
 
 A vector store. With `--live` and a `postgres://` address it uses PostgreSQL with pgvector (needs `net`); otherwise it is a store in memory.
 
+#### `std.db.sqlite.query`
+
+```text
+std.db.sqlite.query(path: Text, sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Text, Text]
+```
+
+Runs a read-only SQL statement on a local SQLite database and returns the rows as a JSON array as `Text`. Available in builds with the `live` feature (#709).
+
+#### `std.db.sqlite.execute`
+
+```text
+std.db.sqlite.execute(path: Text, sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Int, Text]
+```
+
+Runs an INSERT/UPDATE/DELETE on a local SQLite database and returns the number of affected rows. Available in builds with the `live` feature (#709).
+
+#### `std.db.sqlite.open`
+
+```text
+std.db.sqlite.open(path: Text) -> Result[SqliteDb, Text]
+```
+
+Opens a persistent local SQLite connection (reused across statements, WAL supported). Available in builds with the `live` feature (#709).
+
+#### `std.db.sqlite.exec_raw`
+
+```text
+std.db.sqlite.exec_raw(path: Text, sql: Text, params?: List | Text) -> Int
+```
+
+Native-backend form of `execute`: returns affected rows directly and fails the program on error (#709).
+
+#### `std.db.sqlite.query_raw`
+
+```text
+std.db.sqlite.query_raw(path: Text, sql: Text, params?: List | Text) -> Text
+```
+
+Native-backend form of `query`: returns the JSON rows as Text directly and fails the program on error (#709).
+
 ### Other
+
+#### `std.rate.new`
+
+```text
+std.rate.new(max: Int, window_seconds: Int | Float) -> RateLimiter
+```
+
+A thread-safe sliding-window rate limiter shared across `std.task.spawn` tasks and concurrent `@endpoint` requests. At most `max` calls pass in any `window_seconds`; `acquire()` blocks until a slot is free and `available()` reports the remaining slots. Use `rate.acquire(limiter)` (or `limiter.acquire()`) before each external API call to keep a global quota such as 60 req/min.
+
+#### `std.rate.acquire`
+
+```text
+std.rate.acquire(limiter: RateLimiter) -> None
+```
+
+Wait until `limiter` has a slot in its window, then consume it. Shared by all clones of the limiter, including tasks on other threads and concurrent HTTP requests.
+
+#### `std.rate.available`
+
+```text
+std.rate.available(limiter: RateLimiter) -> Int
+```
+
+How many calls are still allowed in the current window of `limiter`, without blocking.
 
 #### `std.transformer.load`
 
@@ -4433,6 +4753,142 @@ std.eval.latency(model: CausalLM, tokenizer: Tokenizer, prompts: List[Text], gen
 
 Measures p50/p95 per-request latency, median TTFT and generated tokens/s over `warmup` + `runs` generations.
 
+#### `std.tokenize.encode_batch`
+
+```text
+std.tokenize.encode_batch(tokenizer: Tokenizer, texts: List[Text], max_length: Int, pad_to_max?: Bool) -> (Tensor[i64, N, L], Tensor[i64, N, L])
+```
+
+Batch tokenization with truncation and right padding that gives `(input_ids, attention_mask)` as dynamic `Tensor[i64, N, L]` ready for `std.onnx.from_tensor`.
+
+#### `std.gcp.access_token`
+
+```text
+std.gcp.access_token(scopes: List[Text], credentials_path?: Text) -> Result[Text, Text]
+```
+
+Application Default Credentials token: `GOOGLE_OAUTH_ACCESS_TOKEN`/`ACCESS_TOKEN`, a service-account JSON (RS256 JWT exchange), or the GCP metadata server. Without an explicit path it follows the ADC chain, including Workload Identity in Cloud Run.
+
+#### `std.gcp.gcs_read`
+
+```text
+std.gcp.gcs_read(bucket: Text, object: Text, token?: Text) -> Result[Bytes, Text]
+```
+
+Reads an object from Google Cloud Storage over REST; `token` defaults to ADC.
+
+#### `std.gcp.gcs_write`
+
+```text
+std.gcp.gcs_write(bucket: Text, object: Text, data: Text | Bytes, token?: Text) -> Result[(), Text]
+```
+
+Uploads an object to Google Cloud Storage with `uploadType=media`; `token` defaults to ADC.
+
+#### `std.gcp.bigquery_query`
+
+```text
+std.gcp.bigquery_query(project: Text, query: Text, token?: Text) -> Result[Text, Text]
+```
+
+Runs a Standard SQL query through the BigQuery REST API and returns the JSON reply as `Text` (parse it with `std.json.parse`); `token` defaults to ADC.
+
+#### `std.gcp.bigquery_load`
+
+```text
+std.gcp.bigquery_load(project: Text, dataset: Text, table: Text, source_uri: Text, token?: Text) -> Result[Text, Text]
+```
+
+Submits a BigQuery load job (PARQUET or CSV from `gs://`) with `WRITE_TRUNCATE` and `CREATE_NEVER`, returning the job JSON as Text; `token` defaults to ADC. Override the endpoint with `TELVAX_BQ_ENDPOINT` for emulators.
+
+#### `std.gcp.gcs_list`
+
+```text
+std.gcp.gcs_list(bucket: Text, prefix?: Text, token?: Text) -> Result[Text, Text]
+```
+
+Lists objects in a GCS bucket, returning the JSON reply as Text; `token` defaults to ADC. Override with `TELVAX_GCS_ENDPOINT`.
+
+#### `std.gcp.gcs_copy`
+
+```text
+std.gcp.gcs_copy(src_bucket: Text, src_object: Text, dst_bucket: Text, dst_object: Text, token?: Text) -> Result[(), Text]
+```
+
+Copies an object between GCS buckets.
+
+#### `std.gcp.gcs_delete`
+
+```text
+std.gcp.gcs_delete(bucket: Text, object: Text, token?: Text) -> Result[(), Text]
+```
+
+Deletes an object from GCS.
+
+#### `std.gcp.secret_access`
+
+```text
+std.gcp.secret_access(project: Text, secret: Text, version?: Text | Int, token?: Text) -> Result[Text, Text]
+```
+
+Reads and base64-decodes a Secret Manager secret version (`latest` by default). Override with `TELVAX_SM_ENDPOINT`.
+
+#### `std.gcp.pubsub_pull`
+
+```text
+std.gcp.pubsub_pull(project: Text, subscription: Text, max_messages: Int, wait_seconds?: Int) -> Result[List[Value], Text]
+```
+
+Pulls up to `max_messages` messages in one request and returns `[{ackId, data}]` with `data` decoded as UTF-8 Text. Use with `std.gcp.pubsub_ack` to process webhook streams in batches without one cold start per event. Override with `TELVAX_PUBSUB_ENDPOINT`.
+
+#### `std.gcp.pubsub_ack`
+
+```text
+std.gcp.pubsub_ack(project: Text, subscription: Text, ack_ids: List[Text]) -> Result[None, Text]
+```
+
+Acknowledges a batch of Pub/Sub `ackId`s returned by `std.gcp.pubsub_pull`.
+
+#### `std.gcp.bigquery_insert_rows`
+
+```text
+std.gcp.bigquery_insert_rows(project: Text, dataset: Text, table: Text, rows: List[Value]) -> Result[None, Text]
+```
+
+Streams a batch of JSON row objects directly to BigQuery via `tabledata.insertAll` (no GCS/LoadJob round trip). Errors from `insertErrors` are returned as `Err`.
+
+#### `std.gcp.bigquery_query_rows`
+
+```text
+std.gcp.bigquery_query_rows(project: Text, query: Text, token?: Text) -> Result[List[Value], Text]
+```
+
+Like `std.gcp.bigquery_query`, but returns the rows as a `List[Value]` of objects (using the reply schema) without a second `std.json.parse`.
+
+#### `std.gcp.gcs_write_batch`
+
+```text
+std.gcp.gcs_write_batch(bucket: Text, objects: List[Value], token?: Text) -> Result[List[Text], Text]
+```
+
+Uploads `[{name, data}]` in parallel (bounded by `TELVAX_HTTP_CONCURRENCY`, default 16), returning one name or `Err(...)` per object in order.
+
+#### `std.rate.limit_global`
+
+```text
+std.rate.limit_global(name: Text, max: Int, window_seconds: Int | Float) -> RateLimiter
+```
+
+Returns the process-wide named sliding-window limiter `name`, creating it with `max` calls per `window_seconds` if needed. Shared across all `@endpoint` calls and `std.task.spawn` tasks, including worker interpreters in `TELVAX_THREADS`.
+
+#### `std.gcp.pubsub_publish`
+
+```text
+std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> Result[Text, Text]
+```
+
+Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.
+
 ## Types
 
 ### `std.http.Request`
@@ -4818,6 +5274,15 @@ Made by `std.time.duration(seconds)`. A length of time stored as a number of sec
 | `sub(other: Duration) -> Duration` | The other length taken away from this one, as a new duration. |
 | `compare(other: Duration) -> Int` | -1, 0 or 1 when this duration is shorter, equal to or longer than the other. |
 
+### `std.rate.RateLimiter`
+
+Made by `std.rate.new(max, window_seconds)`. A sliding-window quota shared by every clone of the limiter, including `std.task.spawn` tasks on other threads and concurrent `@endpoint` requests. Call `acquire()` before each external request to cap the total rate (e.g. 60 req/min).
+
+| Method | What it does |
+|---|---|
+| `acquire() -> None` | Blocks until a slot is free in the window, then consumes it. Safe to call from many tasks and requests at once. |
+| `available() -> Int` | How many calls are still allowed in the current window, without blocking. |
+
 ### `std.cache.Cache`
 
 Made by `std.cache.new(max, ttl_seconds)`. Keys are `Text`. Written `Cache[Text, V]` (or `Cache[V]`) in an annotation, its values are of type `V`: `set` checks them and `get` and `remove` give a `V?`. `get` and `set` count as a use of the key; an entry older than the ttl is not returned.
@@ -4843,6 +5308,15 @@ What the producer of `Response.events` receives. `send(data)` writes one event, 
 | `send(data: Text)` | Writes one event. A `Text` is sent as it is, any other value as JSON. A text with several lines becomes several `data:` lines. If the client has gone, this is an error that ends the producer. |
 | `event(name: Text, data: Text)` | Writes an event with a name (an `event:` line), such as `done`. |
 | `comment(text: Text)` | Writes a comment line (starts with `:`). Clients ignore it; it keeps the connection open. |
+
+### `std.db.sqlite.SqliteDb`
+
+A persistent connection opened by `std.db.sqlite.open(path)`.
+
+| Method | What it does |
+|---|---|
+| `execute(sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Int, Text]` | Runs an INSERT/UPDATE/DELETE (or a multi-statement script without params) on the persistent connection. |
+| `query(sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Text, Text]` | Runs a SELECT on the persistent connection and returns rows as a JSON array as Text. |
 
 ### `std.db.postgres.PostgresClient`
 
@@ -4880,6 +5354,9 @@ Made by `OpenAIClient.new(model)`. `complete(prompt)` gives the answer to one pr
 | `with_key(key: Text) -> OpenAIClient` | A client with this API key instead of `OPENAI_API_KEY`: the key a visitor gives, for instance. Without any key a live call is an `invalid_key` error. |
 | `with_base_url(url: Text) -> OpenAIClient` | A client that talks to this OpenAI-compatible server instead of `OPENAI_BASE_URL` (`http://localhost:11434/v1` for Ollama). |
 | `complete(prompt: Text) -> Text` | The model's answer to the prompt. |
+| `with_tools(tools: List[Text]) -> OpenAIClient` | Sets JSON tool/function schemas to send in the `tools` field of `/chat/completions`. |
+| `tool_choice(choice: Text) -> OpenAIClient` | Sets `tool_choice` (`"auto"`, `"none"`, `"required"` or a tool name). |
+| `response_format(format: Text) -> OpenAIClient` | Sets `response_format` as a JSON object (e.g. `{"type":"json_object"}` or a `json_schema` object). |
 
 ### `std.ai.llm.LlmReply`
 
@@ -4891,6 +5368,7 @@ What `chat` and `stream` give: the text of the answer, why the model stopped, an
 | `stop_reason() -> Text` | Why the model stopped: `stop` (it was done), `length` (`max_tokens` was reached), ... |
 | `input_tokens() -> Int` | The tokens of the conversation, as the server counted them (0 when it does not say). |
 | `output_tokens() -> Int` | The tokens of the answer, as the server counted them (0 when it does not say). |
+| `tool_calls() -> List[Text]` | Tool calls returned by the provider as JSON objects with `id`, `type` and `function.name`/`function.arguments`; empty when the model did not call a tool. |
 
 ### `std.ai.llm.LlmError`
 

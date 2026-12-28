@@ -1485,16 +1485,21 @@ pub struct ChatOptions {
     pub temperature: Option<f64>,
     pub max_tokens: Option<i64>,
     pub stop: Vec<String>,
+    pub tools: Vec<serde_json::Value>,
+    pub tool_choice: Option<String>,
+    pub response_format: Option<serde_json::Value>,
 }
 
 /// The answer of a chat (`client.chat(messages)`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LlmReplyVal {
     pub text: String,
-    /// Why the model stopped: `stop`, `length`, `content_filter`, ...
+    /// Why the model stopped: `stop`, `length`, `content_filter`, `tool_calls`, ...
     pub stop_reason: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    /// Tool/function calls returned by the provider, as JSON objects.
+    pub tool_calls: Vec<serde_json::Value>,
 }
 
 /// Why a chat failed, as a kind the program can test and a message for people.
@@ -1522,6 +1527,9 @@ pub enum Native {
     Query(Arc<Query>),
     /// A SQL connection to PostgreSQL (`std.db.postgres.PostgresClient`).
     Postgres(Arc<PgClient>),
+    /// A persistent local SQLite connection (`std.db.sqlite.SqliteDb`, #709).
+    #[cfg(feature = "live")]
+    Sqlite(Arc<std::sync::Mutex<rusqlite::Connection>>),
     /// The request an `@endpoint` function is answering.
     Request(Arc<RequestInfo>),
     /// An answer of an `@endpoint` function with its status and headers.
@@ -1530,6 +1538,8 @@ pub enum Native {
     Sink(SinkVal),
     /// A cache with a size limit and an expiry (`std.cache.new`).
     Cache(Arc<CacheVal>),
+    /// A shared sliding-window rate limiter (`std.rate.new`).
+    RateLimiter(Arc<RateLimiterVal>),
     /// A random number generator with a seed (`std.random.Generator.new`).
     Generator(Arc<GeneratorVal>),
     /// A length of time in seconds (`std.time.duration`).
@@ -1712,6 +1722,79 @@ struct CacheShard {
     entries: HashMap<String, (Value, std::time::Instant, u64)>,
     by_use: std::collections::BTreeMap<u64, String>,
     tick: u64,
+}
+
+/// Named process-wide rate limiters, shared by every request and task (`std.rate.limit_global`).
+pub fn rate_limiter_named(
+    name: &str,
+    max: usize,
+    window: std::time::Duration,
+) -> Arc<RateLimiterVal> {
+    static REGISTRY: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<RateLimiterVal>>>,
+    > = std::sync::OnceLock::new();
+    let mut map = REGISTRY
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(name.to_string())
+        .or_insert_with(|| Arc::new(RateLimiterVal::new(max, window)))
+        .clone()
+}
+
+/// A thread-safe sliding-window rate limiter shared by tasks and `@endpoint` calls
+/// (`std.rate.new(max, window_seconds)`). At most `max` calls pass in any `window`.
+#[derive(Debug)]
+pub struct RateLimiterVal {
+    max: usize,
+    window: std::time::Duration,
+    hits: std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>,
+}
+
+impl RateLimiterVal {
+    pub fn new(max: usize, window: std::time::Duration) -> Self {
+        Self {
+            max: max.max(1),
+            window,
+            hits: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    /// Blocks until a slot is available, then records this call. Shared across all clones.
+    pub fn acquire(&self) {
+        loop {
+            let wait = {
+                let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                while hits
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) >= self.window)
+                {
+                    hits.pop_front();
+                }
+                if hits.len() < self.max {
+                    hits.push_back(now);
+                    return;
+                }
+                self.window
+                    .saturating_sub(now.duration_since(*hits.front().unwrap()))
+            };
+            std::thread::sleep(wait.max(std::time::Duration::from_millis(1)));
+        }
+    }
+
+    /// How many calls are still allowed in the current window.
+    pub fn available(&self) -> usize {
+        let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        while hits
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= self.window)
+        {
+            hits.pop_front();
+        }
+        self.max.saturating_sub(hits.len())
+    }
 }
 
 /// `std.cache.new(max, ttl)`: at most `max` entries, each forgotten `ttl` after it was set. The keys

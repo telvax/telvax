@@ -409,14 +409,7 @@ fn finetune_resume_restores_optimizer_and_continues_steps() {
     let ckpt_s = ckpt.to_str().unwrap();
     let out2_s = second.to_str().unwrap();
     let mut b = common.to_vec();
-    b.extend_from_slice(&[
-        "--epochs",
-        "2",
-        "--resume",
-        ckpt_s,
-        "--out",
-        out2_s,
-    ]);
+    b.extend_from_slice(&["--epochs", "2", "--resume", ckpt_s, "--out", out2_s]);
     let (ok, out, err) = run(&b);
     assert!(ok, "resumed finetune failed: {err}\n{out}");
     let report = json(&second.join("train_report.json"));

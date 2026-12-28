@@ -5934,3 +5934,42 @@ fn list_add_keeps_element_type_checks() {
         "mismatched types",
     );
 }
+
+#[test]
+fn rate_limiter_short_syntax_checks() {
+    assert_clean(
+        "let LIMIT = rate.new(60, 60.0)\n\n\
+         async fn work(i: Int) -> Int:\n    \
+             rate.acquire(LIMIT)\n    \
+             LIMIT.acquire()\n    \
+             LIMIT.available()\n    \
+             return i\n\n\
+         fn main():\n    \
+             task.run(task.gather([work(1)]))\n",
+    );
+}
+
+#[test]
+fn prod_core_gcp_batch_and_http_batch_check() {
+    assert_clean(
+        "let L = rate.limit_global('bw', 60, 60.0)\n\n\
+         async fn consume() -> Result[(), Text]:\n    \
+             msgs = gcp.pubsub_pull('p', 's', 100)?\n    \
+             ids = []\n    \
+             rows = []\n    \
+             for m in msgs:\n        \
+                 ids.push(m.get('ackId').unwrap().as_text().unwrap())\n        \
+                 rows.push(m)\n    \
+             gcp.bigquery_insert_rows('p', 'd', 't', rows)?\n    \
+             gcp.pubsub_ack('p', 's', ids)?\n    \
+             return Ok(())\n\n\
+         fn main() -> Result:\n    \
+             r = gcp.bigquery_query_rows('p', 'select 1')?\n    \
+             u = gcs_write_batch('b', r)?\n    \
+             h = http.get_batch(['http://a', 'http://b'], {'X-Test': '1'})?\n    \
+             L.acquire()\n    \
+             time.sleep_until(0)\n    \
+             task.run(consume())?\n    \
+             return Ok(())\n",
+    );
+}

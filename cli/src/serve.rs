@@ -465,14 +465,39 @@ pub fn run(
         return failed("no `@endpoint` functions found, nothing to serve");
     }
     // A service runs other people's requests: it must never start another program on the host.
-    let allow = opts.allow.without(telvax_runtime::Capability::Process);
+    // `std.process.run` continua proibido em `serve` por padrão; uma allowlist explícita
+    // (`TELVAX_TOOL_ALLOWLIST=cmd1,cmd2`) habilita ferramentas de agente com segurança (#708).
+    let tools_enabled = std::env::var("TELVAX_TOOL_ALLOWLIST").is_ok_and(|v| !v.trim().is_empty());
+    let allow = if tools_enabled {
+        opts.allow
+    } else {
+        opts.allow.without(telvax_runtime::Capability::Process)
+    };
     let max_depth = opts.max_depth;
-    let interp = Interp::with_caps(program, opts.live, allow)
-        .or_else(|e| failed(e.to_string()))?
-        .into_shared();
-    interp.set_max_depth(max_depth);
-    interp.set_quantization(opts.quantize);
-    interp.set_device(opts.device);
+    let threads = std::env::var("TELVAX_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        })
+        .clamp(1, 64);
+    let mut pool: Vec<Interp> = Vec::with_capacity(threads);
+    for _ in 0..threads {
+        let mut it = Interp::with_caps(program.clone(), opts.live, allow)
+            .or_else(|e| failed(e.to_string()))?;
+        it.set_max_depth(max_depth);
+        it.set_quantization(opts.quantize);
+        it.set_device(opts.device);
+        pool.push(it);
+    }
+    let (first, rest) = pool.split_first_mut().unwrap();
+    for other in rest {
+        other.share_globals_from(first);
+    }
+    let pool: Vec<Arc<Interp>> = pool.into_iter().map(Interp::into_shared).collect();
+    let interp = pool[0].clone();
     if let Some((workers, image)) = cluster {
         crate::attach_cluster(&interp, workers, &image)?;
         eprintln!("std::dist::map runs on the cluster");
@@ -481,13 +506,21 @@ pub fn run(
         eprintln!("live mode: using the real Ollama / OpenAI / PostgreSQL services");
     }
     if let Some(path) = &opts.seed {
-        let n = seed(&interp, path)?;
+        let mut n = 0;
+        for it in &pool {
+            n = seed(it, path)?;
+        }
         eprintln!("seeded {n} document(s) from {path}");
     }
+    if threads > 1 {
+        eprintln!("TELVAX_THREADS={threads} worker interpreters sharing globals");
+    }
 
+    let next_worker = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut handlers = BTreeMap::new();
     for route in &routes {
-        let (interp, name) = (interp.clone(), route.name.clone());
+        let idx = next_worker.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % pool.len();
+        let (interp, name) = (pool[idx].clone(), route.name.clone());
         let (on_error, route_path) = (on_error.clone(), route.path.clone());
         handlers.insert(
             route.name.clone(),
@@ -600,6 +633,7 @@ pub fn run(
     let app = telvax_server::router_with(&routes, handlers, &layers)
         .or_else(|e| failed(e.to_string()))?;
 
+    let _pool = pool;
     let rt = tokio::runtime::Runtime::new().or_else(|e| failed(e.to_string()))?;
     rt.block_on(async {
         let addr = (opts.host.as_str(), opts.port);

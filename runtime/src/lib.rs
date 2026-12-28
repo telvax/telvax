@@ -9,6 +9,8 @@ pub mod alloc_count;
 mod autograd;
 mod bytes;
 mod caps;
+#[cfg(feature = "tables")]
+mod cfa;
 pub mod checkpoint;
 #[cfg(feature = "cuda")]
 pub mod cuda;
@@ -23,6 +25,8 @@ mod feature_sql;
 #[cfg(feature = "flight")]
 mod flight;
 mod gbdt;
+#[cfg(feature = "live")]
+mod gcp;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 mod image;
@@ -33,6 +37,8 @@ mod ml;
 mod model;
 pub mod native_alloc;
 mod native_stats;
+#[cfg(feature = "live")]
+pub mod native_std;
 pub mod native_table;
 mod nn;
 mod onnx;
@@ -49,6 +55,10 @@ mod sgd;
 mod show;
 mod sort_native;
 mod sparse;
+#[cfg(feature = "tables")]
+mod sql_udf;
+#[cfg(feature = "live")]
+mod sqlite;
 mod std_impl;
 mod table;
 mod tensor;

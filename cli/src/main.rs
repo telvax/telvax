@@ -1337,7 +1337,8 @@ fn run_program(
     let (quant, args) = take_quantize(&args)?;
     let (device, args) = take_device(&args)?;
     let (workers, args) = take_workers(&args);
-    let interp = Interp::with_caps(hir, false, caps).or_else(|e| failed(e.to_string()))?;
+    let live = std::env::var("TELVAX_LIVE").is_ok_and(|v| v == "1");
+    let interp = Interp::with_caps(hir, live, caps).or_else(|e| failed(e.to_string()))?;
     interp.set_max_depth(max_depth);
     if interp.signature(func).is_none() {
         let mut names: Vec<&str> = interp.fn_names().collect();

@@ -64,8 +64,12 @@ pub struct Route {
     pub path: String,
     /// The parameters read from `{name}` segments of the path, in order.
     pub path_params: Vec<(String, Kind)>,
-    /// Request payload, the parameter that is not in the path; `None` when there is none.
+    /// Request payload, the parameter that is not in the path; `None` when there is none or it is
+    /// a dynamic `Value` (see `dynamic_payload`).
     pub payload: Option<Schema>,
+    /// True when the endpoint takes an untyped dynamic `Value` payload (RFC 0034): any JSON is
+    /// accepted and passed through without field validation.
+    pub dynamic_payload: bool,
     /// The value the function returns on success (the `T` of `Result[T, E]`); `None` when the
     /// function can answer with a `Response`, which has no type.
     pub response: Option<Kind>,
@@ -89,17 +93,19 @@ pub fn routes(program: &hir::Program) -> Vec<Route> {
                 .filter_map(|n| f.params.iter().find(|p| &p.name == n))
                 .map(|p| (p.name.clone(), kind_of(&p.ty, &structs, &mut Vec::new())))
                 .collect();
-            let payload = f
-                .params
-                .iter()
-                .find(|p| {
-                    !ep.path_params.contains(&p.name)
-                        && !matches!(&p.ty, Ty::Named(n) if n == "Request")
-                })
-                .map(|p| match kind_of(&p.ty, &structs, &mut Vec::new()) {
-                    Kind::Object(s) => s,
-                    _ => Schema::default(),
-                });
+            let payload_param = f.params.iter().find(|p| {
+                !ep.path_params.contains(&p.name)
+                    && !matches!(&p.ty, Ty::Named(n) if n == "Request")
+            });
+            // Only typed `type` payloads have a fixed schema; a dynamic `Value` payload
+            // (RFC 0034) accepts any JSON object without field validation.
+            let (payload, dynamic_payload) = match payload_param {
+                None => (None, false),
+                Some(p) => match kind_of(&p.ty, &structs, &mut Vec::new()) {
+                    Kind::Object(s) => (Some(s), false),
+                    _ => (None, true),
+                },
+            };
             let response = match &f.ret {
                 Ty::Result(ok, _) => Some(&**ok),
                 other => Some(other),
@@ -112,6 +118,7 @@ pub fn routes(program: &hir::Program) -> Vec<Route> {
                 path: ep.path.clone(),
                 path_params,
                 payload,
+                dynamic_payload,
                 response,
             })
         })
@@ -909,7 +916,7 @@ pub fn router_with(
                                 request.uploads = files;
                                 payload
                             }
-                            None if r.payload.is_none() => Value::Null,
+                            None if r.payload.is_none() && !r.dynamic_payload => Value::Null,
                             None => match serde_json::from_slice::<Value>(&body) {
                                 Ok(v) => v,
                                 Err(e) => {
