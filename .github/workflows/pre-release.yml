@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   sync:
@@ -98,8 +99,12 @@ jobs:
           fi
           echo "TAG_VERSION=$V" >> "$GITHUB_ENV"
       - name: Tag and push
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v${TAG_VERSION}" -m "Telvax ${TAG_VERSION} pre-release"
           git push origin "v${TAG_VERSION}"
+          # A tag pushed by GITHUB_TOKEN does not trigger `on: push` workflows; dispatch release.yml.
+          gh workflow run release.yml --ref "v${TAG_VERSION}"
