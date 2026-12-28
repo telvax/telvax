@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0-rc.6
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.5. Review before publishing. -->
+
+* **Fixes:** dispatch release.yml after automatic RC tag ([#713](https://github.com/telvax/telvax/pull/713))
+* **Fixes:** make release lite and Windows builds compile ([#715](https://github.com/telvax/telvax/pull/715))
+
+* **Performance:** bater pandas e Python em média de coluna, describe, floresta e ONNX ([#695](https://github.com/telvax/telvax/pull/695))
+
+* **Build (deps-dev):** bump @vscode/test-electron from 3.1.0 to 4.0.0 in /editors/vscode ([#655](https://github.com/telvax/telvax/pull/655))
+* **Build (deps):** bump the rust-minor-and-patch group with 3 updates ([#656](https://github.com/telvax/telvax/pull/656))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
