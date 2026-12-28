@@ -1203,7 +1203,12 @@ impl TableVal {
     pub fn new(schema: String, batch: arrow::record_batch::RecordBatch) -> Self {
         let cell = Arc::new(std::sync::OnceLock::new());
         let _ = cell.set(Ok(batch));
-        Self { schema, batch: cell, csv_source: None, cols: Arc::new(Mutex::new(HashMap::new())) }
+        Self {
+            schema,
+            batch: cell,
+            csv_source: None,
+            cols: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     pub fn from_csv(schema: String, path: Arc<str>, fields: Vec<(String, Ty)>) -> Self {
@@ -1220,10 +1225,10 @@ impl TableVal {
             let Some((path, fields)) = &self.csv_source else {
                 return Err("table has no batch".to_string());
             };
-            crate::table::read_csv(path, fields)
-                .map_err(|e| e.to_string())
+            crate::table::read_csv(path, fields).map_err(|e| e.to_string())
         });
-        res.as_ref().map_err(|e| crate::interp::RuntimeError::new(e.clone()))
+        res.as_ref()
+            .map_err(|e| crate::interp::RuntimeError::new(e.clone()))
     }
 
     /// Decode one column straight from the CSV, caching it for repeated reads.
@@ -1232,12 +1237,20 @@ impl TableVal {
         name: &str,
     ) -> Option<Result<arrow::array::ArrayRef, crate::interp::RuntimeError>> {
         let (path, fields) = self.csv_source.as_ref()?;
-        if let Some(col) = self.cols.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
+        if let Some(col) = self
+            .cols
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+        {
             return Some(Ok(col.clone()));
         }
         let res = crate::table::read_csv_column(path, fields, name);
         if let Ok(col) = &res {
-            self.cols.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), col.clone());
+            self.cols
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(name.to_string(), col.clone());
         }
         Some(res)
     }
@@ -2346,9 +2359,7 @@ pub fn from_json(
                 .map(|j| from_json(&Ty::Struct(name.clone()), j, structs, enums))
                 .collect::<Result<Vec<_>, _>>()?;
             crate::table::rows_to_batch(fields, &rows)
-                .map(|batch| {
-                    Value::Table(Arc::new(TableVal::new(name.clone(), batch)))
-                })
+                .map(|batch| Value::Table(Arc::new(TableVal::new(name.clone(), batch))))
                 .map_err(|e| e.message)
         }
         Ty::Struct(name) => {

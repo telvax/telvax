@@ -1925,9 +1925,9 @@ pub(crate) fn call_function(
             };
             Ok(
                 match crate::table::frame_read_csv(&path, columns.as_deref()) {
-                    Ok(batch) => {
-                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal::new(String::new(), batch)))))
-                    }
+                    Ok(batch) => Value::Ok(Box::new(Value::Frame(Arc::new(
+                        crate::value::TableVal::new(String::new(), batch),
+                    )))),
                     Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
                 },
             )
@@ -1956,9 +1956,9 @@ pub(crate) fn call_function(
             };
             Ok(
                 match crate::table::frame_from_image_dir(&path, classes.as_deref(), limit) {
-                    Ok(batch) => {
-                        Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal::new(String::new(), batch)))))
-                    }
+                    Ok(batch) => Value::Ok(Box::new(Value::Frame(Arc::new(
+                        crate::value::TableVal::new(String::new(), batch),
+                    )))),
                     Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
                 },
             )

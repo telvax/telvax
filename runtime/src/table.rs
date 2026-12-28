@@ -250,25 +250,24 @@ impl TableVal {
     pub fn column(&self, name: &str) -> Result<Value, RuntimeError> {
         // For CSV tables, resolve field metadata from the declared fields without
         // materializing the whole batch: only the requested column is decoded.
-        let (idx, field) = match &self.csv_source {
-            Some((_, fields)) => {
-                let idx = fields
-                    .iter()
-                    .position(|(n, _)| n == name)
-                    .ok_or_else(|| RuntimeError::new(format!("table has no column `{name}`")))?;
-                let dt = arrow_type(&fields[idx].1)?;
-                let nullable = matches!(fields[idx].1, Ty::Option(_));
-                (idx, Field::new(name, dt, nullable))
-            }
-            None => {
-                let idx = self
-                    .batch()?
-                    .schema()
-                    .index_of(name)
-                    .map_err(|_| RuntimeError::new(format!("table has no column `{name}`")))?;
-                (idx, self.batch()?.schema().field(idx).clone())
-            }
-        };
+        let (idx, field) =
+            match &self.csv_source {
+                Some((_, fields)) => {
+                    let idx = fields.iter().position(|(n, _)| n == name).ok_or_else(|| {
+                        RuntimeError::new(format!("table has no column `{name}`"))
+                    })?;
+                    let dt = arrow_type(&fields[idx].1)?;
+                    let nullable = matches!(fields[idx].1, Ty::Option(_));
+                    (idx, Field::new(name, dt, nullable))
+                }
+                None => {
+                    let idx =
+                        self.batch()?.schema().index_of(name).map_err(|_| {
+                            RuntimeError::new(format!("table has no column `{name}`"))
+                        })?;
+                    (idx, self.batch()?.schema().field(idx).clone())
+                }
+            };
         let col = match self.csv_column(&field.name()) {
             Some(res) => res?,
             None => self.batch()?.column(idx).clone(),
@@ -825,10 +824,11 @@ pub(crate) fn to_tensor(v: &Value) -> Result<Value, RuntimeError> {
     let Value::Table(t) = v else {
         return err("std.tensor.from_table expects a Table");
     };
-    let n = t.batch.num_rows();
-    let cols = t.batch.num_columns();
+    let b = t.batch()?;
+    let n = b.num_rows();
+    let cols = b.num_columns();
     let mut flat = vec![0.0_f64; n * cols];
-    for (j, col) in t.batch.columns().iter().enumerate() {
+    for (j, col) in b.columns().iter().enumerate() {
         let arr = arrow::compute::cast(col, &DataType::Float64).map_err(|e| {
             RuntimeError::new(format!(
                 "std.tensor.from_table: column {j} is not numeric: {e}"
@@ -1011,7 +1011,6 @@ fn slices(batch: &RecordBatch, size: usize) -> Vec<RecordBatch> {
         .collect()
 }
 
-
 /// Fast path for plain signed decimal integers; unusual forms fall back to `parse`.
 #[inline]
 fn parse_csv_i64(cell: &[u8]) -> Option<i64> {
@@ -1034,8 +1033,8 @@ fn parse_csv_i64(cell: &[u8]) -> Option<i64> {
 }
 
 const POW10: [f64; 23] = [
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
-    1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];
 
 /// Fast path for plain decimal floats (`-?digits(.digits)?`); exponents, NaN and long
@@ -1162,10 +1161,12 @@ fn fast_csv(path: &str, fields: &[(String, Ty)]) -> Option<Result<RecordBatch, R
                     ScalarBuffer::from(v),
                     nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m))),
                 )),
-                Col::F64(v, nulls) => Arc::new(PrimitiveArray::<arrow::datatypes::Float64Type>::new(
-                    ScalarBuffer::from(v),
-                    nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m))),
-                )),
+                Col::F64(v, nulls) => {
+                    Arc::new(PrimitiveArray::<arrow::datatypes::Float64Type>::new(
+                        ScalarBuffer::from(v),
+                        nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m))),
+                    ))
+                }
                 Col::Bool(v, nulls) => Arc::new(arrow::array::BooleanArray::new(
                     BooleanBuffer::from(v),
                     nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m))),
@@ -1208,8 +1209,13 @@ fn fast_csv(path: &str, fields: &[(String, Ty)]) -> Option<Result<RecordBatch, R
     let data = &bytes[nl + 1..];
     let mut pos = 0usize;
     while pos < data.len() {
-        let len = data[pos..].iter().position(|&b| b == b'\n').unwrap_or(data.len() - pos);
-        let line = data[pos..pos + len].strip_suffix(b"\r").unwrap_or(&data[pos..pos + len]);
+        let len = data[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(data.len() - pos);
+        let line = data[pos..pos + len]
+            .strip_suffix(b"\r")
+            .unwrap_or(&data[pos..pos + len]);
         pos += len + 1;
         if line.is_empty() {
             continue;
@@ -1218,7 +1224,10 @@ fn fast_csv(path: &str, fields: &[(String, Ty)]) -> Option<Result<RecordBatch, R
         let mut start = 0usize;
         let mut ci = 0usize;
         loop {
-            let stop = line[start..].iter().position(|&b| b == b',').map_or(line.len(), |p| start + p);
+            let stop = line[start..]
+                .iter()
+                .position(|&b| b == b',')
+                .map_or(line.len(), |p| start + p);
             seen += 1;
             if let Some(fi) = map.get(ci).copied().flatten() {
                 cols[fi].push(&line[start..stop])?;
@@ -1237,7 +1246,6 @@ fn fast_csv(path: &str, fields: &[(String, Ty)]) -> Option<Result<RecordBatch, R
     let schema = schema_of(fields).ok()?;
     Some(RecordBatch::try_new(schema, arrays).map_err(io("reading CSV")))
 }
-
 
 /// Decode one column of a plain unquoted CSV into an Arrow array, skipping every other
 /// column's bytes. Falls back to the full typed CSV reader on any unusual input, so error
@@ -1269,7 +1277,10 @@ impl CsvMap {
         if ptr == libc::MAP_FAILED {
             return None;
         }
-        Some(Self { ptr: ptr as *const u8, len })
+        Some(Self {
+            ptr: ptr as *const u8,
+            len,
+        })
     }
     fn as_slice(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
@@ -1286,11 +1297,7 @@ impl Drop for CsvMap {
 
 /// Parse one numeric column of `data[start..end]` (starting at column 0 of a row) with
 /// `memchr3` SIMD; returns `None` on quoted or malformed input so the caller falls back.
-fn scan_f64_column(
-    data: &[u8],
-    ci: usize,
-    ncols: usize,
-) -> Option<(Vec<f64>, Option<Vec<bool>>)> {
+fn scan_f64_column(data: &[u8], ci: usize, ncols: usize) -> Option<(Vec<f64>, Option<Vec<bool>>)> {
     let est = (data.len() / ncols.max(1) / 16).clamp(64, 2_000_000);
     let mut xs = Vec::with_capacity(est);
     let mut nulls: Option<Vec<bool>> = None;
@@ -1308,7 +1315,9 @@ fn scan_f64_column(
                 .strip_suffix(b"\r")
                 .unwrap_or(&data[cell_start..at]);
             if cell.is_empty() {
-                nulls.get_or_insert_with(|| vec![true; xs.len()]).push(false);
+                nulls
+                    .get_or_insert_with(|| vec![true; xs.len()])
+                    .push(false);
                 xs.push(0.0);
             } else {
                 if let Some(m) = nulls.as_mut() {
@@ -1358,9 +1367,8 @@ pub(crate) fn read_csv_column(
         let dt = arrow_type(ty).ok()?;
         let data = &bytes[nl + 1..];
 
-        let nulls_array = |nulls: Option<Vec<bool>>| {
-            nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m)))
-        };
+        let nulls_array =
+            |nulls: Option<Vec<bool>>| nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m)));
         macro_rules! single_scan {
             ($v:ident, $parse:ident, $arr:ty, $zero:expr) => {{
                 let mut $v: Vec<_> = Vec::new();
@@ -1371,27 +1379,42 @@ pub(crate) fn read_csv_column(
                 while let Some(off) = memchr::memchr3(b',', b'\n', b'"', &data[pos..]) {
                     let at = pos + off;
                     let delim = data[at];
-                    if delim == b'"' { return None; }
+                    if delim == b'"' {
+                        return None;
+                    }
                     if col == ci {
-                        let cell = data[cell_start..at].strip_suffix(b"\r").unwrap_or(&data[cell_start..at]);
+                        let cell = data[cell_start..at]
+                            .strip_suffix(b"\r")
+                            .unwrap_or(&data[cell_start..at]);
                         if cell.is_empty() {
-                            nulls.get_or_insert_with(|| vec![true; $v.len()]).push(false);
+                            nulls
+                                .get_or_insert_with(|| vec![true; $v.len()])
+                                .push(false);
                             $v.push($zero);
                         } else {
-                            if let Some(m) = nulls.as_mut() { m.push(true); }
+                            if let Some(m) = nulls.as_mut() {
+                                m.push(true);
+                            }
                             $v.push($parse(cell)?);
                         }
                     }
                     if delim == b'\n' {
-                        if col + 1 != ncols { return None; }
+                        if col + 1 != ncols {
+                            return None;
+                        }
                         col = 0;
-                    } else { col += 1; }
+                    } else {
+                        col += 1;
+                    }
                     pos = at + 1;
                     cell_start = pos;
                 }
-                if pos != data.len() || col != 0 { return None; }
+                if pos != data.len() || col != 0 {
+                    return None;
+                }
                 Some(Arc::new(PrimitiveArray::<$arr>::new(
-                    ScalarBuffer::from($v), nulls_array(nulls)
+                    ScalarBuffer::from($v),
+                    nulls_array(nulls),
                 )) as ArrayRef)
             }};
         }
@@ -1416,7 +1439,8 @@ pub(crate) fn read_csv_column(
                 }
                 xs.extend(rx);
                 Some(Arc::new(PrimitiveArray::<Float64Type>::new(
-                    ScalarBuffer::from(xs), nulls_array(nulls)
+                    ScalarBuffer::from(xs),
+                    nulls_array(nulls),
                 )) as ArrayRef)
             }
             DataType::Float64 => single_scan!(v, parse_csv_f64, Float64Type, 0.0),
@@ -1430,9 +1454,13 @@ pub(crate) fn read_csv_column(
                 while let Some(off) = memchr::memchr3(b',', b'\n', b'"', &data[pos..]) {
                     let at = pos + off;
                     let delim = data[at];
-                    if delim == b'"' { return None; }
+                    if delim == b'"' {
+                        return None;
+                    }
                     if col == ci {
-                        let cell = data[cell_start..at].strip_suffix(b"\r").unwrap_or(&data[cell_start..at]);
+                        let cell = data[cell_start..at]
+                            .strip_suffix(b"\r")
+                            .unwrap_or(&data[cell_start..at]);
                         if cell.is_empty() {
                             nulls.get_or_insert_with(|| vec![true; v.len()]).push(false);
                             v.push(false);
@@ -1442,20 +1470,29 @@ pub(crate) fn read_csv_column(
                                 5 if cell.eq_ignore_ascii_case(b"false") => false,
                                 _ => return None,
                             };
-                            if let Some(m) = nulls.as_mut() { m.push(true); }
+                            if let Some(m) = nulls.as_mut() {
+                                m.push(true);
+                            }
                             v.push(b);
                         }
                     }
                     if delim == b'\n' {
-                        if col + 1 != ncols { return None; }
+                        if col + 1 != ncols {
+                            return None;
+                        }
                         col = 0;
-                    } else { col += 1; }
+                    } else {
+                        col += 1;
+                    }
                     pos = at + 1;
                     cell_start = pos;
                 }
-                if pos != data.len() || col != 0 { return None; }
+                if pos != data.len() || col != 0 {
+                    return None;
+                }
                 Some(Arc::new(arrow::array::BooleanArray::new(
-                    BooleanBuffer::from(v), nulls_array(nulls)
+                    BooleanBuffer::from(v),
+                    nulls_array(nulls),
                 )) as ArrayRef)
             }
             DataType::Utf8 => {
@@ -1466,19 +1503,33 @@ pub(crate) fn read_csv_column(
                 while let Some(off) = memchr::memchr3(b',', b'\n', b'"', &data[pos..]) {
                     let at = pos + off;
                     let delim = data[at];
-                    if delim == b'"' { return None; }
+                    if delim == b'"' {
+                        return None;
+                    }
                     if col == ci {
-                        let cell = data[cell_start..at].strip_suffix(b"\r").unwrap_or(&data[cell_start..at]);
-                        v.push(if cell.is_empty() { None } else { Some(std::str::from_utf8(cell).ok()?.to_string()) });
+                        let cell = data[cell_start..at]
+                            .strip_suffix(b"\r")
+                            .unwrap_or(&data[cell_start..at]);
+                        v.push(if cell.is_empty() {
+                            None
+                        } else {
+                            Some(std::str::from_utf8(cell).ok()?.to_string())
+                        });
                     }
                     if delim == b'\n' {
-                        if col + 1 != ncols { return None; }
+                        if col + 1 != ncols {
+                            return None;
+                        }
                         col = 0;
-                    } else { col += 1; }
+                    } else {
+                        col += 1;
+                    }
                     pos = at + 1;
                     cell_start = pos;
                 }
-                if pos != data.len() || col != 0 { return None; }
+                if pos != data.len() || col != 0 {
+                    return None;
+                }
                 Some(Arc::new(StringArray::from(v)) as ArrayRef)
             }
             _ => None,
@@ -3109,7 +3160,9 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                     return unavailable("Parquet");
                 }
             };
-            Ok(Value::Table(Arc::new(crate::value::TableVal::new(schema, batch))))
+            Ok(Value::Table(Arc::new(crate::value::TableVal::new(
+                schema, batch,
+            ))))
         }
         "read_csv_batches" | "read_parquet_batches" | "read_ipc_batches" => {
             let Ty::Vec(row) = result else {
@@ -3656,8 +3709,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             }
             let ab = a.batch()?.clone();
             let bb = b.batch()?.clone();
-            let batch = concat_batches(&ab.schema(), [&ab, &bb])
-                .map_err(io("concatenating"))?;
+            let batch = concat_batches(&ab.schema(), [&ab, &bb]).map_err(io("concatenating"))?;
             table(a.schema.clone(), batch)
         }
         other => err(format!(

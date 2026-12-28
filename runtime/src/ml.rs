@@ -130,7 +130,10 @@ fn shuffle(g: &GeneratorVal, xs: &mut [u64]) {
 fn take(t: &TableVal, rows: Vec<u64>) -> Result<Value, RuntimeError> {
     let batch = take_record_batch(t.batch()?, &UInt64Array::from(rows))
         .map_err(|e| RuntimeError::new(format!("taking rows: {e}")))?;
-    Ok(Value::Table(Arc::new(TableVal::new(t.schema.clone(), batch))))
+    Ok(Value::Table(Arc::new(TableVal::new(
+        t.schema.clone(),
+        batch,
+    ))))
 }
 
 fn split_pair(
