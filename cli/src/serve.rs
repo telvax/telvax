@@ -485,7 +485,7 @@ pub fn run(
         .clamp(1, 64);
     let mut pool: Vec<Interp> = Vec::with_capacity(threads);
     for _ in 0..threads {
-        let mut it = Interp::with_caps(program.clone(), opts.live, allow)
+        let it = Interp::with_caps(program.clone(), opts.live, allow)
             .or_else(|e| failed(e.to_string()))?;
         it.set_max_depth(max_depth);
         it.set_quantization(opts.quantize);

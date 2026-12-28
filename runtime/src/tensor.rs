@@ -313,23 +313,6 @@ impl AccBuf {
         }
     }
 
-    pub(crate) fn zip(
-        self,
-        other: Self,
-        f32_fn: impl Fn(f32, f32) -> f32,
-        f64_fn: impl Fn(f64, f64) -> f64,
-    ) -> Self {
-        match (self, other) {
-            (Self::F32(a), Self::F32(b)) => {
-                Self::F32(a.into_iter().zip(b).map(|(x, y)| f32_fn(x, y)).collect())
-            }
-            (Self::F64(a), Self::F64(b)) => {
-                Self::F64(a.into_iter().zip(b).map(|(x, y)| f64_fn(x, y)).collect())
-            }
-            _ => unreachable!("accumulator dtypes must match"),
-        }
-    }
-
     /// Reduce along `axis` (or all axes when `None`). The reducer receives the reduction
     /// length and a getter returning `(flat_input_index, value)` in ascending index order.
     pub(crate) fn axis_reduce<T: Copy + 'static, R>(

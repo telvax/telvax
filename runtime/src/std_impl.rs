@@ -218,7 +218,6 @@ pub(crate) fn remove_emoji(input: &str) -> String {
         matches!(cp,
             0x1F000..=0x1FAFF
             | 0x2600..=0x27BF
-            | 0x1F1E6..=0x1F1FF
             | 0x231A..=0x231B
             | 0x23E9..=0x23F3
             | 0x23F8..=0x23FA
@@ -232,7 +231,6 @@ pub(crate) fn remove_emoji(input: &str) -> String {
             | 0x3030 | 0x303D
             | 0x3297 | 0x3299
             | 0xFE0F | 0x20E3
-            | 0x1F3FB..=0x1F3FF
         )
     }
     input.chars().filter(|c| !is_emoji(*c)).collect()
@@ -1570,7 +1568,7 @@ pub(crate) fn call_function(
                 let enc =
                     |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s.as_bytes());
                 let signing_input = format!("{}.{}", enc(&header), enc(&claims));
-                let mut sig = vec![0u8; key.public_modulus_len()];
+                let mut sig = vec![0u8; key.public().modulus_len()];
                 key.sign(
                     &RSA_PKCS1_SHA256,
                     &ring::rand::SystemRandom::new(),
