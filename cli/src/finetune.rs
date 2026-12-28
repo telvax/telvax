@@ -179,7 +179,9 @@ pub fn run(args: &[&str]) -> Result<(), String> {
         trainer.opt = state.to_adamw()?;
         trainer.schedule = state.schedule.clone();
         trainer.rng = telvax_runtime::GeneratorVal::from_state(
-            state.rng.ok_or_else(|| "checkpoint has no RNG state".to_string())?,
+            state
+                .rng
+                .ok_or_else(|| "checkpoint has no RNG state".to_string())?,
         );
         trainer.step = state.step;
         start_epoch = state.epoch.max(0) as usize;

@@ -828,6 +828,33 @@ pub(crate) fn force_table(
     }))
 }
 
+/// `std.tensor.from_table(t)`: converts the numeric columns of a `Table` into `[N, D]` f64 tensor.
+pub(crate) fn to_tensor(v: &Value) -> Result<Value, RuntimeError> {
+    let Value::Table(t) = v else {
+        return err("std.tensor.from_table expects a Table");
+    };
+    let n = t.batch.num_rows();
+    let cols = t.batch.num_columns();
+    let mut flat = vec![0.0_f64; n * cols];
+    for (j, col) in t.batch.columns().iter().enumerate() {
+        let arr = arrow::compute::cast(col, &DataType::Float64).map_err(|e| {
+            RuntimeError::new(format!(
+                "std.tensor.from_table: column {j} is not numeric: {e}"
+            ))
+        })?;
+        let vals = arr
+            .as_any()
+            .downcast_ref::<arrow::array::Float64Array>()
+            .expect("cast to f64");
+        for (i, &x) in vals.values().iter().enumerate() {
+            flat[i * cols + j] = x;
+        }
+    }
+    Ok(Value::Tensor(std::sync::Arc::new(
+        crate::value::TensorVal::from_f64(vec![n, cols], flat),
+    )))
+}
+
 /// Every other table operation forces a lazy table through the same path as an eager one.
 fn want_table(interp: &Interp, v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
     match v {
@@ -995,6 +1022,97 @@ fn slices(batch: &RecordBatch, size: usize) -> Vec<RecordBatch> {
 fn read_csv(path: &str, fields: &[(String, Ty)]) -> Result<RecordBatch, RuntimeError> {
     let (schema, batches) = csv_batches(path, fields, 1024)?;
     let all = concat_batches(&schema, &batches).map_err(io("reading CSV"))?;
+    conform(&all, fields)
+}
+
+/// `std.table.read_json(path, multiline?)`: lê NDJSON, um array JSON ou arquivos JSON
+/// individuais (Spark `multiline=True`, `co036`/`co050`) para a `Table[Row]` declarada.
+#[cfg(feature = "tables")]
+fn read_json(
+    path: &str,
+    fields: &[(String, Ty)],
+    multiline: bool,
+) -> Result<RecordBatch, RuntimeError> {
+    use arrow::datatypes::Schema;
+    use arrow_json::ReaderBuilder;
+
+    let mut lines = String::new();
+    let mut files = Vec::new();
+    fn collect_json(
+        dir: &std::path::Path,
+        out: &mut Vec<std::path::PathBuf>,
+    ) -> Result<(), RuntimeError> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(io("listing JSON directory"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                collect_json(&p, out)?;
+            } else if p
+                .extension()
+                .is_some_and(|ext| ext == "json" || ext == "ndjson")
+            {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
+    if std::path::Path::new(path).is_dir() {
+        collect_json(std::path::Path::new(path), &mut files)?;
+    } else {
+        files.push(std::path::PathBuf::from(path));
+    }
+    for file in &files {
+        let raw = std::fs::read_to_string(file).map_err(io("reading JSON"))?;
+        if multiline {
+            let value: serde_json::Value =
+                serde_json::from_str(&raw).map_err(io("parsing JSON"))?;
+            match value {
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        lines.push_str(&serde_json::to_string(&item).map_err(io("JSON"))?);
+                        lines.push('\n');
+                    }
+                }
+                other => {
+                    lines.push_str(&serde_json::to_string(&other).map_err(io("JSON"))?);
+                    lines.push('\n');
+                }
+            }
+        } else {
+            lines.push_str(&raw);
+            if !raw.ends_with('\n') {
+                lines.push('\n');
+            }
+        }
+    }
+
+    let arrow_fields: Vec<arrow::datatypes::Field> = fields
+        .iter()
+        .map(|(name, ty)| Ok(arrow::datatypes::Field::new(name, arrow_type(ty)?, true)))
+        .collect::<Result<_, RuntimeError>>()?;
+    let schema = Arc::new(Schema::new(arrow_fields));
+    let mut decoder = ReaderBuilder::new(schema.clone())
+        .build_decoder()
+        .map_err(io("preparing JSON decoder"))?;
+    // O `TapeDecoder` para no `batch_size` (1024 linhas) e devolve os bytes consumidos;
+    // `flush()` materializa esse lote e reinicia o tape para o próximo.
+    let bytes = lines.as_bytes();
+    let mut off = 0;
+    let mut out = Vec::new();
+    loop {
+        let consumed = decoder.decode(&bytes[off..]).map_err(io("decoding JSON"))?;
+        off += consumed;
+        if let Some(batch) = decoder.flush().map_err(io("flushing JSON"))? {
+            out.push(batch);
+        }
+        if off >= bytes.len() || consumed == 0 {
+            break;
+        }
+    }
+    let all = concat_batches(&schema, &out).map_err(io("concatenating JSON"))?;
     conform(&all, fields)
 }
 
@@ -1300,23 +1418,48 @@ fn run_sql(
     others: &[&RecordBatch],
 ) -> Result<RecordBatch, RuntimeError> {
     use datafusion::datasource::MemTable;
-    use datafusion::prelude::SessionContext;
+    use datafusion::prelude::{SessionConfig, SessionContext};
+
+    // `TELVAX_THREADS` controla o paralelismo de `std.table.sql` (#705). Por padrão usa até
+    // 4 núcleos (mesma régua de `local[4]` do harness PySpark); `TELVAX_THREADS=1` força
+    // o comportamento single-thread anterior.
+    let threads = std::env::var("TELVAX_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, |p| p.get())
+                .min(4)
+        })
+        .max(1);
+
+    let partitions = |b: &RecordBatch| -> Vec<Vec<RecordBatch>> {
+        if b.num_rows() == 0 || threads <= 1 {
+            return vec![vec![b.clone()]];
+        }
+        let size = (b.num_rows() + threads - 1) / threads;
+        (0..b.num_rows())
+            .step_by(size.max(1))
+            .map(|off| vec![b.slice(off, size.min(b.num_rows() - off))])
+            .collect()
+    };
 
     let outcome = std::thread::scope(|s| {
         s.spawn(|| -> Result<RecordBatch, String> {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(threads).enable_all();
+            let rt = builder.build().map_err(|e| e.to_string())?;
             rt.block_on(async {
-                let ctx = SessionContext::new();
-                let provider = MemTable::try_new(batch.schema(), vec![vec![batch.clone()]])
+                let config = SessionConfig::new().with_target_partitions(threads);
+                let ctx = SessionContext::new_with_config(config);
+                crate::sql_udf::register(&ctx);
+                let provider = MemTable::try_new(batch.schema(), partitions(batch))
                     .map_err(|e| e.to_string())?;
                 ctx.register_table("t", Arc::new(provider))
                     .map_err(|e| e.to_string())?;
                 // The tables after the first are `u`, `v` and `w`, for joins.
                 for (name, other) in ["u", "v", "w"].into_iter().zip(others) {
-                    let provider = MemTable::try_new(other.schema(), vec![vec![(*other).clone()]])
+                    let provider = MemTable::try_new(other.schema(), partitions(other))
                         .map_err(|e| e.to_string())?;
                     ctx.register_table(name, Arc::new(provider))
                         .map_err(|e| e.to_string())?;
@@ -2432,12 +2575,26 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             Value::LazyTable(t) => Ok(Value::Int(lazy_len(interp, t)? as i64)),
             _ => Ok(Value::Int(want_table(interp, &args[0])?.rows() as i64)),
         },
-        "read_csv" | "read_parquet" | "read_ipc" => {
+        "read_csv" | "read_parquet" | "read_ipc" | "read_json" => {
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
             let file = want_str(&args[0])?;
             let batch = if name == "read_csv" {
                 read_csv(&file, fields)?
+            } else if name == "read_json" {
+                #[cfg(feature = "tables")]
+                {
+                    let multiline = match args.get(1) {
+                        Some(Value::Bool(b)) => *b,
+                        None => false,
+                        Some(_) => return err("std.table.read_json: multiline must be a Bool"),
+                    };
+                    read_json(&file, fields, multiline)?
+                }
+                #[cfg(not(feature = "tables"))]
+                {
+                    return unavailable("JSON");
+                }
             } else if name == "read_ipc" {
                 read_ipc(&file, fields)?
             } else {

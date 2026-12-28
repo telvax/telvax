@@ -604,7 +604,26 @@ fn prelude(name: &str) -> Option<Vec<String>> {
         "min" => &["std", "math", "min"],
         "max" => &["std", "math", "max"],
         "range" => &["std", "iter", "range"],
-        _ => return None,
+        _ => {
+            static AUTO: std::sync::OnceLock<std::collections::HashMap<String, Vec<String>>> =
+                std::sync::OnceLock::new();
+            let map = AUTO.get_or_init(|| {
+                let mut groups: std::collections::HashMap<String, Vec<Vec<String>>> =
+                    std::collections::HashMap::new();
+                for path in stdlib::function_paths().chain(stdlib::type_paths()) {
+                    let parts: Vec<String> = path.split("::").map(str::to_string).collect();
+                    if parts.len() == 3 && parts[0] == "std" {
+                        groups.entry(parts[2].clone()).or_default().push(parts);
+                    }
+                }
+                groups
+                    .into_iter()
+                    .filter(|(_, v)| v.len() == 1)
+                    .map(|(k, v)| (k, v.into_iter().next().unwrap()))
+                    .collect()
+            });
+            return map.get(name).cloned();
+        }
     };
     Some(path.iter().map(|s| (*s).to_string()).collect())
 }
@@ -7293,13 +7312,14 @@ impl Checker {
         }
         let resolved = if first == "std" {
             Some(names.clone())
+        } else if let Some(base) = self.imports.get(first) {
+            // Explicit imports win over the automatic short-name prelude (RFC 0039).
+            let mut full = base.clone();
+            full.extend(names[1..].iter().cloned());
+            Some(full)
         } else if names.len() == 1
             && let Some(full) = prelude(first)
         {
-            Some(full)
-        } else if let Some(base) = self.imports.get(first) {
-            let mut full = base.clone();
-            full.extend(names[1..].iter().cloned());
             Some(full)
         } else if names.len() >= 2 && telvax_ast::is_std_module(first) {
             // `image.load` is sugar for `std.image.load` (RFC 0032). A local binding with the
@@ -8307,7 +8327,18 @@ impl Checker {
         expected: Option<&Ty>,
         span: &Span,
     ) -> hir::Expr {
-        let (want_ok, want_err) = match expected {
+        // A light function returning an omitted `Ok`/`Err` returns a `Result`; seed that shape
+        // into its open return inference variable so `?` and implicit propagation work.
+        let expected = expected.map(|e| match self.resolve(e) {
+            Ty::Infer(id) => {
+                let ok = self.fresh_infer_id(None, "");
+                self.subst[id as usize] =
+                    Some(Ty::Result(Box::new(Ty::Infer(ok)), Box::new(Ty::str())));
+                self.resolve(&Ty::Infer(id))
+            }
+            other => other,
+        });
+        let (want_ok, want_err) = match expected.as_ref() {
             Some(Ty::Result(o, e)) => ((**o).clone(), (**e).clone()),
             _ => (Ty::Unknown, Ty::Unknown),
         };
@@ -8321,7 +8352,7 @@ impl Checker {
             Ty::Result(Box::new(want_ok), Box::new(arg.ty.clone()))
         };
         // Keep the declared type when the argument is less specific.
-        let ty = match expected {
+        let ty = match expected.as_ref() {
             Some(e @ Ty::Result(..)) if e.accepts(&ty) || self.diags.len() > errors => e.clone(),
             _ => ty,
         };

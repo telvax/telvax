@@ -2023,12 +2023,10 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             });
             Ok(seg_out)
         }
-        "mse" | "bce" | "cross_entropy" => {
-            match state.active() {
-                Some(Scope::Tape(t) | Scope::Local(t)) => explicit_loss(&t, name, args, result),
-                _ => explicit_loss(&Tape::new_in(state), name, args, result),
-            }
-        }
+        "mse" | "bce" | "cross_entropy" => match state.active() {
+            Some(Scope::Tape(t) | Scope::Local(t)) => explicit_loss(&t, name, args, result),
+            _ => explicit_loss(&Tape::new_in(state), name, args, result),
+        },
         _ => err(format!("std.autograd has no function `{name}`")),
     }
 }

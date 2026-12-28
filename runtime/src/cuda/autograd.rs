@@ -173,11 +173,7 @@ impl DeviceTape {
         self.graph.lock().unwrap_or_else(|e| e.into_inner()).reset();
         self.grads.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let st = self.state();
-        let vars = st
-            .cuda
-            .vars
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let vars = st.cuda.vars.lock().unwrap_or_else(|e| e.into_inner());
         for v in &vars.vars {
             v.set_grad(None);
         }
@@ -203,11 +199,7 @@ impl DeviceTape {
             return Some(id);
         }
         let st = self.state();
-        let vars = st
-            .cuda
-            .vars
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let vars = st.cuda.vars.lock().unwrap_or_else(|e| e.into_inner());
         let var_id = vars.var_of(t)?;
         let id = g.push(DeviceNode {
             op: DeviceOp::Leaf,
@@ -567,11 +559,7 @@ pub(crate) fn backward(
     {
         let g = tape.graph.lock().unwrap_or_else(|e| e.into_inner());
         let st = tape.state();
-        let vars = st
-            .cuda
-            .vars
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let vars = st.cuda.vars.lock().unwrap_or_else(|e| e.into_inner());
         for var in &vars.vars {
             let leaf_id = g.nodes.iter().position(|n| n.var_id == Some(var.id));
             let delta = leaf_id.and_then(|id| grads.get(&id).cloned().flatten());
@@ -623,16 +611,8 @@ pub(crate) fn adamw_step(
         return err("std.optim.step: no device gradients recorded; call backward first");
     }
     let st = tape.state();
-    let vars = st
-        .cuda
-        .vars
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut slots = st
-        .cuda
-        .opt_slots
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let vars = st.cuda.vars.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slots = st.cuda.opt_slots.lock().unwrap_or_else(|e| e.into_inner());
     let c1 = (1.0 - beta1.powi(update as i32)) as f32;
     let c2 = (1.0 - beta2.powi(update as i32)) as f32;
     for var in &vars.vars {

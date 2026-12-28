@@ -123,21 +123,33 @@ pub fn make(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
                     args[0].type_name()
                 ));
             };
-            let Some(slice) = t.f32_slice() else {
-                return err(format!(
-                    "std.onnx.from_tensor: the tensor is {}, it has to be Tensor[f32, ..]",
-                    t.dtype()
-                ));
-            };
-            let shape = match args.len() {
-                1 => t.shape.clone(),
-                2 => want_shape(&args[1], slice.len(), "std.onnx.from_tensor")?,
-                _ => unreachable!(),
-            };
-            Ok(value(OnnxValue {
-                shape,
-                data: Data::F32Shared(t.clone()),
-            }))
+            if let Some(slice) = t.f32_slice() {
+                let shape = match args.len() {
+                    1 => t.shape.clone(),
+                    2 => want_shape(&args[1], slice.len(), "std.onnx.from_tensor")?,
+                    _ => unreachable!(),
+                };
+                return Ok(value(OnnxValue {
+                    shape,
+                    data: Data::F32Shared(t.clone()),
+                }));
+            }
+            if let Some(ints) = t.array.as_any().downcast_ref::<arrow::array::Int64Array>() {
+                let data = ints.values().to_vec();
+                let shape = match args.len() {
+                    1 => t.shape.clone(),
+                    2 => want_shape(&args[1], data.len(), "std.onnx.from_tensor")?,
+                    _ => unreachable!(),
+                };
+                return Ok(value(OnnxValue {
+                    shape,
+                    data: Data::I64(Arc::new(data)),
+                }));
+            }
+            return err(format!(
+                "std.onnx.from_tensor: the tensor is {}, it has to be Tensor[f32, ..] or Tensor[i64, ..]",
+                t.dtype()
+            ));
         }
         "ints" => {
             let v = crate::std_impl::want_ints(&args[0])?;
@@ -643,6 +655,89 @@ mod enabled {
 
     pub fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         match name {
+            "std::tokenize::encode_batch" => {
+                // Batch encode with padding/truncation, como `AutoTokenizer(texts, padding=True,
+                // truncation=True, max_length=L)` (#697): devolve `(input_ids, attention_mask)`
+                // como `Tensor[i64, N, L]` prontos para `std.onnx.from_tensor` com eixos dinâmicos.
+                if !(3..=4).contains(&args.len()) {
+                    return err(
+                        "std.tokenize.encode_batch takes a Tokenizer, a List[Text], max_length and an optional pad_to_max",
+                    );
+                }
+                let Value::Native(Native::Tokenizer(t)) = &args[0] else {
+                    return err(format!(
+                        "std.tokenize.encode_batch: argument 1 must be a Tokenizer, found {}",
+                        args[0].type_name()
+                    ));
+                };
+                let Value::Vec(texts) = &args[1] else {
+                    return err("std.tokenize.encode_batch: argument 2 must be a List[Text]");
+                };
+                let max_length = match args[2] {
+                    Value::Int(i) if i > 0 => i as usize,
+                    _ => {
+                        return err("std.tokenize.encode_batch: max_length must be a positive Int");
+                    }
+                };
+                let pad_to_max = match args.get(3) {
+                    Some(Value::Bool(b)) => *b,
+                    None => true,
+                    Some(_) => return err("std.tokenize.encode_batch: pad_to_max must be a Bool"),
+                };
+                let mut text_strs = Vec::new();
+                for v in texts.snapshot() {
+                    text_strs.push(crate::std_impl::want_str(&v)?.to_string());
+                }
+                let refs: Vec<&str> = text_strs.iter().map(|s| s.as_str()).collect();
+                let mut tok = (*t.0).clone();
+                tok.with_truncation(Some(tokenizers::TruncationParams {
+                    max_length,
+                    ..Default::default()
+                }))
+                .map_err(|e| RuntimeError::new(format!("cannot configure truncation: {e}")))?;
+                let pad_id = tok.token_to_id("[PAD]").unwrap_or(0);
+                tok.with_padding(Some(tokenizers::PaddingParams {
+                    strategy: tokenizers::PaddingStrategy::BatchLongest,
+                    direction: tokenizers::PaddingDirection::Right,
+                    pad_to_multiple_of: None,
+                    pad_id,
+                    pad_type_id: 0,
+                    pad_token: "[PAD]".to_string(),
+                }));
+                let encodings = tok
+                    .encode_batch(refs, true)
+                    .map_err(|e| RuntimeError::new(format!("cannot encode the batch: {e}")))?;
+                let n = encodings.len();
+                let width = if pad_to_max {
+                    max_length
+                } else {
+                    encodings
+                        .iter()
+                        .map(|e| e.get_ids().len())
+                        .max()
+                        .unwrap_or(0)
+                        .min(max_length)
+                };
+                let mut input_ids = vec![0_i64; n * width];
+                let mut attention_mask = vec![0_i64; n * width];
+                for (i, e) in encodings.iter().enumerate() {
+                    for (j, &id) in e.get_ids().iter().take(width).enumerate() {
+                        input_ids[i * width + j] = i64::from(id);
+                    }
+                    // `encode_batch` já aplica padding ao próprio Encoding: o mask real vem
+                    // de `get_attention_mask()`, não do comprimento de `get_ids()`.
+                    for (j, &m) in e.get_attention_mask().iter().take(width).enumerate() {
+                        attention_mask[i * width + j] = i64::from(m);
+                    }
+                }
+                Ok(Value::Tuple(Arc::new(vec![
+                    Value::Tensor(Arc::new(TensorVal::from_i64(vec![n, width], input_ids))),
+                    Value::Tensor(Arc::new(TensorVal::from_i64(
+                        vec![n, width],
+                        attention_mask,
+                    ))),
+                ])))
+            }
             "std::onnx::load" => {
                 if !(1..=2).contains(&args.len()) {
                     return Ok(fail(Value::str(format!(

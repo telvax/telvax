@@ -1060,6 +1060,16 @@ impl Interp {
     /// `std.task.run(task)`: runs a task from code that is not async.
     /// Puts the interpreter in an `Arc`, so that `std.task.spawn` can run a task after the call that
     /// started it has returned. Without it `spawn` waits for the task.
+    /// Shares the top-level globals (including `RateLimiter`, `Cache` and `Db` handles) with
+    /// another interpreter, so a pool of worker interpreters behaves as one program.
+    pub fn share_globals_from(&mut self, other: &Interp) {
+        if let Some(globals) = other.frozen_globals.get() {
+            self.frozen_globals = std::sync::OnceLock::new();
+            let _ = self.frozen_globals.set(globals.clone());
+            self.globals = RwLock::new(HashMap::new());
+        }
+    }
+
     pub fn into_shared(self) -> Arc<Interp> {
         Arc::new_cyclic(|weak| {
             let _ = self.me.set(weak.clone());

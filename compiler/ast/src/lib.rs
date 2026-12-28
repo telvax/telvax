@@ -43,9 +43,9 @@ pub fn is_infer(t: &Type) -> bool {
 /// `std.image.load` (RFC 0032); kept here so the parser, module loader and checker agree.
 pub const STD_MODULES: &[&str] = &[
     "ai", "bytes", "cache", "collect", "crypto", "db", "debug", "dist", "encoding", "env", "frame",
-    "fs", "http", "image", "io", "iter", "json", "log", "map", "math", "metrics", "ml", "model",
-    "onnx", "option", "path", "plot", "process", "random", "result", "set", "sparse", "string",
-    "table", "task", "tensor", "test", "text", "time", "tokenize", "vecstore",
+    "fs", "gcp", "http", "image", "io", "iter", "json", "log", "map", "math", "metrics", "ml",
+    "model", "onnx", "option", "path", "plot", "process", "random", "rate", "result", "set",
+    "sparse", "string", "table", "task", "tensor", "test", "text", "time", "tokenize", "vecstore",
 ];
 
 /// Whether `name` is a std module that may be written without the `std.` prefix.
