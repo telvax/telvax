@@ -48,7 +48,7 @@ fn scopes_of(v: &Value) -> Result<String, crate::RuntimeError> {
             .collect::<Result<Vec<_>, _>>()
             .map(|xs| xs.join(" ")),
         Value::Str(s) => Ok(s.to_string()),
-        other => Err(err("std.gcp.access_token: scopes must be a List[Text]")),
+        _other => Err(err("std.gcp.access_token: scopes must be a List[Text]")),
     }
 }
 
@@ -94,7 +94,7 @@ fn service_account_token(path: &str, scope: &str) -> Result<String, String> {
     .to_string();
     let enc = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s.as_bytes());
     let signing_input = format!("{}.{}", enc(&header), enc(&claims));
-    let mut sig = vec![0u8; key.public_modulus_len()];
+    let mut sig = vec![0u8; key.public().modulus_len()];
     key.sign(
         &RSA_PKCS1_SHA256,
         &ring::rand::SystemRandom::new(),

@@ -1855,20 +1855,6 @@ fn sqlite_call(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
-fn sqlite_query(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 2)?;
-    want(args, 0, &s())?;
-    want(args, 1, &s())?;
-    Ok(result_of(s(), s()))
-}
-
-fn sqlite_execute(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 2)?;
-    want(args, 0, &s())?;
-    want(args, 1, &s())?;
-    Ok(result_of(Ty::Prim(Prim::I64), s()))
-}
-
 fn gcp_access_token(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=2).contains(&args.len()) {
         return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
@@ -1910,7 +1896,7 @@ fn gcp_gcs_write(args: &[Ty]) -> Result<Ty, String> {
     Ok(result_of(Ty::Unit, s()))
 }
 
-fn gcp_args_text(args: &[Ty], min: usize, max: usize, name: &str) -> Result<Ty, String> {
+fn gcp_args_text(args: &[Ty], min: usize, max: usize, _name: &str) -> Result<Ty, String> {
     if !(min..=max).contains(&args.len()) {
         return Err(format!(
             "expected {min} to {max} argument(s), found {}",
