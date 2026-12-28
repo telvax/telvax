@@ -1596,7 +1596,10 @@ pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value,
             return crate::sgd::call(interp, f, args);
         }
         "medoid" => medoid(args),
+        #[cfg(feature = "tables")]
         "cfa_loadings" => crate::cfa::call(args),
+        #[cfg(not(feature = "tables"))]
+        "cfa_loadings" => err("std.ml.cfa_loadings needs the `tables` feature"),
         "kmeans" => kmeans(args),
         "kmeans_probabilities" => kmeans_probabilities(args),
         "silhouette_score" => silhouette_score(args),

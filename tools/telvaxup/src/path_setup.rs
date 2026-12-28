@@ -40,7 +40,7 @@ impl PathContext {
 
     /// Shell startup file to edit (Unix) and the exact line appended to it.
     pub fn startup_file_and_line(&self) -> (PathBuf, String) {
-        let shims = self.shims_dir.to_string_lossy();
+        let shims = self.shims_dir.to_string_lossy().into_owned();
         let shell = self.shell.trim_end_matches('/');
         let base = shell.rsplit('/').next().unwrap_or("");
         match base {
@@ -155,7 +155,7 @@ impl PathContext {
             return Ok(String::new());
         }
         let new_path = if current.is_empty() {
-            shims.into_owned()
+            shims.clone()
         } else {
             format!("{shims};{current}")
         };

@@ -378,7 +378,32 @@ mod disabled {
     #[derive(Debug)]
     pub struct ModelVal;
     #[derive(Debug)]
-    pub struct TokenizerVal;
+    pub struct DisabledEncoding;
+    impl DisabledEncoding {
+        pub fn get_ids(&self) -> &[i64] {
+            &[]
+        }
+    }
+    #[derive(Debug)]
+    pub struct DisabledTokenizer;
+    impl DisabledTokenizer {
+        pub fn encode(
+            &self,
+            _text: &str,
+            _add_special_tokens: bool,
+        ) -> Result<DisabledEncoding, RuntimeError> {
+            err(NEEDS)
+        }
+        pub fn decode(
+            &self,
+            _ids: &[u32],
+            _skip_special_tokens: bool,
+        ) -> Result<String, RuntimeError> {
+            err(NEEDS)
+        }
+    }
+    #[derive(Debug)]
+    pub struct TokenizerVal(pub DisabledTokenizer);
     #[derive(Debug)]
     pub struct EncodingVal;
 

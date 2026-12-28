@@ -192,6 +192,29 @@ fn generate_one(
 }
 
 /// `std.eval.exact_match`: fraction of normalized generated texts equal to references.
+#[cfg(not(any(feature = "onnx", feature = "onnx-dynamic")))]
+pub fn exact_match(
+    _model: &CausalLM,
+    _tok: &crate::onnx::TokenizerVal,
+    _prompts: &[String],
+    _references: &[String],
+    _opts: &GenerateOptions,
+) -> Result<f64, String> {
+    Err("std.eval.exact_match needs the telvax-onnx build".into())
+}
+
+#[cfg(not(any(feature = "onnx", feature = "onnx-dynamic")))]
+pub fn latency(
+    _model: &CausalLM,
+    _tok: &crate::onnx::TokenizerVal,
+    _prompts: &[String],
+    _opts: &GenerateOptions,
+    _warmup: usize,
+    _runs: usize,
+) -> Result<LatencyReport, String> {
+    Err("std.eval.latency needs the telvax-onnx build".into())
+}
+
 #[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 pub fn exact_match(
     model: &CausalLM,
