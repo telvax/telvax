@@ -1250,12 +1250,14 @@ fn fast_csv(path: &str, fields: &[(String, Ty)]) -> Option<Result<RecordBatch, R
 /// Decode one column of a plain unquoted CSV into an Arrow array, skipping every other
 /// column's bytes. Falls back to the full typed CSV reader on any unusual input, so error
 /// messages and edge cases stay identical.
+#[cfg(unix)]
 /// Read-only memory map of a CSV file, avoiding a full copy of the bytes.
 struct CsvMap {
     ptr: *const u8,
     len: usize,
 }
 
+#[cfg(unix)]
 impl CsvMap {
     fn open(path: &str) -> Option<Self> {
         use std::os::unix::io::AsRawFd;
@@ -1287,11 +1289,31 @@ impl CsvMap {
     }
 }
 
+#[cfg(unix)]
 impl Drop for CsvMap {
     fn drop(&mut self) {
         unsafe {
             libc::munmap(self.ptr as *mut libc::c_void, self.len);
         }
+    }
+}
+
+#[cfg(not(unix))]
+struct CsvMap {
+    data: Vec<u8>,
+}
+
+#[cfg(not(unix))]
+impl CsvMap {
+    fn open(path: &str) -> Option<Self> {
+        let data = std::fs::read(path).ok()?;
+        if data.is_empty() {
+            return None;
+        }
+        Some(Self { data })
+    }
+    fn as_slice(&self) -> &[u8] {
+        &self.data
     }
 }
 
