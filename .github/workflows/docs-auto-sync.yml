@@ -28,7 +28,6 @@ jobs:
     runs-on: [self-hosted, linux, arm64, telvax-translate]
     timeout-minutes: 90
     env:
-      GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
       LOCAL_TRANSLATE: '1'
       LOCAL_TRANSLATE_PYTHON: /home/ubuntu/translate-env/bin/python
     steps:
@@ -39,5 +38,15 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - id: org-token
+        uses: telvax/workflows/.github/actions/app-token@main
+        with:
+          app-id: ${{ secrets.TELVAX_APP_ID }}
+          private-key: ${{ secrets.TELVAX_APP_PRIVATE_KEY }}
+          fallback-token: ${{ secrets.PACKAGES_TOKEN }}
+          repositories: docs-pt-br,docs-es,docs-zh-cn
       - name: Sync translations
+        env:
+          GH_TOKEN: ${{ steps.org-token.outputs.token }}
+          PACKAGES_TOKEN: ${{ steps.org-token.outputs.token }}
         run: node site/scripts/doc-sync.mjs
