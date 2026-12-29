@@ -197,7 +197,9 @@ for (const locale of LOCALES) {
       changed.push(r);
     }
   }
-  results.push({ repo: locale.repo, changed, dryRun, localTranslate: useLocal });
+  const pending = changed.reduce((n, c) => n + (c.pending || 0), 0);
+  const auto = changed.reduce((n, c) => n + (c.auto || 0), 0);
+  results.push({ repo: locale.repo, changed, pending, auto, dryRun, localTranslate: useLocal });
 
   if (dryRun || !changed.length) continue;
   git(['add', '-A'], dir);
@@ -223,7 +225,19 @@ for (const locale of LOCALES) {
   if (pr) {
     gh(['pr', 'edit', pr, '--title', title, '--body', body], dir);
   } else {
-    gh(['pr', 'create', '--base', 'main', '--head', branch, '--title', title, '--body', body], dir);
+    pr = gh(['pr', 'create', '--base', 'main', '--head', branch, '--title', title, '--body', body], dir);
+  }
+  // No human should have to click merge on a translation with no English fallback: let the
+  // translation check be the gate. PRs with pending English text stay open for review.
+  try {
+    if (pending > 0) {
+      gh(['pr', 'edit', pr, '--add-label', 'needs-review'], dir);
+    } else {
+      gh(['pr', 'edit', pr, '--remove-label', 'needs-review'], dir);
+      gh(['pr', 'merge', pr, '--auto', '--squash'], dir);
+    }
+  } catch (err) {
+    console.error(`[doc-sync] auto-merge unavailable for ${locale.repo}:`, String(err));
   }
 }
 
