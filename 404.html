@@ -1,22 +1,22 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Page not found</title>
+<title>Telvax — documentação</title>
 <meta name="color-scheme" content="dark">
 <style>a { color: #d7ff3f }</style>
 <body style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1rem; background: #0e0f11; color: #edebe4">
-<h1>Page not found</h1>
-<p>There is no such page. <a href="/telvax/">Go to the documentation.</a></p>
+<h1>A documentação mudou de lugar.</h1>
+<p>Veja a documentação em <a href="https://telvax.github.io/docs/">telvax.github.io/docs/</a>.</p>
 <script>
-  (async () => {
-    const root = "/telvax";
-    const rest = location.pathname.startsWith(root + '/') ? location.pathname.slice(root.length + 1) : '';
-    const first = rest.split('/')[0];
-    try {
-      const versions = await (await fetch(root + '/versions.json')).json();
-      if (!rest || versions.some((v) => v.version === first)) return;
-      const latest = (versions.find((v) => v.latest) || versions[0]).version;
-      location.replace(root + '/' + latest + '/' + rest + location.search + location.hash);
-    } catch {}
+  (() => {
+    const target = "https://telvax.github.io";
+    let rest = location.pathname.replace(/^\/telvax\/?/, "");
+    // Drop the old version segment (/1.1/guide/tour/ -> guide/tour/).
+    rest = rest.replace(/^(?:\d+\.\d+|dev)\//, "");
+    const loc = rest.match(/^(pt-br|es|zh-cn)\/(.*)$/);
+    const url = loc
+      ? `${target}/docs/${loc[1]}/${loc[2]}`
+      : `${target}/docs/${rest}`;
+    location.replace(url + location.search + location.hash);
   })();
 </script>
