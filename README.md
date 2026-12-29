@@ -15,7 +15,7 @@ A statically typed, compiled language for data, ML pipelines and AI serving.
 [![Release](https://img.shields.io/github/v/release/telvax/telvax?include_prereleases&label=release)](https://github.com/telvax/telvax/releases)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-D7FF3F)](#license)
 
-[Documentation](https://telvax.github.io/telvax/) ·
+[Documentation](https://telvax.github.io/docs/) ·
 [Install](docs/guide/install.md) ·
 [Tour](docs/guide/tour.md) ·
 [Standard library](docs/reference/std.md) ·
@@ -183,7 +183,7 @@ nightly Rust is required (`rust-toolchain.toml` selects it): `cargo build --rele
 | [Status](docs/design/status.md) | what exists, what was verified and how, and what is open |
 | [Syntax](docs/design/sintaxe-pythonica.md) | the design of the syntax |
 
-The documentation is also a website: <https://telvax.github.io/telvax/>.
+The documentation is also a website: <https://telvax.github.io/docs/>, published from [telvax/telvax-site](https://github.com/telvax/telvax-site).
 
 ## Language notes
 
