@@ -155,7 +155,7 @@ impl PathContext {
             return Ok(String::new());
         }
         let new_path = if current.is_empty() {
-            shims.clone()
+            shims.to_string()
         } else {
             format!("{shims};{current}")
         };

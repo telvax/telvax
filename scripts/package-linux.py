@@ -48,7 +48,7 @@ TARGETS = {
     "x86_64-unknown-linux-gnu": {"deb": "amd64", "rpm": "x86_64", "arch": "x86_64", "lead": 1},
     "aarch64-unknown-linux-gnu": {"deb": "arm64", "rpm": "aarch64", "arch": "aarch64", "lead": 19},
 }
-PROGRAMS = ("telvax", "tvpm")
+PROGRAMS = ("telvax", "tvpm", "telvaxup")
 
 # RPM header types.
 INT16, INT32, INT64, STRING, BIN, STRING_ARRAY, I18N = 3, 4, 5, 6, 7, 8, 9
