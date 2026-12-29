@@ -24,6 +24,7 @@ export const PAGES = [
   { src: 'docs/guide/images.md', out: 'guide/images', order: 7 },
   { src: 'docs/reference/std.md', out: 'reference/std', order: 1 },
   { src: 'docs/reference/cli.md', out: 'reference/cli', order: 2 },
+  { src: 'docs/reference/sql-udfs.md', out: 'reference/sql-udfs', order: 3 },
   { src: 'CHANGELOG.md', out: 'whats-new', order: 1, title: "What's new" },
   { src: 'CONTRIBUTING.md', out: 'about/contributing', order: 1, title: 'Reporting problems and contributing' },
   { src: 'SECURITY.md', out: 'about/security', order: 2 },
