@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
-PROGRAMS = ("telvax", "tvpm")
+PROGRAMS = ("telvax", "tvpm", "telvaxup")
 VERSION = "1.2.0-rc.2"
 
 
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as folder:
     if shutil.which("dpkg-deb"):
         for deb in debs:
             listing = check(["dpkg-deb", "-c", deb])
-            assert "./usr/bin/telvax" in listing and "./usr/bin/tvpm" in listing, listing
+            assert "./usr/bin/telvax" in listing and "./usr/bin/tvpm" in listing and "./usr/bin/telvaxup" in listing, listing
             assert "./usr/share/doc/telvax/copyright" in listing, listing
             info = check(["dpkg-deb", "-I", deb])
             assert "Depends: libc6 (>= 2.35)" in info
@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as folder:
     if shutil.which("rpm"):
         for rpm in rpms:
             listing = check(["rpm", "-qlp", rpm])
-            assert listing.split() == ["/usr/bin/telvax", "/usr/bin/tvpm"], listing
+            assert listing.split() == ["/usr/bin/telvax", "/usr/bin/tvpm", "/usr/bin/telvaxup"], listing
             requires = check(["rpm", "-qp", "--requires", rpm])
             assert "glibc >= 2.35" in requires
             verified = check(["rpm", "-Kv", rpm])
@@ -106,11 +106,11 @@ with tempfile.TemporaryDirectory() as folder:
             assert verified.count("SHA256 digest: OK") == 2, verified
         cpio = subprocess.run(["rpm2cpio", rpms[0]], capture_output=True, check=True).stdout
         listed = check(["cpio", "-t"], input=cpio.decode("latin1"), text=True)
-        assert "./usr/bin/telvax" in listed and "./usr/bin/tvpm" in listed, listed
+        assert "./usr/bin/telvax" in listed and "./usr/bin/tvpm" in listed and "./usr/bin/telvaxup" in listed, listed
     if shutil.which("zstd"):
         for pkg in pkgs:
             listing = check(["tar", "--zstd", "-tf", pkg])
-            assert ".PKGINFO" in listing and "usr/bin/telvax" in listing and "usr/bin/tvpm" in listing
+            assert ".PKGINFO" in listing and "usr/bin/telvax" in listing and "usr/bin/tvpm" in listing and "usr/bin/telvaxup" in listing
             pkginfo = check(["tar", "--zstd", "-xOf", pkg, ".PKGINFO"])
             assert "pkgdesc =" in pkginfo and "license = MIT OR Apache-2.0" in pkginfo
             assert "depend = glibc>=2.35" in pkginfo
