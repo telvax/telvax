@@ -1,6 +1,12 @@
-# Documentation site
+# Documentation site (retired)
 
-The site at <https://telvax.github.io/telvax/>, built with [Starlight](https://starlight.astro.build) (Astro).
+This Starlight site at <https://telvax.github.io/telvax/> was replaced by the unified site in
+[telvax/telvax-site](https://github.com/telvax/telvax-site), published at <https://telvax.github.io/docs/>.
+`gh-pages` now only redirects the old URLs; the Markdown in `docs/` is still the source read at build time by
+`telvax-site`, together with the translations in `docs-pt-br`, `docs-es` and `docs-zh-cn`.
+Publishing from this directory is disabled by default in `.github/workflows/site.yml`.
+
+The notes below are kept for reference.
 
 The pages are not written here (the translated ones come from other repositories, see [Translations](#translations)). `npm run sync` copies `docs/guide/*.md`, `docs/reference/std.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 `CODE_OF_CONDUCT.md` and the two licenses into `src/content/docs/`, adds the title Starlight needs and rewrites the links (to other pages, or to the
