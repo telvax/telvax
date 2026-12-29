@@ -6,6 +6,7 @@
 //! 2. `GOOGLE_APPLICATION_CREDENTIALS` (service account JSON → JWT RS256 → `token_uri`);
 //! 3. metadata server do GCE/Cloud Run (`Metadata-Flavor: Google`).
 
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::value::Value;
@@ -127,6 +128,84 @@ fn service_account_token(path: &str, scope: &str) -> Result<String, String> {
         .ok_or_else(|| "token reply has no access_token".into())
 }
 
+/// Exchange an `authorized_user` gcloud ADC file (refresh token) for an access token,
+/// caching it until near expiry so many std.gcp calls share one refresh.
+fn authorized_user_token(path: &str, scopes: &str) -> Result<String, String> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    > = std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some((tok, expires)) = cell.lock().unwrap_or_else(|e| e.into_inner()).get(scopes)
+        && std::time::Instant::now() < *expires
+    {
+        return Ok(tok.clone());
+    }
+    let raw =
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read ADC file {path}: {e}"))?;
+    let creds: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid ADC JSON: {e}"))?;
+    if creds["type"].as_str() != Some("authorized_user") {
+        return Err(format!("ADC file {path} is not authorized_user"));
+    }
+    let field = |k: &str| creds[k].as_str().unwrap_or("").to_string();
+    let body = format!(
+        "grant_type=refresh_token&client_id={}&client_secret={}&refresh_token={}",
+        field("client_id"),
+        field("client_secret"),
+        field("refresh_token")
+    );
+    let body = if scopes.is_empty() {
+        body
+    } else {
+        format!("{body}&scope={}", scopes.replace(' ', "%20"))
+    };
+    let res = http()
+        .post("https://oauth2.googleapis.com/token")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .send(&body)
+        .map_err(|e| format!("ADC refresh failed: {e}"))?;
+    let status = res.status().as_u16();
+    let reply: serde_json::Value = res
+        .into_body()
+        .read_json()
+        .map_err(|e| format!("unreadable ADC token reply: {e}"))?;
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "ADC token endpoint returned HTTP {status}: {}",
+            reply["error_description"].as_str().unwrap_or("")
+        ));
+    }
+    let token = reply["access_token"]
+        .as_str()
+        .ok_or_else(|| "ADC reply has no access_token".to_string())?
+        .to_string();
+    let ttl = reply["expires_in"]
+        .as_u64()
+        .unwrap_or(3600)
+        .saturating_sub(60);
+    cell.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        scopes.to_string(),
+        (
+            token.clone(),
+            std::time::Instant::now() + std::time::Duration::from_secs(ttl),
+        ),
+    );
+    Ok(token)
+}
+
+fn gcloud_adc_path() -> Option<String> {
+    let dir = std::env::var("CLOUDSDK_CONFIG")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".config/gcloud"))
+        })?;
+    let path = dir.join("application_default_credentials.json");
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
 fn access_token(scopes: &str) -> Result<String, String> {
     if let Ok(t) =
         std::env::var("GOOGLE_OAUTH_ACCESS_TOKEN").or_else(|_| std::env::var("ACCESS_TOKEN"))
@@ -138,6 +217,11 @@ fn access_token(scopes: &str) -> Result<String, String> {
         && !path.is_empty()
     {
         return service_account_token(&path, scopes);
+    }
+    if let Some(path) = gcloud_adc_path()
+        && let Ok(token) = authorized_user_token(&path, scopes)
+    {
+        return Ok(token);
     }
     let url = format!(
         "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token?scopes={scopes}"

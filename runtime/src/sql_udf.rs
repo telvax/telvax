@@ -13,7 +13,10 @@ use datafusion::common::{DataFusionError, Result as DfResult, ScalarValue};
 use datafusion::logical_expr::{
     ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use unicode_normalization::{
+    UnicodeNormalization,
+    char::{canonical_combining_class, is_combining_mark},
+};
 
 type TextFn = fn(&[&StringArray], usize) -> Option<String>;
 type IntFn = fn(&[&StringArray], usize) -> Option<i64>;
@@ -315,6 +318,148 @@ fn json_is_object(args: &[&StringArray], row: usize) -> Option<i64> {
     Some(i64::from(v.is_object()))
 }
 
+/// Fast path: plain `regex::Regex` (DFA) for Unicode classes without backreferences or
+/// lookaround; `fancy_regex` is only needed for backreferences/lookaround.
+fn needs_fancy(pattern: &str, replacement: &str) -> bool {
+    pattern.contains("(?=")
+        || pattern.contains("(?!")
+        || pattern.contains("(?<=")
+        || pattern.contains("(?<!")
+        || replacement.contains("$1")
+        || replacement.contains("\\1")
+}
+
+fn cached_fast_regex(pattern: &str) -> Option<Arc<regex::Regex>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<regex::Regex>>>,
+    > = std::sync::OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = map.get(pattern) {
+        return Some(re.clone());
+    }
+    let re = Arc::new(regex::Regex::new(pattern).ok()?);
+    map.insert(pattern.to_string(), re.clone());
+    Some(re)
+}
+
+/// Compiled stopword alternation cached by the comma-separated word list, so a constant
+/// `stopwords` column is compiled once instead of once per row.
+fn cached_stopwords(words_csv: &str) -> Option<Arc<regex::Regex>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<regex::Regex>>>,
+    > = std::sync::OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = map.get(words_csv) {
+        return Some(re.clone());
+    }
+    let words: Vec<String> = words_csv
+        .split(',')
+        .map(|w| {
+            let nfd: String = w.chars().nfd().filter(|c| !is_combining_mark(*c)).collect();
+            nfd.trim().to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .map(|w| regex::escape(&w))
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    let pattern = format!(r"(?i)\b(?:{})\b", words.join("|"));
+    let re = Arc::new(regex::Regex::new(&pattern).ok()?);
+    map.insert(words_csv.to_string(), re.clone());
+    Some(re)
+}
+
+/// Cache compiled regexes across rows (DataFusion calls the UDF once per row).
+/// Without this, a 20k-row comment transform compiles the same pattern 20k times.
+fn cached_regex(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<fancy_regex::Regex>>>,
+    > = std::sync::OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = map.get(pattern) {
+        return Some(re.clone());
+    }
+    let re = Arc::new(fancy_regex::Regex::new(pattern).ok()?);
+    map.insert(pattern.to_string(), re.clone());
+    Some(re)
+}
+
+/// `tvx_nfd_strip_marks(text) -> Text`: NFD followed by removal of characters with a
+/// non-zero canonical combining class, matching Python's
+/// `"".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c))`
+/// (used by co023/co025 before stopword removal). Keeps variation selectors with ccc=0.
+fn nfd_strip_marks(args: &[&StringArray], row: usize) -> Option<String> {
+    if args[0].is_null(row) {
+        return None;
+    }
+    Some(
+        args[0]
+            .value(row)
+            .nfd()
+            .filter(|c| canonical_combining_class(*c) == 0)
+            .collect(),
+    )
+}
+
+/// `tvx_regex_replace(text, pattern, replacement) -> Text`: Unicode regex with character
+/// classes (`\p{M}`, `\p{P}`, `\p{Sm}`, `\p{ASCII}`) and capture groups (`$1` / `\1`),
+/// equivalent to Spark's `regexp_replace` used by co023/co025/co041.
+fn regex_replace(args: &[&StringArray], row: usize) -> Option<String> {
+    if args[0].is_null(row) || args[1].is_null(row) || args[2].is_null(row) {
+        return None;
+    }
+    let pattern = args[1].value(row);
+    let replacement = args[2].value(row).replace("\\1", "$1");
+    if !needs_fancy(pattern, &replacement) {
+        let re = cached_fast_regex(pattern)?;
+        return Some(
+            re.replace_all(args[0].value(row), replacement.as_str())
+                .into_owned(),
+        );
+    }
+    let re = cached_regex(pattern)?;
+    Some(
+        re.replace_all(args[0].value(row), replacement.as_str())
+            .into_owned(),
+    )
+}
+
+/// `tvx_stopwords_remove(text, words_csv) -> Text`: removes whole-word stopwords from a
+/// comma-separated list, matching the `(\bword\b)|...` alternation built by get_stopwords().
+fn stopwords_remove(args: &[&StringArray], row: usize) -> Option<String> {
+    if args[0].is_null(row) || args[1].is_null(row) {
+        return None;
+    }
+    let words_csv = args[1].value(row);
+    let Some(re) = cached_stopwords(words_csv) else {
+        return Some(args[0].value(row).to_string());
+    };
+    Some(re.replace_all(args[0].value(row), "").into_owned())
+}
+
+/// `tvx_udf_perfis(profile_id, map_json) -> Text`: replaces `dict_perfis.get(x)` on a
+/// broadcast DE/PARA map passed as a JSON object, without rdd.collectAsMap().
+fn udf_perfis(args: &[&StringArray], row: usize) -> Option<String> {
+    if args[0].is_null(row) || args[1].is_null(row) {
+        return None;
+    }
+    let map: serde_json::Value = serde_json::from_str(args[1].value(row)).ok()?;
+    match map.get(args[0].value(row))? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
 pub(crate) fn register(ctx: &datafusion::prelude::SessionContext) {
     ctx.register_udf(IntUdf::new("tvx_iso_duration", 1, iso_duration));
     ctx.register_udf(TextUdf::new("tvx_nfd", 1, nfd));
@@ -323,4 +468,8 @@ pub(crate) fn register(ctx: &datafusion::prelude::SessionContext) {
     ctx.register_udf(TextUdf::new("tvx_json_text", 2, json_text));
     ctx.register_udf(TextUdf::new("tvx_json_path", 2, json_path));
     ctx.register_udf(IntUdf::new("tvx_json_is_object", 1, json_is_object));
+    ctx.register_udf(TextUdf::new("tvx_regex_replace", 3, regex_replace));
+    ctx.register_udf(TextUdf::new("tvx_stopwords_remove", 2, stopwords_remove));
+    ctx.register_udf(TextUdf::new("tvx_udf_perfis", 2, udf_perfis));
+    ctx.register_udf(TextUdf::new("tvx_nfd_strip_marks", 1, nfd_strip_marks));
 }
