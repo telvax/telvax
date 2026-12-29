@@ -23,12 +23,19 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      - id: org-token
+        uses: telvax/workflows/.github/actions/app-token@main
+        with:
+          app-id: ${{ secrets.TELVAX_APP_ID }}
+          private-key: ${{ secrets.TELVAX_APP_PRIVATE_KEY }}
+          fallback-token: ${{ secrets.PACKAGES_TOKEN }}
+          repositories: packages,registry,learn,aws,mlflow,marian,ner,telvax-benchmarks,telvax-grammar,telvax-site,website,telvax.github.io
       - name: Sync managed blocks
+        env:
+          GH_TOKEN: ${{ steps.org-token.outputs.token }}
         run: python3 scripts/sync-org-docs.py
