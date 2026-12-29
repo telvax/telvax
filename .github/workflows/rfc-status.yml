@@ -1,0 +1,39 @@
+name: RFC status
+
+# When a merged pull request references an RFC ("RFC 0056" or "telvax/rfcs#56"), asks
+# telvax/rfcs to mark it implemented. No maintainer has to edit the RFC file by hand.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - id: org-token
+        uses: telvax/workflows/.github/actions/app-token@main
+        with:
+          app-id: ${{ secrets.TELVAX_APP_ID }}
+          private-key: ${{ secrets.TELVAX_APP_PRIVATE_KEY }}
+          fallback-token: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          repositories: rfcs
+      - name: Notify telvax/rfcs
+        if: steps.org-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.org-token.outputs.token }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          ref="$(printf '%s\n%s' "$TITLE" "$BODY" | grep -oEi '(RFC[[:space:]]*0*[1-9][0-9]*|telvax/rfcs#[0-9]+)' | head -1 | grep -oE '[0-9]+' | sed 's/^0*//')"
+          if [ -z "$ref" ]; then
+            echo "PR #$PR does not reference an RFC"
+            exit 0
+          fi
+          gh api repos/telvax/rfcs/dispatches \
+            -f event_type=rfc-implemented \
+            -f client_payload="{\"rfc\":\"$ref\",\"pr\":\"$PR\"}"

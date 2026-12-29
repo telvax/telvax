@@ -216,6 +216,10 @@ jobs:
   publish:
     needs: [plan, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -232,6 +236,11 @@ jobs:
           version="${{ needs.plan.outputs.tag }}"
           version="${version#v}"
           awk -v v="$version" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+      - name: Attest build provenance
+        # Keyless Sigstore attestation: no GPG key to create, rotate or store.
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
@@ -364,15 +373,21 @@ jobs:
         with:
           packages-dir: wheels-python
   # The Homebrew formula, the Scoop manifest and the winget manifests. They are always kept as an artifact of
-  # the run; with the secret PACKAGES_TOKEN, the first two are also pushed to their repositories.
+  # the run; with the GitHub App token (or PACKAGES_TOKEN), the first two are also pushed to their repositories.
   package-managers:
     needs: [plan, publish, publish-windows]
     if: always() && needs.publish.result == 'success' && !contains(needs.plan.outputs.tag, '-')
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.plan.outputs.tag }}
-      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
     steps:
+      - id: org-token
+        uses: telvax/workflows/.github/actions/app-token@main
+        with:
+          app-id: ${{ secrets.TELVAX_APP_ID }}
+          private-key: ${{ secrets.TELVAX_APP_PRIVATE_KEY }}
+          fallback-token: ${{ secrets.PACKAGES_TOKEN }}
+          repositories: homebrew-tap,scoop-bucket
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.tag }}
@@ -387,7 +402,9 @@ jobs:
           name: package-manifests
           path: manifests
       - name: Homebrew tap and Scoop bucket
-        if: env.PACKAGES_TOKEN != ''
+        if: steps.org-token.outputs.token != ''
+        env:
+          PACKAGES_TOKEN: ${{ steps.org-token.outputs.token }}
         run: |
           for pair in homebrew:homebrew-tap scoop:scoop-bucket; do
             from="manifests/${pair%:*}"
@@ -401,6 +418,27 @@ jobs:
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "telvax ${TAG#v}"
             git -C "$repo" push -q
           done
+
+  # Opens the winget-pkgs pull request for stable releases. Requires WINGET_TOKEN (a PAT with
+  # public_repo on the account that owns the winget fork); skipped cleanly when absent.
+  winget:
+    needs: [plan, publish, package-managers]
+    if: needs.publish.result == 'success' && !contains(needs.plan.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - id: version
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+      - if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: Telvax.Telvax
+          version: ${{ steps.version.outputs.version }}
+          release-tag: ${{ needs.plan.outputs.tag }}
+          token: ${{ secrets.WINGET_TOKEN }}
 
   # Packages the VS Code extension at the release version, attaches the .vsix to the release and,
   # when the tokens exist, publishes it to the Visual Studio Marketplace and Open VSX.
@@ -561,7 +599,7 @@ jobs:
   # same numbers as the artifact release-timing.json (scripts/release-timing.py). It only reads the
   # run, so a failure here never fails the release.
   timing:
-    needs: [plan, build, build-windows, publish, publish-windows, verify, verify-windows, vscode, site, image, image-manifest, pypi, pypi-python, package-managers, changelog-sync]
+    needs: [plan, build, build-windows, publish, publish-windows, verify, verify-windows, vscode, site, image, image-manifest, pypi, pypi-python, package-managers, winget, changelog-sync]
     if: always() && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -601,7 +639,7 @@ jobs:
   # on the one that is open), and GitHub tells the people who watch the repository. The experimental Windows
   # build has `continue-on-error`, so it does not count as a failure here; the upload of its files does.
   notify-failure:
-    needs: [plan, build, publish, publish-windows, verify, verify-windows, vscode, site, site-refresh, image, image-manifest, pypi, pypi-python, package-managers, changelog-sync]
+    needs: [plan, build, publish, publish-windows, verify, verify-windows, vscode, site, site-refresh, image, image-manifest, pypi, pypi-python, package-managers, winget, changelog-sync]
     # Also when `publish` did not run in a run that was to release: a build that GitHub could not give a runner
     # to ends as cancelled, not as failed, and the release is not made. A run that somebody cancelled is left alone.
     if: >-
