@@ -632,3 +632,52 @@ jobs:
           else
             gh issue create --title "The release failed" --label release-failure --body "$body"
           fi
+
+  # Writes the release notes into CHANGELOG.md when the release had no handwritten section, so
+  # /docs/whats-new/ (built from CHANGELOG.md by telvax/telvax-site) is always up to date.
+  # The PR title has [skip release] so it cannot trigger another release.
+  changelog-sync:
+    needs: [plan, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Open an automated changelog PR if the section is missing
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if grep -qE "^## ${version}( |$)" CHANGELOG.md; then
+            echo "CHANGELOG.md already has a section for $version"
+            exit 0
+          fi
+          notes="$(gh release view "$TAG" --json body --jq '.body // ""')"
+          if [ -z "$notes" ]; then
+            echo "::notice::no release notes for $TAG, skipping changelog sync"
+            exit 0
+          fi
+          {
+            head -n 1 CHANGELOG.md
+            printf '\n## %s\n\n%s\n' "$version" "$notes"
+            tail -n +2 CHANGELOG.md
+          } > CHANGELOG.md.new
+          mv CHANGELOG.md.new CHANGELOG.md
+          branch="docs/changelog-$version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b "$branch"
+          git add CHANGELOG.md
+          git commit -qm "docs: changelog for $version [skip release]"
+          git push -q origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "docs: changelog for $version [skip release]" \
+            --body "Automated changelog section from the notes of $TAG, so /docs/whats-new/ stays in sync."
+          gh pr merge --auto --squash "$branch" || echo "::notice::auto-merge not enabled; PR is ready for review"
