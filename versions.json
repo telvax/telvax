@@ -1,0 +1,12 @@
+[
+  {
+    "version": "1.1",
+    "label": "1.1 (latest)",
+    "latest": true
+  },
+  {
+    "version": "dev",
+    "label": "dev (main)",
+    "latest": false
+  }
+]
