@@ -55,17 +55,13 @@ function marked `@endpoint` becomes an HTTP route with validation and JSON handl
 import std.ai.embeddings.OllamaEmbedder
 import std.http.Status
 
-let embedder = OllamaEmbedder.new("nomic-embed-text")
+embedder = OllamaEmbedder.new("nomic-embed-text")
 
-type QueryPayload:
-    query: Text
-    top_k: i32
-
-fn embed(text: Text) -> Tensor[f32, 768]:
+fn embed(text):
     text |> std.text.clean_whitespace() |> std.text.truncate(512) |> embedder.embed()
 
 @endpoint(POST, "/v1/embed")
-fn handle(payload: QueryPayload) -> Result[Tensor[f32, 768], Status]:
+fn handle(payload) -> Result[Tensor[f32, 768], Status]:
     if payload.query.is_empty():
         return Err(Status.BadRequest("empty query"))
     Ok(embed(payload.query))
@@ -140,7 +136,7 @@ Install Telvax (see [Install](#install)), then save this as `hello.tvx`:
 
 ```telvax
 fn main():
-    let names = ["Ada", "Alan", "Grace"]
+    names = ["Ada", "Alan", "Grace"]
     for name in names:
         print(f"hello, {name}")
 ```

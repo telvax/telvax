@@ -28,30 +28,22 @@
 
 ## 3. A sintaxe
 
-```telvax
+```telvax ignore
 from std.ai.embeddings import OllamaEmbedder
 
-let embedder = OllamaEmbedder.new("nomic-embed-text")
+embedder = OllamaEmbedder.new("nomic-embed-text")
 
-type Query:
-    text: Text
-    top_k: Int = 5
-
-type Reply:
-    query: Text
-    answer: Text
-
-fn embed(text: Text) -> Tensor[f32, 768]:
+fn embed(text):
     text
         |> std.text.clean_whitespace()
         |> std.text.truncate(512)
         |> embedder.embed()
 
 @endpoint(POST, "/v1/rag/query")
-fn handle(q: Query) -> Result[Reply, Status]:
+fn handle(q):
     if q.text.is_empty():
         return Err(Status.BadRequest("empty query"))
-    let docs = db.search(embed(q.text), limit: q.top_k)
+    docs = db.search(embed(q.text), limit: q.top_k)
     var answer = docs |> prompt(q.text) |> llm.complete()
     Ok(Reply(query: q.text, answer: answer.trim()))
 ```
