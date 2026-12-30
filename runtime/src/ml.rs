@@ -1623,7 +1623,28 @@ fn betainc(a: f64, b: f64, x: f64) -> f64 {
     if x >= 1.0 {
         return 1.0;
     }
-    let ln = |v: f64| v.ln_gamma().0;
+    // Lanczos log-gamma (g=7, 9 coefficients), stable for a, b > 0 without nightly float_gamma.
+    let ln = |v: f64| -> f64 {
+        const G: f64 = 7.0;
+        const C: [f64; 9] = [
+            0.99999999999980993,
+            676.5203681218851,
+            -1259.1392167224028,
+            771.32342877765313,
+            -176.61502916214059,
+            12.507343278686905,
+            -0.13857109526572012,
+            9.9843695780195716e-6,
+            1.5056327351493116e-7,
+        ];
+        let z = v - 1.0;
+        let mut x = C[0];
+        for (i, c) in C.iter().enumerate().skip(1) {
+            x += c / (z + i as f64);
+        }
+        let t = z + G + 0.5;
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + x.ln()
+    };
     let front = (ln(a + b) - ln(a) - ln(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
     if x < (a + 1.0) / (a + b + 2.0) {
         front * betacf(a, b, x) / a

@@ -11,12 +11,12 @@ use base64::Engine;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
 use crate::value::Value;
-use crate::{RuntimeError, Res};
+use crate::RuntimeError;
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-fn err(msg: impl Into<String>) -> Res {
+fn err(msg: impl Into<String>) -> Result<Value, RuntimeError> {
     Err(RuntimeError::new(msg))
 }
 
@@ -66,7 +66,7 @@ fn rsa_spki(n: &[u8], e: &[u8]) -> Result<Vec<u8>, String> {
     bit.extend(len(rsa.len() + 1));
     bit.push(0x00);
     bit.extend_from_slice(&rsa);
-    let mut alg = vec![0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
+    let alg = vec![0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
     let mut body = Vec::new();
     body.extend_from_slice(&alg);
     body.extend_from_slice(&bit);
@@ -131,7 +131,7 @@ fn jwks_key(jwks_url: &str, kid: &str) -> Result<Vec<u8>, String> {
 }
 
 /// `std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]`
-fn verify(args: &[Value]) -> Res {
+fn verify(args: &[Value]) -> Result<Value, RuntimeError> {
     if args.len() != 4 {
         return err("std.oidc.verify: expected token, jwks_url, issuer and audience");
     }
@@ -205,7 +205,7 @@ fn verify(args: &[Value]) -> Res {
     Ok(Value::Ok(Box::new(Value::str(claims.to_string()))))
 }
 
-pub(crate) fn call(path: &str, args: &[Value]) -> Res {
+pub(crate) fn call(path: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     match path.rsplit("::").next().unwrap_or(path) {
         "verify" => verify(args),
         other => err(format!("std.oidc has no function `{other}`")),
