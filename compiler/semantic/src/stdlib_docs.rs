@@ -1419,8 +1419,8 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::task::spawn",
-        "std.task.spawn(task: Task[T], on_error: (Text) -> () = ...)",
-        "Starts a task and returns at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. Its value is dropped. If it fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.",
+        "std.task.spawn(task: Task[T], on_error: (Text) -> () = ...) -> TaskHandle",
+        "Starts a task and returns a `TaskHandle` at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. The handle offers `is_done()`, `cancel()` and `wait(timeout_seconds?)`. If the task fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.",
     ),
     f(
         "std::task::sleep",
@@ -3388,6 +3388,7 @@ pub const TYPES: &[(&str, &str)] = &[
         "Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. Two durations also add, subtract, compare and test equal as values; a `Timestamp` plus or minus a duration keeps its type and `date + 1` adds whole days (RFC 0040).",
     ),
     (
+        "std::task::TaskHandle",
         "std::rate::RateLimiter",
         "Made by `std.rate.new(max, window_seconds)`. A sliding-window quota shared by every clone of the limiter, including `std.task.spawn` tasks on other threads and concurrent `@endpoint` requests. Call `acquire()` before each external request to cap the total rate (e.g. 60 req/min).",
     ),
@@ -4694,6 +4695,24 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "compare",
         "(other: Duration) -> Int",
         "-1, 0 or 1 when this duration is shorter, equal to or longer than the other.",
+    ),
+    (
+        "TaskHandle",
+        "is_done",
+        "() -> Bool",
+        "Whether the background task has finished.",
+    ),
+    (
+        "TaskHandle",
+        "cancel",
+        "() -> Bool",
+        "Requests cooperative cancellation of the task, checked between statements; returns whether it was still running.",
+    ),
+    (
+        "TaskHandle",
+        "wait",
+        "(timeout_seconds?: Float) -> Result[None, Text]",
+        "Waits for the background task to finish, up to `timeout_seconds`; returns `Err` when the timeout expires.",
     ),
     (
         "RateLimiter",

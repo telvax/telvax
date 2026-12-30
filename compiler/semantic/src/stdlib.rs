@@ -1402,10 +1402,29 @@ fn task_spawn(args: &[Ty]) -> Result<Ty, String> {
         ));
     }
     match &args[0] {
-        Ty::Task(_) => Ok(Ty::Unit),
-        t if is_dynamic(t) => Ok(Ty::Unit),
+        Ty::Task(_) => Ok(named("TaskHandle")),
+        t if is_dynamic(t) => Ok(named("TaskHandle")),
         other => Err(format!("argument 1 must be a task, found `{other}`")),
     }
+}
+
+fn task_handle_bool(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn task_handle_wait(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() > 1 {
+        return Err(format!("expected 0 to 1 argument(s), found {}", args.len()));
+    }
+    if let Some(a) = args.first() {
+        match a {
+            Ty::Prim(p) if p.is_numeric() => {}
+            Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => {}
+            other => return Err(format!("timeout must be a number, found `{other}`")),
+        }
+    }
+    Ok(result_of(Ty::Unit, s()))
 }
 
 fn task_sleep(args: &[Ty]) -> Result<Ty, String> {
@@ -8078,6 +8097,9 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Value", "keys", sig(value_keys)),
     ("Value", "values", sig(value_values)),
     ("Value", "len", sig(value_len)),
+    ("TaskHandle", "is_done", sig(task_handle_bool)),
+    ("TaskHandle", "cancel", sig(task_handle_bool)),
+    ("TaskHandle", "wait", sig(task_handle_wait)),
     ("RateLimiter", "acquire", sig(rate_method)),
     ("RateLimiter", "available", sig(rate_method)),
     ("Cache", "get", sig(cache_get)),
@@ -8150,6 +8172,7 @@ const TYPES: &[&str] = &[
     "std::http::Sink",
     "std::http::Next",
     "std::http::Status",
+    "std::task::TaskHandle",
     "std::rate::RateLimiter",
     "std::cache::Cache",
     "std::random::Generator",
