@@ -2084,6 +2084,22 @@ std.table.take(t: Table[Row], n: Int) -> Table[Row]
 
 The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error. On a lazy table the second form keeps the first `n` surviving rows and stops reading as soon as it has them.
 
+#### `std.table.explode`
+
+```text
+std.table.explode(t: Table[Row], column: Text) -> Table[Row]
+```
+
+Expands one row per element of a `List[T]` column, repeating all other columns. Empty and null lists emit no row; use `explode_outer` to emit one row with `None`.
+
+#### `std.table.explode_outer`
+
+```text
+std.table.explode_outer(t: Table[Row], column: Text) -> Table[Row]
+```
+
+Like `explode`, but preserves rows whose list column is empty or `None`.
+
 #### `std.table.read_json`
 
 ```text
@@ -2907,6 +2923,22 @@ std.ml.silhouette_precomputed(distances: Tensor[f64, N, N], labels: Tensor[i64, 
 ```
 
 Mean silhouette coefficient over an already computed `[N, N]` distance matrix, so selecting `k` reuses the distances.
+
+#### `std.ml.mmr`
+
+```text
+std.ml.mmr(docs: Tensor[f64, N, D], query: Tensor[f64, D], lambda: Float, top_k: Int) -> List[Int]
+```
+
+Maximum Marginal Relevance over cosine similarities: greedily selects `top_k` document indices balancing relevance to `query` against redundancy with documents already selected (`lambda` in `[0, 1]`).
+
+#### `std.ml.ttest_ind`
+
+```text
+std.ml.ttest_ind(a: Tensor[f64, N], b: Tensor[f64, M]) -> (Float, Float)
+```
+
+Welch two-sample t-test returning `(t_statistic, two_sided_p_value)` over two rank-1 samples.
 
 #### `std.ml.cfa_loadings`
 
@@ -4881,6 +4913,14 @@ std.rate.limit_global(name: Text, max: Int, window_seconds: Int | Float) -> Rate
 
 Returns the process-wide named sliding-window limiter `name`, creating it with `max` calls per `window_seconds` if needed. Shared across all `@endpoint` calls and `std.task.spawn` tasks, including worker interpreters in `TELVAX_THREADS`.
 
+#### `std.gcp.vertex_generate`
+
+```text
+std.gcp.vertex_generate(project: Text, location: Text, model: Text, prompt: Text, token?: Text) -> Result[Text, Text]
+```
+
+Calls Vertex AI `generateContent` for a Gemini model using ADC by default; returns the first candidate text. Override the endpoint with `TELVAX_VERTEX_ENDPOINT` for local emulation.
+
 #### `std.gcp.pubsub_publish`
 
 ```text
@@ -4888,6 +4928,14 @@ std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> 
 ```
 
 Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.
+
+#### `std.oidc.verify`
+
+```text
+std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]
+```
+
+Verifies an RS256 OIDC JWT against a JWKS document, checks `iss`, `aud` and `exp`, and returns the claim object as JSON `Text`. Intended for validating `x-user-token` in `@endpoint` handlers.
 
 #### `std.docker.ping`
 

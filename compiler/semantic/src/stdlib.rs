@@ -6500,9 +6500,18 @@ fn table_len(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn write_table(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 2)?;
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
     want_table(args, 0)?;
     want(args, 1, &s())?;
+    if let Some(part) = args.get(2) {
+        match part {
+            Ty::Vec(inner) if s().accepts(inner) || matches!(**inner, Ty::Unknown | Ty::Never) => {}
+            Ty::Unknown | Ty::Never => {}
+            other => return Err(format!("partition_by must be List[Text], found `{other}`")),
+        }
+    }
     Ok(Ty::Unit)
 }
 

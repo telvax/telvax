@@ -1303,7 +1303,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::table::write_parquet",
-        "std.table.write_parquet(t: Table[Row], path: Text)",
+        "std.table.write_parquet(t: Table[Row], path: Text, partition_by?: List[Text]) -> ()",
         "Writes a Parquet file. Not in `telvax-lite`. Needs `fs.write`.",
     ),
     f(

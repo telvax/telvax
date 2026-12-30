@@ -1996,6 +1996,69 @@ fn write_parquet(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     w.close().map(|_| ()).map_err(io("writing Parquet"))
 }
 
+/// Spark-style `partitionBy` output: writes one `part-0.parquet` per distinct combination of
+/// the `partition_by` columns under `<path>/<col>=<value>/...`. With no partition columns,
+/// writes a single Parquet file at `path` as before.
+fn write_parquet_partitioned(
+    t: &TableVal,
+    path: &str,
+    partition_by: &[String],
+) -> Result<(), RuntimeError> {
+    if partition_by.is_empty() {
+        return write_parquet(t, path);
+    }
+    let batch = t.batch()?;
+    let schema = batch.schema();
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(partition_by.len());
+    for name in partition_by {
+        let idx = schema
+            .index_of(name)
+            .map_err(|_| RuntimeError::new(format!("write_parquet: no column `{name}`")))?;
+        columns.push(batch.column(idx).clone());
+    }
+    let sanitize = |v: &Value| -> String {
+        let s = match v {
+            Value::Str(s) => s.to_string(),
+            Value::Unit => "__HIVE_DEFAULT_PARTITION__".into(),
+            other => format!("{other}"),
+        };
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+            .collect()
+    };
+    let mut groups: std::collections::BTreeMap<String, Vec<u32>> = std::collections::BTreeMap::new();
+    for row in 0..batch.num_rows() {
+        let mut key = String::new();
+        for (name, col) in partition_by.iter().zip(&columns) {
+            let val = cell(col, row)?;
+            if !key.is_empty() {
+                key.push('/');
+            }
+            key.push_str(name);
+            key.push('=');
+            key.push_str(&sanitize(&val));
+        }
+        groups.entry(key).or_default().push(row as u32);
+    }
+    std::fs::create_dir_all(path).map_err(io(&format!("cannot create `{path}`")))?;
+    for (key, rows) in groups {
+        let dir = std::path::Path::new(path).join(&key);
+        std::fs::create_dir_all(&dir).map_err(io("creating partition directory"))?;
+        let take = arrow::compute::take_record_batch(
+            batch,
+            &arrow::array::UInt32Array::from(rows),
+        )
+        .map_err(io("slicing partition rows"))?;
+        let file = File::create(dir.join("part-0.parquet"))
+            .map_err(io("creating partition Parquet file"))?;
+        let mut w = parquet::arrow::ArrowWriter::try_new(file, take.schema(), None)
+            .map_err(io("writing Parquet"))?;
+        w.write(&take).map_err(io("writing Parquet"))?;
+        w.close().map(|_| ()).map_err(io("writing Parquet"))?;
+    }
+    Ok(())
+}
+
 /// Runs `query` with the table registered as `t`. DataFusion needs a Tokio runtime, so the
 /// query runs on its own short-lived thread and works from any calling context.
 #[cfg(feature = "tables")]
@@ -3377,8 +3440,29 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
         "write_parquet" => {
             #[cfg(feature = "tables")]
             {
-                write_parquet(&*want_table(interp, &args[0])?, &want_str(&args[1])?)
-                    .map(|()| Value::Unit)
+                let t = want_table(interp, &args[0])?;
+                let path = want_str(&args[1])?;
+                let parts = match args.get(2) {
+                    None => Vec::new(),
+                    Some(Value::Vec(v)) => v
+                        .snapshot()
+                        .iter()
+                        .map(|x| match x {
+                            Value::Str(s) => Ok(s.to_string()),
+                            other => err(format!(
+                                "write_parquet: partition_by must be List[Text], found {}",
+                                other.type_name()
+                            )),
+                        })
+                        .collect::<Result<Vec<_>, RuntimeError>>()?,
+                    Some(other) => {
+                        return err(format!(
+                            "write_parquet: partition_by must be List[Text], found {}",
+                            other.type_name()
+                        ))
+                    }
+                };
+                write_parquet_partitioned(&*t, &path, &parts).map(|()| Value::Unit)
             }
             #[cfg(not(feature = "tables"))]
             {
