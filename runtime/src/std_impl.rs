@@ -1256,6 +1256,23 @@ pub(crate) fn call_function(
     if path == "std::tensor::from_table" {
         return crate::table::to_tensor(&args[0]);
     }
+    // Only reached on CPU-only builds: with `gpu` or `cuda`, `tensor::call` routes these to
+    // `device_tensor::call` first. Give a named error instead of "not implemented by the runtime".
+    #[cfg(not(any(feature = "gpu", feature = "cuda")))]
+    if path == "std::tensor::to_device" {
+        return err("std.tensor.to_device: no device backend compiled (enable `gpu` or `cuda`)");
+    }
+    #[cfg(not(any(feature = "gpu", feature = "cuda")))]
+    if path == "std::tensor::to_host" {
+        return match args.first() {
+            Some(v @ Value::Tensor(_)) => Ok(v.clone()),
+            Some(other) => err(format!(
+                "std.tensor.to_host: expected a Tensor or DeviceTensor, found {}",
+                other.type_name()
+            )),
+            None => err("std.tensor.to_host: expected 1 argument"),
+        };
+    }
     if path.starts_with("std::tensor::") {
         if path == "std::tensor::to_vec"
             && args.len() == 1
