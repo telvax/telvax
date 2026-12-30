@@ -29,15 +29,15 @@
 ## 3. A sintaxe
 
 ```telvax ignore
-from std.ai.embeddings import OllamaEmbedder
-import std.http.Status
+from ai.embeddings import OllamaEmbedder
+import http.Status
 
 embedder = OllamaEmbedder.new("nomic-embed-text")
 
 fn embed(text):
     text
-        |> std.text.clean_whitespace()
-        |> std.text.truncate(512)
+        |> text.clean_whitespace()
+        |> text.truncate(512)
         |> embedder.embed()
 
 @endpoint(POST, "/v1/rag/query")
