@@ -131,7 +131,7 @@ must cover every case, and `?` passes an error up to the caller.
 
 ```telvax ignore
 fn port_of(line):
-    let key, value = split_pair(line)?
+    key, value = split_pair(line)?
 ```
 
 ```sh

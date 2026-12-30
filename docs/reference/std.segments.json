@@ -215,6 +215,8 @@
 {"key": "fn.std::iter::append", "en": "Adds every item of `other` to the end of `items`. `push_all` is the same function; `extend` is a keyword in Telvax and cannot be a method name. `xs.append(ys)`.", "hash": "a1be3bcfaad0d83d"},
 {"md": "\n\n#### `std.iter.push_all`\n\n```text\nstd.iter.push_all(items: List[T], other: List[T])\n```\n\n"},
 {"key": "fn.std::iter::push_all", "en": "The same as `std.iter.append`.", "hash": "f746af11a03249db"},
+{"md": "\n\n#### `std.iter.compact`\n\n```text\nstd.iter.compact(xs: List[T?]) -> List[T]\n```\n\n"},
+{"key": "fn.std::iter::compact", "en": "The `Some` values of a list of optional values, in order, unwrapped. Use it on a nullable column of a table read from CSV or Parquet before calling numeric methods such as `mean`.", "hash": "ad71a994ca2ed552"},
 {"md": "\n\n#### `std.iter.unique`\n\n```text\nstd.iter.unique(items: List[T]) -> List[T]\n```\n\n"},
 {"key": "fn.std::iter::unique", "en": "The items with duplicates removed, keeping the first occurrence of each.", "hash": "9497b9647745f837"},
 {"md": "\n\n#### `std.iter.flat_map`\n\n```text\nstd.iter.flat_map(items: List[T], f: (T) -> List[U]) -> List[U]\n```\n\n"},
