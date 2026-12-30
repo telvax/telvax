@@ -781,6 +781,11 @@ fn request_text(args: &[Ty]) -> Result<Ty, String> {
     Ok(s())
 }
 
+fn request_texts(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
+}
+
 fn connect(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -1052,6 +1057,12 @@ fn llm_max_tokens(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn llm_stop(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &vec_of(s()))?;
+    Ok(named("OpenAIClient"))
+}
+
+fn llm_with_tools(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &vec_of(s()))?;
     Ok(named("OpenAIClient"))
@@ -1733,6 +1744,225 @@ fn onnx_providers(args: &[Ty]) -> Result<Ty, String> {
 }
 
 /// `std.tokenize.load(path)`.
+fn sqlite_open(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("SqliteDb"), s()))
+}
+
+fn sqlite_method(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if let Some(_) = args.get(1) {
+        sqlite_params_ty(args, 1)?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn sqlite_params_ty(args: &[Ty], i: usize) -> Result<(), String> {
+    if matches!(args[i], Ty::Prim(Prim::Str) | Ty::Unknown | Ty::Never) {
+        return Ok(());
+    }
+    elem(args, i).map(|_| ())
+}
+
+fn sqlite_call(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if let Some(a) = args.get(2) {
+        elem(args, 2)?;
+        let e = elem(args, 2)?;
+        if !(s().accepts(&e)
+            || matches!(&e, Ty::Prim(p) if p.is_int() || p.is_float() || *p == Prim::Bool)
+            || matches!(e, Ty::Option(_) | Ty::Unknown | Ty::Never))
+        {
+            return Err("std.db.sqlite: params must be a List[Text | Int | Float | Bool | None]".into());
+        }
+    }
+    Ok(Ty::Unknown)
+}
+
+fn sqlite_query(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn sqlite_execute(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(Ty::Prim(Prim::I64), s()))
+}
+
+fn infra_one_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_create(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    elem(args, 1)?;
+    if args.len() == 3 { elem(args, 2)?; }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity2(args: &[Ty]) -> Result<Ty, String> {
+    infra_text_arity(args, 1, 2)
+}
+
+fn infra_zero(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_none_or_bool(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() > 1 {
+        return Err("expected 0 to 1 argument(s)".into());
+    }
+    if !args.is_empty() && !matches!(args[0], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("expected Bool".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity(args: &[Ty], min: usize, max: usize) -> Result<Ty, String> {
+    if !(min..=max).contains(&args.len()) {
+        return Err(format!("expected {min} to {max} argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() > 1 && !matches!(args[1], Ty::Prim(Prim::Str) | Ty::Unknown | Ty::Never) {
+        return Err("expected Text".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn gcp_access_token(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &vec_of(s()))?;
+    if args.len() == 2 {
+        want(args, 1, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn gcp_gcs_read(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(result_of(named("Bytes"), s()))
+}
+
+fn gcp_gcs_write(args: &[Ty]) -> Result<Ty, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(format!("expected 3 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    let data_ok = s().accepts(&args[2])
+        || matches!(&args[2], Ty::Named(n) if n == "Bytes")
+        || matches!(args[2], Ty::Unknown | Ty::Never);
+    if !data_ok {
+        return Err("std.gcp.gcs_write: argument 3 must be Text or Bytes".into());
+    }
+    if args.len() == 4 {
+        want(args, 3, &s())?;
+    }
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn gcp_args_text(args: &[Ty], min: usize, max: usize, name: &str) -> Result<Ty, String> {
+    if !(min..=max).contains(&args.len()) {
+        return Err(format!("expected {min} to {max} argument(s), found {}", args.len()));
+    }
+    for i in 0..args.len() {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn gcp_bigquery_load(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 4, 5, "std.gcp.bigquery_load")
+}
+fn gcp_gcs_list(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 1, 3, "std.gcp.gcs_list")
+}
+fn gcp_pubsub_publish(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 3, 4, "std.gcp.pubsub_publish")
+}
+fn gcp_secret_access(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if let Some(a) = args.get(2)
+        && !matches!(a, Ty::Prim(Prim::Str) | Ty::Prim(Prim::I64) | Ty::IntVar(_) | Ty::Unknown | Ty::Never)
+    {
+        return Err(format!("std.gcp.secret_access: version must be Text or Int, found `{a}`"));
+    }
+    if let Some(_) = args.get(3) {
+        want(args, 3, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+fn gcp_gcs_copy(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 4, 5, "std.gcp.gcs_copy").map(|_| result_of(Ty::Unit, s()))
+}
+fn gcp_gcs_delete(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 2, 3, "std.gcp.gcs_delete").map(|_| result_of(Ty::Unit, s()))
+}
+
+fn gcp_bigquery_query(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn tokenize_encode_batch(args: &[Ty]) -> Result<Ty, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(format!("expected 3 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &named("Tokenizer"))?;
+    elem(args, 1)?;
+    want_int(args, 2)?;
+    if args.len() == 4 && !matches!(args[3], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("std.tokenize.encode_batch: argument 4 must be a Bool".into());
+    }
+    Ok(Ty::Tuple(vec![Ty::Unknown, Ty::Unknown]))
+}
+
 fn tokenize_load(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -3325,6 +3555,165 @@ fn tensor_top_k(args: &[Ty]) -> Result<Ty, String> {
             shape: vec![Dim::Named("K".into())],
         },
     ]))
+}
+
+fn ml_cfa_loadings(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tensor(args, 0)?;
+    want(args, 1, &vec_of(s()))?;
+    want(args, 2, &s())?;
+    Ok(Ty::Tuple(vec![Ty::Unknown, vec_of(s())]))
+}
+
+fn ml_kmeans(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    for i in 1..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Tuple(vec![
+        Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::I64)),
+            shape: vec![Dim::Named("N".into())],
+        },
+        Ty::Unknown,
+        Ty::Prim(Prim::F64),
+    ]))
+}
+
+fn ml_silhouette(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn ml_kmeans_probs(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want_tensor(args, i)?;
+    }
+    Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+fn ml_medoid(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+fn tensor_clip(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tensor(args, 0)?;
+    for i in 1..=2 {
+        match &args[i] {
+            Ty::Prim(p) if p.is_float() || p.is_int() => {}
+            Ty::Option(_) | Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "std.tensor.clip: argument {} must be a number or None, found `{other}`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(args[0].clone())
+}
+
+fn tensor_quantile(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_positive_float(args, 1, "std.tensor.quantile", "q")?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn tensor_searchsorted(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_bincount(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    if args.len() == 2 {
+        want_int(args, 1)?;
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_unique_counts(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_tensor(args, 0)?;
+    Ok(Ty::Tuple(vec![Ty::Unknown, Ty::Unknown]))
+}
+
+fn tensor_pairwise(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_tensor(args, 0)?;
+    Ok(Ty::Unknown)
+}
+
+fn any_to_unknown(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn text_to_int(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::I64))))
+}
+
+fn text_to_float(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::F64))))
+}
+
+fn crypto_rsa_sign_jwt(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn text_to_unknown(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn tensor_from_table(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_table(args, 0)?;
+    Ok(Ty::Unknown)
+}
+
+fn tensor_reshape_as(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    elem(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn unit2(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want_tensor(args, 1)?;
+    Ok(Ty::Unit)
 }
 
 fn tensor_sample(args: &[Ty]) -> Result<Ty, String> {
@@ -5054,6 +5443,17 @@ fn frame_column_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(json_value_ty()))
 }
 
+fn read_json_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() == 2 && !matches!(args[1], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("std.table.read_json: argument 2 must be a Bool".into());
+    }
+    Ok(Ty::Unknown)
+}
+
 fn read_check(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -6418,11 +6818,15 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::text::truncate", sig(truncate)),
     ("std::text::normalize", sig(text_text_to_text)),
     ("std::text::remove_chars", sig(text_text_to_text)),
+    ("std::text::to_int", sig(text_to_int)),
+    ("std::text::to_float", sig(text_to_float)),
     ("std::text::matches", sig(text_pattern_to_bool)),
     ("std::text::find", sig(text_pattern_to_option)),
     ("std::text::find_all", sig(text_pattern_to_list)),
     ("std::text::replace_all", sig(text_replace_all)),
     ("std::text::strip_accents", sig(strip_accents)),
+    ("std::text::unescape_html", sig(str_to_str)),
+    ("std::text::remove_emoji", sig(str_to_str)),
     ("std::text::split", sig(split)),
     ("std::string::join", sig(join)),
     ("std::text::join", sig(join)),
@@ -6601,6 +7005,12 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
     ("std::ml::lda_e_step", sig(ml_lda_e_step)),
+    ("std::ml::medoid", sig(ml_medoid)),
+    ("std::ml::kmeans", sig(ml_kmeans)),
+    ("std::ml::cfa_loadings", sig(ml_cfa_loadings)),
+    ("std::ml::silhouette_score", sig(ml_silhouette)),
+    ("std::ml::silhouette_precomputed", sig(ml_silhouette)),
+    ("std::ml::kmeans_probabilities", sig(ml_kmeans_probs)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
     ("std::image::load", sig(image_load)),
     ("std::image::decode", sig(image_decode)),
@@ -6612,6 +7022,37 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::onnx::floats", sig(onnx_make_floats)),
     ("std::onnx::from_tensor", sig(onnx_from_tensor)),
     ("std::tokenize::load", sig(tokenize_load)),
+    ("std::tokenize::encode_batch", sig(tokenize_encode_batch)),
+    ("std::db::sqlite::open", sig(sqlite_open)),
+    ("std::db::sqlite::query", sig(sqlite_call)),
+    ("std::db::sqlite::execute", sig(sqlite_call)),
+    ("std::docker::ping", sig(infra_zero)),
+    ("std::docker::version", sig(infra_zero)),
+    ("std::docker::images_list", sig(infra_zero)),
+    ("std::docker::containers_list", sig(infra_none_or_bool)),
+    ("std::docker::container_create", sig(infra_create)),
+    ("std::docker::container_start", sig(infra_one_text)),
+    ("std::docker::container_wait", sig(infra_one_text)),
+    ("std::docker::container_remove", sig(infra_one_text)),
+    ("std::docker::container_logs", sig(infra_one_text)),
+    ("std::terraform::version", sig(infra_zero)),
+    ("std::terraform::init", sig(infra_one_text)),
+    ("std::terraform::plan", sig(infra_text_arity2)),
+    ("std::terraform::apply", sig(infra_text_arity2)),
+    ("std::terraform::destroy", sig(infra_text_arity2)),
+    ("std::terraform::output", sig(infra_one_text)),
+    ("std::terraform::state", sig(infra_one_text)),
+    ("std::terraform::plan_summary", sig(infra_one_text)),
+    ("std::gcp::access_token", sig(gcp_access_token)),
+    ("std::gcp::gcs_read", sig(gcp_gcs_read)),
+    ("std::gcp::gcs_write", sig(gcp_gcs_write)),
+    ("std::gcp::bigquery_query", sig(gcp_bigquery_query)),
+    ("std::gcp::bigquery_load", sig(gcp_bigquery_load)),
+    ("std::gcp::gcs_list", sig(gcp_gcs_list)),
+    ("std::gcp::gcs_copy", sig(gcp_gcs_copy)),
+    ("std::gcp::gcs_delete", sig(gcp_gcs_delete)),
+    ("std::gcp::secret_access", sig(gcp_secret_access)),
+    ("std::gcp::pubsub_publish", sig(gcp_pubsub_publish)),
     ("std::tokenize::sentencepiece", sig(tokenize_spm)),
     ("std::ml::lbfgs_direction", sig(ml_lbfgs_direction)),
     ("std::ml::mae", sig(ml_regression)),
@@ -6859,9 +7300,28 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::tensor::transpose", sig(tensor_transpose)),
     ("std::tensor::top_k", sig(tensor_top_k)),
     ("std::tensor::sample", sig(tensor_sample)),
+    ("std::tensor::sqrt", sig(tensor_unary)),
+    ("std::tensor::cumsum", sig(tensor_unary)),
+    ("std::tensor::clip", sig(tensor_clip)),
+    ("std::tensor::argsort", sig(tensor_pairwise)),
+    ("std::tensor::argmin", sig(tensor_sum)),
+    ("std::tensor::searchsorted", sig(tensor_searchsorted)),
+    ("std::tensor::bincount", sig(tensor_bincount)),
+    ("std::tensor::quantile", sig(tensor_quantile)),
+    ("std::tensor::unique_counts", sig(tensor_unique_counts)),
+    ("std::tensor::pairwise_distances", sig(tensor_pairwise)),
+    ("std::tensor::from_vec_dyn", sig(any_to_unknown)),
+    ("std::tensor::from_table", sig(tensor_from_table)),
+    ("std::tensor::reshape_as", sig(tensor_reshape_as)),
+    ("std::tensor::load_npy", sig(text_to_unknown)),
+    ("std::tensor::save_npy", sig(unit2)),
     (
         "std::table::read_csv",
         sig_expected(read_check, read_result),
+    ),
+    (
+        "std::table::read_json",
+        sig_expected(read_json_check, read_result),
     ),
     (
         "std::table::lazy_csv",
@@ -6963,6 +7423,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::encoding::from_base64", sig(text_to_bytes_result)),
     ("std::crypto::sha256", sig(bytes_to_bytes)),
     ("std::crypto::hmac_sha256", sig(bytes_two_to_bytes)),
+    ("std::crypto::rsa_sign_jwt", sig(crypto_rsa_sign_jwt)),
     ("std::path::join", sig(path_two_to_text)),
     ("std::path::parent", sig(path_one_to_option)),
     ("std::path::file_name", sig(path_one_to_option)),
@@ -7385,6 +7846,8 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Sink", "send", sig(sink_send)),
     ("Sink", "event", sig(sink_event)),
     ("Sink", "comment", sig(sink_comment)),
+    ("SqliteDb", "execute", sig(sqlite_method)),
+    ("SqliteDb", "query", sig(sqlite_method)),
     ("PostgresClient", "execute", sig(pg_execute)),
     (
         "PostgresClient",
@@ -7415,10 +7878,14 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("OpenAIClient", "temperature", sig(llm_temperature)),
     ("OpenAIClient", "max_tokens", sig(llm_max_tokens)),
     ("OpenAIClient", "stop", sig(llm_stop)),
+    ("OpenAIClient", "with_tools", sig(llm_with_tools)),
+    ("OpenAIClient", "tool_choice", sig(llm_with_text)),
+    ("OpenAIClient", "response_format", sig(llm_with_text)),
     ("LlmReply", "text", sig(request_text)),
     ("LlmReply", "stop_reason", sig(request_text)),
     ("LlmReply", "input_tokens", sig(response_status_code)),
     ("LlmReply", "output_tokens", sig(response_status_code)),
+    ("LlmReply", "tool_calls", sig(request_texts)),
     ("LlmError", "kind", sig(request_text)),
     ("LlmError", "message", sig(request_text)),
     ("LlmError", "retry_after", sig(llm_retry_after)),
@@ -7486,6 +7953,7 @@ const TYPES: &[&str] = &[
     "std::ai::llm::OpenAIClient",
     "std::ai::llm::LlmReply",
     "std::ai::llm::LlmError",
+    "std::db::sqlite::SqliteDb",
     "std::db::postgres::PostgresClient",
     "std::db::pgvector::PgVectorClient",
     "std::db::pgvector::VectorQuery",

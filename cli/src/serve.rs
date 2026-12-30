@@ -465,7 +465,15 @@ pub fn run(
         return failed("no `@endpoint` functions found, nothing to serve");
     }
     // A service runs other people's requests: it must never start another program on the host.
-    let allow = opts.allow.without(telvax_runtime::Capability::Process);
+    // `std.process.run` continua proibido em `serve` por padrão; uma allowlist explícita
+    // (`TELVAX_TOOL_ALLOWLIST=cmd1,cmd2`) habilita ferramentas de agente com segurança (#708).
+    let tools_enabled = std::env::var("TELVAX_TOOL_ALLOWLIST")
+        .is_ok_and(|v| !v.trim().is_empty());
+    let allow = if tools_enabled {
+        opts.allow
+    } else {
+        opts.allow.without(telvax_runtime::Capability::Process)
+    };
     let max_depth = opts.max_depth;
     let interp = Interp::with_caps(program, opts.live, allow)
         .or_else(|e| failed(e.to_string()))?

@@ -384,6 +384,21 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
             ("tv_nt_clone", vec![ptr], vec![ptr]),
             ("tv_nt_drop", vec![ptr], vec![]),
             ("tv_nt_error", vec![ptr, usz], vec![usz]),
+            // Ponte C-ABI de std.text / std.db.sqlite para o backend nativo (#706/#709).
+            (
+                "tv_std_text",
+                vec![i32t, ptr, i64t, ptr, i64t, ptr, i64t, ptr, ptr],
+                vec![i32t],
+            ),
+            ("tv_std_matches", vec![ptr, i64t, ptr, i64t], vec![i32t]),
+            ("tv_std_to_int", vec![ptr, i64t], vec![i64t]),
+            ("tv_sqlite_open", vec![ptr, i64t], vec![i64t]),
+            ("tv_sqlite_exec", vec![i64t, ptr, i64t, ptr, i64t], vec![i64t]),
+            (
+                "tv_sqlite_query",
+                vec![i64t, ptr, i64t, ptr, i64t, ptr, ptr],
+                vec![i64t],
+            ),
         ];
         for (name, params, results) in abi {
             module.body().append_operation(func::func(
@@ -1855,6 +1870,157 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         }
     }
 
+    /// Baixa `std.text.*` e `std.db.sqlite.*` para a ponte C-ABI nativa (`runtime/src/native_std.rs`),
+    /// sem passar pelo interpretador (#706/#709). Devolve `None` para funções não suportadas.
+    fn std_native_call(
+        &self,
+        path: &[String],
+        e: &hir::Expr,
+        vals: &[Value<'c, 'b>],
+        blk: BlockRef<'c, 'b>,
+    ) -> Option<Out<'c, 'b>> {
+        let name = path.join("::");
+        let i32t = self.cx.i(32);
+        let i64t = self.cx.i(64);
+        let ptr = self.cx.ptr();
+        let zero64 = self.int_const(blk, i64t, 0);
+        let zero32 = self.int_const(blk, i32t, 0);
+        let one32 = self.int_const(blk, i32t, 1);
+        let empty = self.str_const(blk, "");
+
+        let text_op = match name.as_str() {
+            "std::text::replace_all" => Some(2i32),
+            "std::text::normalize" => Some(3),
+            "std::text::strip_accents" => Some(4),
+            "std::text::unescape_html" => Some(5),
+            "std::text::remove_emoji" => Some(6),
+            "std::text::clean_whitespace" => Some(7),
+            "std::text::lowercase" => Some(8),
+            "std::text::uppercase" => Some(9),
+            _ => None,
+        };
+        if let Some(op) = text_op {
+            let slots = self.new_slots(&[zero64, zero64]);
+            self.store_slots(blk, &slots, &[zero64, zero64]);
+            let mut args = vec![self.int_const(blk, i32t, op as i64)];
+            args.extend_from_slice(vals);
+            while args.len() < 8 {
+                args.push(empty[0]);
+                args.push(empty[1]);
+            }
+            args.push(slots[0].0);
+            args.push(slots[1].0);
+            let status = self.extern_call(blk, "tv_std_text", &args, &[i32t])[0];
+            let ok = self.push(
+                blk,
+                arith::cmpi(self.cx.ctx, CmpiPredicate::Eq, status, zero32, self.loc),
+            );
+            let fail = self.new_block(&[]);
+            self.trap(fail, "std.text native call failed\n");
+            let done = self.new_block(&[]);
+            blk.append_operation(cf::cond_br(self.cx.ctx, ok, &done, &fail, &[], &[], self.loc));
+            let p = self.push(done, llvm::load(self.cx.ctx, slots[0].0, ptr, self.loc, LoadStoreOptions::new()));
+            let n = self.push(done, llvm::load(self.cx.ctx, slots[1].0, i64t, self.loc, LoadStoreOptions::new()));
+            return Some(Ok((done, Flow::Value(vec![p, n]))));
+        }
+
+        match name.as_str() {
+            "std::text::matches" => {
+                let r = self.extern_call(blk, "tv_std_matches", vals, &[i32t])[0];
+                let one = self.int_const(blk, i32t, 1);
+                let cond = self.push(blk, arith::cmpi(self.cx.ctx, CmpiPredicate::Eq, r, one, self.loc));
+                Some(Ok((blk, Flow::Value(vec![cond]))))
+            }
+            "std::text::to_int" => {
+                let v = self.extern_call(blk, "tv_std_to_int", vals, &[i64t])[0];
+                let none = self.int_const(blk, i64t, i64::MIN);
+                let missing = self.push(blk, arith::cmpi(self.cx.ctx, CmpiPredicate::Eq, v, none, self.loc));
+                let some_b = self.new_block(&[]);
+                let none_b = self.new_block(&[]);
+                blk.append_operation(cf::cond_br(self.cx.ctx, missing, &none_b, &some_b, &[], &[], self.loc));
+                let good = self.int_const(some_b, i32t, 0);
+                let bad = self.int_const(none_b, i32t, 1);
+                let join = self.new_block(&[i32t, i64t, i64t]);
+                some_b.append_operation(cf::br(&join, &[good, v, zero64], self.loc));
+                none_b.append_operation(cf::br(&join, &[bad, zero64, zero64], self.loc));
+                let out = (0..3).map(|i| join.argument(i).unwrap().into()).collect();
+                Some(Ok((join, Flow::Value(out))))
+            }
+            "std::db::sqlite::open" | "std::db::sqlite::execute" | "std::db::sqlite::query" => {
+                let nargs = if name == "std::db::sqlite::open" { 2 } else { 4 };
+                if vals.len() != nargs && vals.len() != nargs + 2 {
+                    return Some(Err(self.unsupported(&format!("`{name}` arity"), &e.span)));
+                }
+                let handle = self.extern_call(blk, "tv_sqlite_open", &vals[..2], &[i64t])[0];
+                let neg = self.int_const(blk, i64t, -1);
+                let bad = self.push(blk, arith::cmpi(self.cx.ctx, CmpiPredicate::Eq, handle, neg, self.loc));
+                let err_b = self.new_block(&[]);
+                let ok_b = self.new_block(&[]);
+                blk.append_operation(cf::cond_br(self.cx.ctx, bad, &err_b, &ok_b, &[], &[], self.loc));
+                let tag_err = self.int_const(err_b, i32t, 1);
+                let msg = self.str_const(err_b, "cannot open SQLite database");
+                let err_vals = [tag_err, msg[0], msg[1]];
+                if name == "std::db::sqlite::open" {
+                    let join = self.new_block(&[i32t, i64t, i64t]);
+                    err_b.append_operation(cf::br(&join, &err_vals, self.loc));
+                    let tag_ok = self.int_const(ok_b, i32t, 0);
+                    let z = self.int_const(ok_b, i64t, 0);
+                    ok_b.append_operation(cf::br(&join, &[tag_ok, handle, z], self.loc));
+                    let out = (0..3).map(|i| join.argument(i).unwrap().into()).collect();
+                    return Some(Ok((join, Flow::Value(out))));
+                }
+                let (pj, pjl) = if vals.len() == nargs + 2 {
+                    (vals[nargs], vals[nargs + 1])
+                } else {
+                    let e = self.str_const(ok_b, "[]");
+                    (e[0], e[1])
+                };
+                let args = [handle, vals[2], vals[3], pj, pjl];
+                if name == "std::db::sqlite::execute" {
+                    let n = self.extern_call(ok_b, "tv_sqlite_exec", &args, &[i64t])[0];
+                    let bad_n = self.int_const(ok_b, i64t, -1);
+                    let failed = self.push(ok_b, arith::cmpi(self.cx.ctx, CmpiPredicate::Eq, n, bad_n, self.loc));
+                    let fail2 = self.new_block(&[]);
+                    let good2 = self.new_block(&[]);
+                    ok_b.append_operation(cf::cond_br(self.cx.ctx, failed, &fail2, &good2, &[], &[], self.loc));
+                    let join = self.new_block(&[i32t, i64t, i64t]);
+                    let tag_err2 = self.int_const(fail2, i32t, 1);
+                    let msg2 = self.str_const(fail2, "SQLite execute failed");
+                    fail2.append_operation(cf::br(&join, &[tag_err2, msg2[0], msg2[1]], self.loc));
+                    let tag_ok2 = self.int_const(good2, i32t, 0);
+                    let z = self.int_const(good2, i64t, 0);
+                    good2.append_operation(cf::br(&join, &[tag_ok2, n, z], self.loc));
+                    err_b.append_operation(cf::br(&join, &err_vals, self.loc));
+                    let out = (0..3).map(|i| join.argument(i).unwrap().into()).collect();
+                    return Some(Ok((join, Flow::Value(out))));
+                }
+                let qslots = self.new_slots(&[zero64, zero64]);
+                self.store_slots(ok_b, &qslots, &[zero64, zero64]);
+                let mut qargs = args.to_vec();
+                qargs.push(qslots[0].0);
+                qargs.push(qslots[1].0);
+                let n = self.extern_call(ok_b, "tv_sqlite_query", &qargs, &[i64t])[0];
+                let bad_n = self.int_const(ok_b, i64t, -1);
+                let failed = self.push(ok_b, arith::cmpi(self.cx.ctx, CmpiPredicate::Eq, n, bad_n, self.loc));
+                let fail2 = self.new_block(&[]);
+                let good2 = self.new_block(&[]);
+                ok_b.append_operation(cf::cond_br(self.cx.ctx, failed, &fail2, &good2, &[], &[], self.loc));
+                let join = self.new_block(&[i32t, i64t, i64t]);
+                let tag_err2 = self.int_const(fail2, i32t, 1);
+                let msg2 = self.str_const(fail2, "SQLite query failed");
+                fail2.append_operation(cf::br(&join, &[tag_err2, msg2[0], msg2[1]], self.loc));
+                let tag_ok2 = self.int_const(good2, i32t, 0);
+                let zp = self.push(good2, llvm::load(self.cx.ctx, qslots[0].0, ptr, self.loc, LoadStoreOptions::new()));
+                let zn = self.push(good2, llvm::load(self.cx.ctx, qslots[1].0, i64t, self.loc, LoadStoreOptions::new()));
+                good2.append_operation(cf::br(&join, &[tag_ok2, zp, zn], self.loc));
+                err_b.append_operation(cf::br(&join, &err_vals, self.loc));
+                let out = (0..3).map(|i| join.argument(i).unwrap().into()).collect();
+                Some(Ok((join, Flow::Value(out))))
+            }
+            _ => None,
+        }
+    }
+
     fn call(
         &mut self,
         e: &hir::Expr,
@@ -1913,6 +2079,12 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
                 Flow::Diverged => return Ok((cur, Flow::Diverged)),
                 Flow::Value(v) => vals.extend(v),
             }
+        }
+
+        if let ExprKind::Extern(path) = &callee.kind
+            && let Some(out) = self.std_native_call(path, e, &vals, cur)
+        {
+            return out;
         }
 
         match &callee.kind {
@@ -2475,6 +2647,30 @@ pub fn jit_call_with(
         engine.register_symbol(
             "tv_nt_error",
             addr(telvax_runtime::native_table::tv_nt_error as *const ()),
+        );
+        engine.register_symbol(
+            "tv_std_text",
+            addr(telvax_runtime::native_std::tv_std_text as *const ()),
+        );
+        engine.register_symbol(
+            "tv_std_matches",
+            addr(telvax_runtime::native_std::tv_std_matches as *const ()),
+        );
+        engine.register_symbol(
+            "tv_std_to_int",
+            addr(telvax_runtime::native_std::tv_std_to_int as *const ()),
+        );
+        engine.register_symbol(
+            "tv_sqlite_open",
+            addr(telvax_runtime::native_std::tv_sqlite_open as *const ()),
+        );
+        engine.register_symbol(
+            "tv_sqlite_exec",
+            addr(telvax_runtime::native_std::tv_sqlite_exec as *const ()),
+        );
+        engine.register_symbol(
+            "tv_sqlite_query",
+            addr(telvax_runtime::native_std::tv_sqlite_query as *const ()),
         );
         engine.register_symbol(
             "tv_native_enter",

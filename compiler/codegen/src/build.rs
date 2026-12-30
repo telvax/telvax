@@ -193,7 +193,7 @@ pub fn build_executable_with(
     // A table program references the runtime ABI. Link the static library so the executable has
     // no unresolved JIT-only symbols (#455).
     let bytes = std::fs::read(&obj).unwrap_or_default();
-    let needs_runtime = ["tv_nt_call", "tv_native_alloc"]
+    let needs_runtime = ["tv_nt_call", "tv_native_alloc", "tv_std_text", "tv_sqlite_open"]
         .iter()
         .any(|sym| bytes.windows(sym.len()).any(|w| w == sym.as_bytes()));
     if needs_runtime {

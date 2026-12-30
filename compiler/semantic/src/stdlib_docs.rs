@@ -2855,6 +2855,305 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.eval.latency(model: CausalLM, tokenizer: Tokenizer, prompts: List[Text], generate_opts: Map[Text, Float], warmup?: Int, runs?: Int) -> Result[LatencyReport, Text]",
         "Measures p50/p95 per-request latency, median TTFT and generated tokens/s over `warmup` + `runs` generations.",
     ),
+    f(
+        "std::text::unescape_html",
+        "std.text.unescape_html(text: Text) -> Text",
+        "Decodes HTML entities (`&amp;`, `&lt;`, `&quot;`, numeric decimal/hex and common Latin-1 names), as `html.unescape` does for social-media comments.",
+    ),
+    f(
+        "std::text::remove_emoji",
+        "std.text.remove_emoji(text: Text) -> Text",
+        "Removes emoji codepoints and their variation selectors, ZWJ, skin-tone and keycap extensions from the text.",
+    ),
+    f(
+        "std::tensor::sqrt",
+        "std.tensor.sqrt(t: Tensor[d, dims]) -> Tensor[d, dims]",
+        "Element-wise square root, in the accumulator precision of the input.",
+    ),
+    f(
+        "std::tensor::clip",
+        "std.tensor.clip(t: Tensor[d, dims], min: Float, max: Float) -> Tensor[d, dims]",
+        "Clamps every element between `min` and `max`.",
+    ),
+    f(
+        "std::tensor::cumsum",
+        "std.tensor.cumsum(t: Tensor[d, N]) -> Tensor[d, N]",
+        "Inclusive cumulative sum along a rank-1 tensor.",
+    ),
+    f(
+        "std::tensor::argsort",
+        "std.tensor.argsort(t: Tensor[d, N]) -> Tensor[i64, N]",
+        "Indices that sort a rank-1 tensor in ascending order; ties break by lowest index, as `np.argsort`.",
+    ),
+    f(
+        "std::tensor::argmin",
+        "std.tensor.argmin(t: Tensor[d, dims], axis?: Int, keepdims?: Bool) -> Int | Tensor[i64, dims]",
+        "Index of the minimum value along `axis` (or of the whole tensor), with `axis` negative counting from the end.",
+    ),
+    f(
+        "std::tensor::searchsorted",
+        "std.tensor.searchsorted(edges: Tensor[d, E], values: Tensor[d, V], side?: Text) -> Tensor[i64, V]",
+        "Insertion indices for `values` in the sorted `edges`, with `side` `\"right\"` (default) or `\"left\"`, as `np.searchsorted`.",
+    ),
+    f(
+        "std::tensor::bincount",
+        "std.tensor.bincount(t: Tensor[d, N], minlength?: Int) -> Tensor[f64, M]",
+        "Counts of each non-negative integer in `t`, with at least `minlength` bins, as `np.bincount`.",
+    ),
+    f(
+        "std::tensor::quantile",
+        "std.tensor.quantile(t: Tensor[d, N], q: Float) -> Float",
+        "Linear-interpolated `q`-quantile (`0 <= q <= 1`) of the non-NaN values of a rank-1 tensor, as `np.quantile`.",
+    ),
+    f(
+        "std::tensor::unique_counts",
+        "std.tensor.unique_counts(t: Tensor[d, N]) -> (Tensor[f64, K], Tensor[f64, K])",
+        "Sorted distinct values and their counts, ignoring NaN, as `np.unique(..., return_counts=True)`.",
+    ),
+    f(
+        "std::tensor::pairwise_distances",
+        "std.tensor.pairwise_distances(t: Tensor[d, N, D]) -> Tensor[f64, N, N]",
+        "Euclidean distances between every pair of rows via `||x_i||² + ||x_j||² - 2 x_i·x_j`.",
+    ),
+    f(
+        "std::tensor::from_vec_dyn",
+        "std.tensor.from_vec_dyn(xs: List[Float]) -> Tensor[f64, N]",
+        "A rank-1 `f64` tensor whose length is inferred at runtime, without a static dimension annotation.",
+    ),
+    f(
+        "std::tensor::reshape_as",
+        "std.tensor.reshape_as(t: Tensor[d, dims], shape: List[Int]) -> Tensor[d, dims]",
+        "Reinterprets the buffer of `t` with a runtime `shape` that has the same number of elements.",
+    ),
+    f(
+        "std::tensor::load_npy",
+        "std.tensor.load_npy(path: Text) -> Tensor[f64, dims]",
+        "Reads a C-order NumPy `.npy` v1/v2/v3 array (`<f8`, `<f4`, `<i8`, `<i4`) into an `f64` tensor with the shape from its header.",
+    ),
+    f(
+        "std::tensor::save_npy",
+        "std.tensor.save_npy(path: Text, t: Tensor[d, dims]) -> ()",
+        "Writes an `f64` tensor as a C-order `.npy` v1.0 file with `<f8` elements.",
+    ),
+    f(
+        "std::ml::medoid",
+        "std.ml.medoid(points: Tensor[f64, N, D], weights: Tensor[f64, N]) -> List[Float]",
+        "The point minimizing `sum_j weights[j] * ||points[i] - points[j]||`, computed in a fused `O(N² D)` kernel with `O(N)` scratch using the symmetry of Euclidean distance.",
+    ),
+    f(
+        "std::ml::kmeans",
+        "std.ml.kmeans(x: Tensor[f64, N, D], k: Int, seed?: Int, n_init?: Int) -> (Tensor[i64, N], Tensor[f64, k, D], Float)",
+        "K-means with k-means++ seeding compatible with `np.random.RandomState(seed)` and Lloyd iterations: gives `(labels, centers, inertia)`. `seed` defaults to 42 and `n_init` to 1.",
+    ),
+    f(
+        "std::ml::kmeans_probabilities",
+        "std.ml.kmeans_probabilities(x: Tensor[f64, N, D], centers: Tensor[f64, k, D], labels: Tensor[i64, N]) -> List[Float]",
+        "Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist`, as `KMeansWrapper.fit` in `co044-topic-modeling` computes it.",
+    ),
+    f(
+        "std::ml::silhouette_score",
+        "std.ml.silhouette_score(x: Tensor[f64, N, D], labels: Tensor[i64, N]) -> Float",
+        "Mean silhouette coefficient over Euclidean distances. Returns `-1` when there is only one cluster or one point per cluster, as `safe_silhouette` does.",
+    ),
+    f(
+        "std::ml::silhouette_precomputed",
+        "std.ml.silhouette_precomputed(distances: Tensor[f64, N, N], labels: Tensor[i64, N]) -> Float",
+        "Mean silhouette coefficient over an already computed `[N, N]` distance matrix, so selecting `k` reuses the distances.",
+    ),
+    f(
+        "std::tokenize::encode_batch",
+        "std.tokenize.encode_batch(tokenizer: Tokenizer, texts: List[Text], max_length: Int, pad_to_max?: Bool) -> (Tensor[i64, N, L], Tensor[i64, N, L])",
+        "Batch tokenization with truncation and right padding that gives `(input_ids, attention_mask)` as dynamic `Tensor[i64, N, L]` ready for `std.onnx.from_tensor`.",
+    ),
+    f(
+        "std::gcp::access_token",
+        "std.gcp.access_token(scopes: List[Text], credentials_path?: Text) -> Result[Text, Text]",
+        "Application Default Credentials token: `GOOGLE_OAUTH_ACCESS_TOKEN`/`ACCESS_TOKEN`, a service-account JSON (RS256 JWT exchange), or the GCP metadata server. Without an explicit path it follows the ADC chain, including Workload Identity in Cloud Run.",
+    ),
+    f(
+        "std::gcp::gcs_read",
+        "std.gcp.gcs_read(bucket: Text, object: Text, token?: Text) -> Result[Bytes, Text]",
+        "Reads an object from Google Cloud Storage over REST; `token` defaults to ADC.",
+    ),
+    f(
+        "std::gcp::gcs_write",
+        "std.gcp.gcs_write(bucket: Text, object: Text, data: Text | Bytes, token?: Text) -> Result[(), Text]",
+        "Uploads an object to Google Cloud Storage with `uploadType=media`; `token` defaults to ADC.",
+    ),
+    f(
+        "std::gcp::bigquery_query",
+        "std.gcp.bigquery_query(project: Text, query: Text, token?: Text) -> Result[Text, Text]",
+        "Runs a Standard SQL query through the BigQuery REST API and returns the JSON reply as `Text` (parse it with `std.json.parse`); `token` defaults to ADC.",
+    ),
+
+    f(
+        "std::table::read_json",
+        "std.table.read_json(path: Text, multiline?: Bool) -> Table[Row]",
+        "Reads newline-delimited JSON, a JSON array of objects, or a directory of JSON files (Spark `multiline=True`) into the declared `Table[Row]`. `multiline=true` parses each file as a complete JSON document first.",
+    ),
+
+    f(
+        "std::gcp::bigquery_load",
+        "std.gcp.bigquery_load(project: Text, dataset: Text, table: Text, source_uri: Text, token?: Text) -> Result[Text, Text]",
+        "Submits a BigQuery load job (PARQUET or CSV from `gs://`) with `WRITE_TRUNCATE` and `CREATE_NEVER`, returning the job JSON as Text; `token` defaults to ADC. Override the endpoint with `TELVAX_BQ_ENDPOINT` for emulators.",
+    ),
+    f(
+        "std::gcp::gcs_list",
+        "std.gcp.gcs_list(bucket: Text, prefix?: Text, token?: Text) -> Result[Text, Text]",
+        "Lists objects in a GCS bucket, returning the JSON reply as Text; `token` defaults to ADC. Override with `TELVAX_GCS_ENDPOINT`.",
+    ),
+    f(
+        "std::gcp::gcs_copy",
+        "std.gcp.gcs_copy(src_bucket: Text, src_object: Text, dst_bucket: Text, dst_object: Text, token?: Text) -> Result[(), Text]",
+        "Copies an object between GCS buckets.",
+    ),
+    f(
+        "std::gcp::gcs_delete",
+        "std.gcp.gcs_delete(bucket: Text, object: Text, token?: Text) -> Result[(), Text]",
+        "Deletes an object from GCS.",
+    ),
+    f(
+        "std::gcp::secret_access",
+        "std.gcp.secret_access(project: Text, secret: Text, version?: Text | Int, token?: Text) -> Result[Text, Text]",
+        "Reads and base64-decodes a Secret Manager secret version (`latest` by default). Override with `TELVAX_SM_ENDPOINT`.",
+    ),
+    f(
+        "std::gcp::pubsub_publish",
+        "std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> Result[Text, Text]",
+        "Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.",
+    ),
+
+    f(
+        "std::db::sqlite::query",
+        "std.db.sqlite.query(path: Text, sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Text, Text]",
+        "Runs a read-only SQL statement on a local SQLite database and returns the rows as a JSON array as `Text`. Available in builds with the `live` feature (#709).",
+    ),
+    f(
+        "std::db::sqlite::execute",
+        "std.db.sqlite.execute(path: Text, sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Int, Text]",
+        "Runs an INSERT/UPDATE/DELETE on a local SQLite database and returns the number of affected rows. Available in builds with the `live` feature (#709).",
+    ),
+
+    f(
+        "std::db::sqlite::open",
+        "std.db.sqlite.open(path: Text) -> Result[SqliteDb, Text]",
+        "Opens a persistent local SQLite connection (reused across statements, WAL supported). Available in builds with the `live` feature (#709).",
+    ),
+
+    f(
+        "std::text::to_int",
+        "std.text.to_int(text: Text) -> Int?",
+        "Parses the trimmed text as a 64-bit integer, returning `None` when it is not a number.",
+    ),
+    f(
+        "std::text::to_float",
+        "std.text.to_float(text: Text) -> Float?",
+        "Parses the trimmed text as a floating-point number, returning `None` when it is not a number.",
+    ),
+    f(
+        "std::crypto::rsa_sign_jwt",
+        "std.crypto.rsa_sign_jwt(private_key_pem: Text, header_json: Text, claims_json: Text) -> Result[Text, Text]",
+        "Signs a JWT with RS256 (PKCS#1 v1.5, SHA-256) using a PKCS#8 PEM private key and returns the compact base64url `header.claims.signature` token (SharePoint Graph / OIDC client assertions).",
+    ),
+
+    f(
+        "std::ml::cfa_loadings",
+        "std.ml.cfa_loadings(x: Tensor[f64, N, D], names: List[Text], spec: Text) -> (Tensor[f64, D, F], List[Text])",
+        "Confirmatory Factor Analysis (SEM/AFC) by maximum likelihood, compatible with `semopy.Model(\"f =~ x1 + x2 + ...\").fit(df)`: the first loading of each factor is fixed to 1, factor variances/covariances and residual variances are free. Returns `(loadings, factor_names)`; normalize with `abs(loadings) / sum(abs(loadings))` as `ad012` does.",
+    ),
+
+    f(
+        "std::tensor::from_table",
+        "std.tensor.from_table(t: Table) -> Tensor[f64, N, D]",
+        "Converts the numeric columns of a `Table` into an `[N, D]` f64 tensor (e.g. feeding `std.ml.cfa_loadings`).",
+    ),
+
+    f(
+        "std::docker::ping",
+        "std.docker.ping() -> Result[Text, Text]",
+        "Native Docker Engine API client (Unix socket or `TELVAX_DOCKER_HOST`), no CLI or Python SDK (#710).",
+    ),
+    f(
+        "std::docker::version",
+        "std.docker.version() -> Result[Text, Text]",
+        "Returns the Engine version JSON as Text.",
+    ),
+    f(
+        "std::docker::images_list",
+        "std.docker.images_list() -> Result[Text, Text]",
+        "Lists local images as JSON Text.",
+    ),
+    f(
+        "std::docker::containers_list",
+        "std.docker.containers_list(all?: Bool) -> Result[Text, Text]",
+        "Lists containers as JSON Text.",
+    ),
+    f(
+        "std::docker::container_create",
+        "std.docker.container_create(image: Text, cmd: List[Text], env?: List[Text]) -> Result[Text, Text]",
+        "Creates a container over the Engine API, returning its JSON with the id.",
+    ),
+    f(
+        "std::docker::container_start",
+        "std.docker.container_start(id: Text) -> Result[Text, Text]",
+        "Starts a container.",
+    ),
+    f(
+        "std::docker::container_wait",
+        "std.docker.container_wait(id: Text) -> Result[Text, Text]",
+        "Waits for a container and returns its exit status JSON.",
+    ),
+    f(
+        "std::docker::container_remove",
+        "std.docker.container_remove(id: Text) -> Result[Text, Text]",
+        "Force-removes a container.",
+    ),
+    f(
+        "std::docker::container_logs",
+        "std.docker.container_logs(id: Text) -> Result[Text, Text]",
+        "Reads container stdout/stderr logs.",
+    ),
+    f(
+        "std::terraform::version",
+        "std.terraform.version() -> Result[Text, Text]",
+        "Runs `terraform version -json` natively, no Python wrapper (#710).",
+    ),
+    f(
+        "std::terraform::init",
+        "std.terraform.init(dir: Text) -> Result[Text, Text]",
+        "Runs `terraform init` in `dir`.",
+    ),
+    f(
+        "std::terraform::plan",
+        "std.terraform.plan(dir: Text, vars_json?: Text) -> Result[Text, Text]",
+        "Runs `terraform plan -json` and returns the machine-readable plan as Text.",
+    ),
+    f(
+        "std::terraform::apply",
+        "std.terraform.apply(dir: Text, vars_json?: Text) -> Result[Text, Text]",
+        "Runs `terraform apply -json -auto-approve`.",
+    ),
+    f(
+        "std::terraform::destroy",
+        "std.terraform.destroy(dir: Text, vars_json?: Text) -> Result[Text, Text]",
+        "Runs `terraform destroy -json -auto-approve`.",
+    ),
+    f(
+        "std::terraform::output",
+        "std.terraform.output(dir: Text) -> Result[Text, Text]",
+        "Runs `terraform output -json`.",
+    ),
+    f(
+        "std::terraform::state",
+        "std.terraform.state(dir: Text) -> Result[Text, Text]",
+        "Runs `terraform state pull`.",
+    ),
+    f(
+        "std::terraform::plan_summary",
+        "std.terraform.plan_summary(plan_json: Text) -> Result[Text, Text]",
+        "Summarizes a `terraform plan -json` into `{\"add\":n,\"change\":n,\"remove\":n}` as Text.",
+    ),
+
 ];
 
 /// What a type of `std` is.
@@ -2998,6 +3297,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::http::Sink",
         "What the producer of `Response.events` receives. `send(data)` writes one event, `event(name, data)` a named one and `comment(text)` a comment.",
+    ),
+    (
+        "std::db::sqlite::SqliteDb",
+        "A persistent connection opened by `std.db.sqlite.open(path)`.",
     ),
     (
         "std::db::postgres::PostgresClient",
@@ -4420,6 +4723,18 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "The size of the file in bytes.",
     ),
     (
+        "SqliteDb",
+        "execute",
+        "(sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Int, Text]",
+        "Runs an INSERT/UPDATE/DELETE (or a multi-statement script without params) on the persistent connection.",
+    ),
+    (
+        "SqliteDb",
+        "query",
+        "(sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Text, Text]",
+        "Runs a SELECT on the persistent connection and returns rows as a JSON array as Text.",
+    ),
+    (
         "PostgresClient",
         "execute",
         "(sql: Text, params) -> Result[Int, Text]",
@@ -4461,6 +4776,31 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "() -> List",
         "On a query: runs the search. The rows have `id`, `text` and `score`, the most similar first.",
     ),
+    (
+        "OpenAIClient",
+        "with_tools",
+        "(tools: List[Text]) -> OpenAIClient",
+        "Sets JSON tool/function schemas to send in the `tools` field of `/chat/completions`.",
+    ),
+    (
+        "OpenAIClient",
+        "tool_choice",
+        "(choice: Text) -> OpenAIClient",
+        "Sets `tool_choice` (`\"auto\"`, `\"none\"`, `\"required\"` or a tool name).",
+    ),
+    (
+        "OpenAIClient",
+        "response_format",
+        "(format: Text) -> OpenAIClient",
+        "Sets `response_format` as a JSON object (e.g. `{\"type\":\"json_object\"}` or a `json_schema` object).",
+    ),
+    (
+        "LlmReply",
+        "tool_calls",
+        "() -> List[Text]",
+        "Tool calls returned by the provider as JSON objects with `id`, `type` and `function.name`/`function.arguments`; empty when the model did not call a tool.",
+    ),
+
 ];
 
 /// What the built-in methods do: (type, method, summary). The signatures are in `stdlib.rs`.

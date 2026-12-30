@@ -612,6 +612,13 @@ fn want_float_tensor(v: &Value) -> Result<&Arc<TensorVal>, RuntimeError> {
     }
 }
 
+fn want_str(v: &Value) -> Result<Arc<str>, RuntimeError> {
+    match v {
+        Value::Str(s) => Ok(s.clone()),
+        other => err(format!("expected Text, found {}", other.type_name())),
+    }
+}
+
 fn want_float_scalar(v: &Value) -> Result<f64, RuntimeError> {
     match v {
         Value::Float(x) => Ok(*x),
@@ -776,9 +783,25 @@ fn zip(
     let shape = broadcast_shape(path, &a.shape, &b.shape)?;
     let out_dtype = promote(path, a, b)?;
     let acc = out_dtype.acc();
-    let x = AccBuf::from_tensor(a, acc).gather(&shape, &a.shape);
-    let y = AccBuf::from_tensor(b, acc).gather(&shape, &b.shape);
-    Ok(x.zip(y, f32_fn, f64_fn).into_value(shape, out_dtype))
+    let sa = broadcast_strides(&shape, &a.shape);
+    let sb = broadcast_strides(&shape, &b.shape);
+    let n: usize = shape.iter().product();
+    let x = AccBuf::from_tensor(a, acc);
+    let y = AccBuf::from_tensor(b, acc);
+    let out = match (x, y) {
+        (AccBuf::F32(x), AccBuf::F32(y)) => AccBuf::F32(
+            (0..n)
+                .map(|i| f32_fn(x[flat_at(i, &shape, &sa)], y[flat_at(i, &shape, &sb)]))
+                .collect(),
+        ),
+        (AccBuf::F64(x), AccBuf::F64(y)) => AccBuf::F64(
+            (0..n)
+                .map(|i| f64_fn(x[flat_at(i, &shape, &sa)], y[flat_at(i, &shape, &sb)]))
+                .collect(),
+        ),
+        _ => unreachable!("promote/acc guarantee matching accumulator buffers"),
+    };
+    Ok(out.into_value(shape, out_dtype))
 }
 
 /// Gathers a boolean mask broadcast into `target`'s shape.
@@ -1292,6 +1315,283 @@ pub(crate) fn call(
         "cos" => map(want_float_tensor(&args[0])?, f32::cos, f64::cos),
         "ln" => map(want_float_tensor(&args[0])?, f32::ln, f64::ln),
         "exp" => map(want_float_tensor(&args[0])?, f32::exp, f64::exp),
+        "sqrt" => map(want_float_tensor(&args[0])?, f32::sqrt, f64::sqrt),
+        "clip" => {
+            let a = want_float_tensor(&args[0])?;
+            let lo = want_float_scalar(&args[1])?;
+            let hi = want_float_scalar(&args[2])?;
+            let dtype = DType::from_tensor(a)?;
+            let acc = AccBuf::from_tensor(a, dtype.acc());
+            let out = acc.map(|x| x.clamp(lo as f32, hi as f32), |x| x.clamp(lo, hi));
+            Ok(out.into_value(a.shape.clone(), dtype))
+        }
+        "cumsum" => {
+            let a = want_float_tensor(&args[0])?;
+            if a.shape.len() != 1 {
+                return err(format!("{path}: cumsum needs a rank-1 tensor, found {}", shape_str(&a.shape)));
+            }
+            let dtype = DType::from_tensor(a)?;
+            let acc = AccBuf::from_tensor(a, dtype.acc());
+            let out = match acc {
+                AccBuf::F32(v) => {
+                    let mut s = 0.0_f32;
+                    AccBuf::F32(v.into_iter().map(|x| { s += x; s }).collect())
+                }
+                AccBuf::F64(v) => {
+                    let mut s = 0.0_f64;
+                    AccBuf::F64(v.into_iter().map(|x| { s += x; s }).collect())
+                }
+            };
+            Ok(out.into_value(a.shape.clone(), dtype))
+        }
+        "argsort" => {
+            let a = want_float_tensor(&args[0])?;
+            if a.shape.len() != 1 {
+                return err(format!("{path}: argsort needs a rank-1 tensor, found {}", shape_str(&a.shape)));
+            }
+            let vals = a.to_f64_vec();
+            let mut idx: Vec<usize> = (0..vals.len()).collect();
+            idx.sort_by(|&i, &j| {
+                vals[i]
+                    .partial_cmp(&vals[j])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| i.cmp(&j))
+            });
+            Ok(Value::Tensor(Arc::new(TensorVal::from_i64(
+                vec![vals.len()],
+                idx.into_iter().map(|i| i as i64).collect(),
+            ))))
+        }
+        "argmin" => {
+            let a = want_tensor(&args[0])?;
+            let axis = optional_int(args.get(1), path, "axis")?;
+            let keepdims = optional_bool(args.get(2), path, "keepdims")?;
+            let norm_axis = axis
+                .map(|x| normalize_axis(path, x, a.shape.len()))
+                .transpose()?;
+            let (out_shape, out): (Vec<usize>, Vec<i64>) =
+                match AccBuf::from_tensor(a, DType::from_tensor(a)?.acc()) {
+                    AccBuf::F32(_) => {
+                        let acc = AccBuf::from_tensor(a, DType::F32);
+                        acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                            let mut best = 0;
+                            let mut val = f32::INFINITY;
+                            for p in 0..len {
+                                let v = get(p).1;
+                                if v < val || (p == 0 && val.is_nan()) {
+                                    val = v;
+                                    best = p;
+                                }
+                            }
+                            best as i64
+                        })
+                    }
+                    AccBuf::F64(_) => {
+                        let acc = AccBuf::from_tensor(a, DType::F64);
+                        acc.axis_reduce(&a.shape, norm_axis, keepdims, |len, get| {
+                            let mut best = 0;
+                            let mut val = f64::INFINITY;
+                            for p in 0..len {
+                                let v = get(p).1;
+                                if v < val || (p == 0 && val.is_nan()) {
+                                    val = v;
+                                    best = p;
+                                }
+                            }
+                            best as i64
+                        })
+                    }
+                };
+            if out_shape.is_empty() {
+                Ok(Value::Int(out[0]))
+            } else {
+                Ok(Value::Tensor(Arc::new(TensorVal::from_i64(out_shape, out))))
+            }
+        }
+        "searchsorted" => {
+            let edges = want_float_tensor(&args[0])?;
+            let values = want_float_tensor(&args[1])?;
+            if edges.shape.len() != 1 || values.shape.len() != 1 {
+                return err(format!(
+                    "{path}: searchsorted needs rank-1 edges and values, found {} and {}",
+                    shape_str(&edges.shape),
+                    shape_str(&values.shape)
+                ));
+            }
+            let side = match args.get(2) {
+                None => "right",
+                Some(Value::Str(t)) => &**t,
+                Some(other) => return err(format!("{path}: side must be \"left\" or \"right\", found {}", other.type_name())),
+            };
+            if side != "left" && side != "right" {
+                return err(format!("{path}: side must be \"left\" or \"right\", found `{side}`"));
+            }
+            let e = edges.to_f64_vec();
+            let right = side == "right";
+            let out: Vec<i64> = values
+                .to_f64_vec()
+                .iter()
+                .map(|&v| {
+                    let mut lo = 0usize;
+                    let mut hi = e.len();
+                    while lo < hi {
+                        let mid = (lo + hi) / 2;
+                        if right && e[mid] <= v || !right && e[mid] < v {
+                            lo = mid + 1;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    lo as i64
+                })
+                .collect();
+            Ok(Value::Tensor(Arc::new(TensorVal::from_i64(
+                vec![out.len()],
+                out,
+            ))))
+        }
+        "bincount" => {
+            let a = want_tensor(&args[0])?;
+            let minlength = optional_int(args.get(1), path, "minlength")?.unwrap_or(0);
+            if minlength < 0 {
+                return err(format!("{path}: minlength must be non-negative"));
+            }
+            let data = AccBuf::from_tensor(a, DType::F64);
+            let xs = match data {
+                AccBuf::F64(v) => v,
+                AccBuf::F32(v) => v.into_iter().map(f64::from).collect(),
+            };
+            let mut counts = vec![0.0_f64; minlength as usize];
+            for x in xs {
+                if !x.is_finite() || x < 0.0 || x.fract() != 0.0 {
+                    return err(format!("{path}: bincount needs non-negative integers, found {x}"));
+                }
+                let i = x as usize;
+                if i >= counts.len() {
+                    counts.resize(i + 1, 0.0);
+                }
+                counts[i] += 1.0;
+            }
+            Ok(Value::Tensor(Arc::new(TensorVal::from_f64(
+                vec![counts.len()],
+                counts,
+            ))))
+        }
+        "quantile" => {
+            let a = want_float_tensor(&args[0])?;
+            let q = want_float_scalar(&args[1])?;
+            if !(0.0..=1.0).contains(&q) {
+                return err(format!("{path}: q must be in [0, 1], found {q}"));
+            }
+            let mut v = a.to_f64_vec();
+            v.retain(|x| !x.is_nan());
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            if v.is_empty() {
+                return Ok(Value::Float(f64::NAN));
+            }
+            let pos = q * (v.len() - 1) as f64;
+            let lo = pos.floor() as usize;
+            let hi = pos.ceil() as usize;
+            let frac = pos - lo as f64;
+            Ok(Value::Float(v[lo] + (v[hi] - v[lo]) * frac))
+        }
+        "unique_counts" => {
+            let a = want_tensor(&args[0])?;
+            let data = AccBuf::from_tensor(a, DType::F64);
+            let mut v = match data {
+                AccBuf::F64(v) => v,
+                AccBuf::F32(v) => v.into_iter().map(f64::from).collect(),
+            };
+            v.retain(|x| !x.is_nan());
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mut vals: Vec<f64> = Vec::new();
+            let mut counts: Vec<f64> = Vec::new();
+            for x in v {
+                if vals.last().is_some_and(|last| *last == x) {
+                    if let Some(c) = counts.last_mut() {
+                        *c += 1.0;
+                    }
+                } else {
+                    vals.push(x);
+                    counts.push(1.0);
+                }
+            }
+            Ok(Value::Tuple(Arc::new(vec![
+                Value::Tensor(Arc::new(TensorVal::from_f64(vec![vals.len()], vals))),
+                Value::Tensor(Arc::new(TensorVal::from_f64(vec![counts.len()], counts))),
+            ])))
+        }
+        "from_vec_dyn" => {
+            let Value::Vec(items) = &args[0] else {
+                return err(format!("{path}: needs a list of numbers"));
+            };
+            let data: Vec<f64> = items
+                .snapshot()
+                .iter()
+                .map(|v| match v {
+                    Value::Float(x) => Ok(*x),
+                    Value::Int(i) => Ok(*i as f64),
+                    other => err(format!("{path}: needs numbers, found {}", other.type_name())),
+                })
+                .collect::<Result<_, _>>()?;
+            let n = data.len();
+            Ok(Value::Tensor(Arc::new(TensorVal::from_f64(vec![n], data))))
+        }
+        "reshape_as" => {
+            let t = want_tensor(&args[0])?;
+            let Value::Vec(dims) = &args[1] else {
+                return err(format!("{path}: shape must be a list of integers"));
+            };
+            let mut shape = Vec::new();
+            for d in dims.snapshot() {
+                let n = match d {
+                    Value::Int(i) if i >= 0 => i as usize,
+                    Value::Float(x) if x >= 0.0 && x.fract() == 0.0 => x as usize,
+                    other => {
+                        return err(format!(
+                            "{path}: shape must be a list of integers, found {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                shape.push(n);
+            }
+            let n: usize = shape.iter().product();
+            if n != t.len() {
+                return err(format!(
+                    "{path}: cannot reshape {} elements into {}",
+                    t.len(),
+                    shape_str(&shape)
+                ));
+            }
+            Ok(Value::Tensor(Arc::new(TensorVal {
+                shape,
+                array: t.array.clone(),
+                half: t.half,
+            })))
+        }
+        "load_npy" => {
+            let path = want_str(&args[0])?;
+            load_npy(&path)
+        }
+        "save_npy" => {
+            let path = want_str(&args[0])?;
+            let t = want_tensor(&args[1])?;
+            save_npy(&path, t)
+        }
+        "pairwise_distances" => {
+            let a = want_float_tensor(&args[0])?;
+            if a.shape.len() != 2 {
+                return err(format!(
+                    "{path}: needs a rank-2 tensor [N, D], found {}",
+                    shape_str(&a.shape)
+                ));
+            }
+            let (n, d) = (a.shape[0], a.shape[1]);
+            let out = crate::ml::pairwise_euclidean(&a.to_f64_vec(), n, d);
+            Ok(Value::Tensor(Arc::new(TensorVal::from_f64(vec![n, n], out))))
+        }
+
         "asin" => map(want_float_tensor(&args[0])?, f32::asin, f64::asin),
         "acos" => map(want_float_tensor(&args[0])?, f32::acos, f64::acos),
         "atan" => map(want_float_tensor(&args[0])?, f32::atan, f64::atan),
@@ -2335,6 +2635,133 @@ fn on_gpu(_: &str, _: &[Value], _: telvax_hir::Quantization) -> Option<Res> {
     Some(err(
         "this build has no GPU support (rebuild with the `gpu` feature)",
     ))
+}
+
+/// Read a NumPy `.npy` v1/v2/v3 array into an `f64` tensor (C order).
+fn load_npy(path: &str) -> Res {
+    let raw = std::fs::read(path).map_err(|e| RuntimeError::new(format!("cannot read {path}: {e}")))?;
+    if raw.len() < 10 || &raw[..6] != b"\x93NUMPY" {
+        return err(format!("{path}: not a .npy file"));
+    }
+    let (major, hlen, hstart) = match raw[6] {
+        1 => (1u8, u16::from_le_bytes([raw[8], raw[9]]) as usize, 10usize),
+        2 | 3 => (raw[6], u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize, 12usize),
+        v => return err(format!("{path}: unsupported .npy version {v}")),
+    };
+    let _ = major;
+    let hend = hstart
+        .checked_add(hlen)
+        .ok_or_else(|| RuntimeError::new(format!("{path}: corrupted .npy header")))?;
+    if hend > raw.len() {
+        return err(format!("{path}: truncated .npy header"));
+    }
+    let header = std::str::from_utf8(&raw[hstart..hend])
+        .map_err(|e| RuntimeError::new(format!("{path}: invalid .npy header: {e}")))?;
+    let field = |key: &str| -> Option<&str> {
+        let needle = format!("'{key}':");
+        let rest = header.find(&needle).map(|i| &header[i + needle.len()..])?;
+        let rest = rest.trim_start();
+        if key == "descr" || key == "fortran_order" {
+            if key == "descr" {
+                let start = rest.find('\'')?;
+                let end = rest[start + 1..].find('\'')?;
+                Some(&rest[start + 1..start + 1 + end])
+            } else {
+                Some(rest.split(|c: char| c == ',' || c == '}').next()?.trim())
+            }
+        } else {
+            let open = rest.find('(')?;
+            let close = rest.find(')')?;
+            Some(&rest[open + 1..close])
+        }
+    };
+    let descr = field("descr").unwrap_or("<f8");
+    let fortran = field("fortran_order").unwrap_or("False") == "True";
+    if fortran {
+        return err(format!("{path}: Fortran-ordered .npy arrays are not supported"));
+    }
+    let shape: Vec<usize> = match field("shape").unwrap_or("") {
+        "" => Vec::new(),
+        s => s
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| p.parse::<usize>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| RuntimeError::new(format!("{path}: invalid .npy shape: {e}")))?,
+    };
+    let n: usize = shape.iter().product();
+    let bytes = &raw[hend..];
+    let mut data = Vec::with_capacity(n);
+    match descr {
+        "<f8" | "=f8" | "|f8" | "f8" => {
+            if bytes.len() < n * 8 {
+                return err(format!("{path}: truncated .npy data"));
+            }
+            for chunk in bytes[..n * 8].chunks_exact(8) {
+                data.push(f64::from_le_bytes(chunk.try_into().unwrap()));
+            }
+        }
+        "<f4" | "=f4" | "f4" => {
+            if bytes.len() < n * 4 {
+                return err(format!("{path}: truncated .npy data"));
+            }
+            for chunk in bytes[..n * 4].chunks_exact(4) {
+                data.push(f64::from(f32::from_le_bytes(chunk.try_into().unwrap())));
+            }
+        }
+        "<i8" | "=i8" | "i8" => {
+            if bytes.len() < n * 8 {
+                return err(format!("{path}: truncated .npy data"));
+            }
+            for chunk in bytes[..n * 8].chunks_exact(8) {
+                data.push(i64::from_le_bytes(chunk.try_into().unwrap()) as f64);
+            }
+        }
+        "<i4" | "=i4" | "i4" => {
+            if bytes.len() < n * 4 {
+                return err(format!("{path}: truncated .npy data"));
+            }
+            for chunk in bytes[..n * 4].chunks_exact(4) {
+                data.push(i32::from_le_bytes(chunk.try_into().unwrap()) as f64);
+            }
+        }
+        other => return err(format!("{path}: unsupported .npy dtype `{other}`")),
+    }
+    Ok(Value::Tensor(Arc::new(TensorVal::from_f64(shape, data))))
+}
+
+/// Write an `f64` tensor as a NumPy `.npy` v1.0 file (C order, `<f8`).
+fn save_npy(path: &str, t: &TensorVal) -> Res {
+    let shape: Vec<usize> = t.shape.clone();
+    let data = t.to_f64_vec();
+    let shape_str = if shape.is_empty() {
+        "()".to_string()
+    } else if shape.len() == 1 {
+        format!("({},)", shape[0])
+    } else {
+        format!(
+            "({})",
+            shape
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let mut header = format!("{{'descr': '<f8', 'fortran_order': False, 'shape': {shape_str}, }}");
+    let pad = (64 - (10 + header.len() + 1) % 64) % 64;
+    header.push_str(&" ".repeat(pad));
+    header.push('\n');
+    let mut out = Vec::with_capacity(10 + header.len() + data.len() * 8);
+    out.extend_from_slice(b"\x93NUMPY\x01\x00");
+    out.extend_from_slice(&(header.len() as u16).to_le_bytes());
+    out.extend_from_slice(header.as_bytes());
+    for v in data {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(path, out).map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
+    Ok(Value::Unit)
 }
 
 /// Seeded sampling entry point for the native Transformer (`std.transformer.generate`).

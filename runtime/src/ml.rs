@@ -1158,12 +1158,448 @@ fn grow_forest(args: &[Value]) -> Result<Value, RuntimeError> {
     ))
 }
 
+/// MT19937 compatível com `numpy.random.RandomState(seed)` (usado pelo `KMeans(random_state=42)`
+/// do scikit-learn para k-means++). Reproduzir a sequência exata permite paridade de `best_k`.
+struct Mt19937 {
+    mt: [u32; 624],
+    idx: usize,
+}
+
+impl Mt19937 {
+    fn new(seed: u32) -> Self {
+        let mut s = Self { mt: [0; 624], idx: 624 };
+        s.mt[0] = seed;
+        for i in 1..624 {
+            s.mt[i] = 1812433253u32
+                .wrapping_mul(s.mt[i - 1] ^ (s.mt[i - 1] >> 30))
+                .wrapping_add(i as u32);
+        }
+        s
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        if self.idx >= 624 {
+            for i in 0..624 {
+                let y = (self.mt[i] & 0x8000_0000) | (self.mt[(i + 1) % 624] & 0x7FFF_FFFF);
+                self.mt[i] = self.mt[(i + 397) % 624] ^ (y >> 1)
+                    ^ if y & 1 != 0 { 0x9908_B0DF } else { 0 };
+            }
+            self.idx = 0;
+        }
+        let mut y = self.mt[self.idx];
+        self.idx += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9D2C_5680;
+        y ^= (y << 15) & 0xEFC6_0000;
+        y ^= y >> 18;
+        y
+    }
+
+    /// `RandomState.random_sample()`: 53 bits de precisão.
+    fn random_sample(&mut self) -> f64 {
+        let a = (self.next_u32() >> 5) as u64;
+        let b = (self.next_u32() >> 6) as u64;
+        ((a << 26) | b) as f64 / ((1u64 << 53) as f64)
+    }
+}
+
+/// Transpõe uma matriz `[rows, cols]` row-major para `[cols, rows]` (col-major).
+fn transpose(p: &[f64], rows: usize, cols: usize) -> Vec<f64> {
+    let mut t = vec![0.0_f64; rows * cols];
+    for c in 0..cols {
+        for r in 0..rows {
+            t[c * rows + r] = p[r * cols + c];
+        }
+    }
+    t
+}
+
+/// Pairwise Euclidean distances of an `[N, D]` flat row-major matrix via GEMM com `p` transposta
+/// (`||x_i - x_j||² = ||x_i||² + ||x_j||² - 2 x_i·x_j`, o mesmo caminho do sklearn).
+pub(crate) fn pairwise_euclidean(p: &[f64], n: usize, d: usize) -> Vec<f64> {
+    let mut norm2 = vec![0.0_f64; n];
+    for i in 0..n {
+        norm2[i] = p[i * d..(i + 1) * d]
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>();
+    }
+    let pt = transpose(p, n, d);
+    let mut dist = vec![0.0_f64; n * n];
+    const B: usize = 128;
+    for jb in (0..n).step_by(B) {
+        let j_end = (jb + B).min(n);
+        let width = j_end - jb;
+        for i in 0..n {
+            let mut dot = vec![0.0_f64; width];
+            for k in 0..d {
+                let a = p[i * d + k];
+                let col = &pt[k * n + jb..k * n + j_end];
+                for j in 0..width {
+                    dot[j] += a * col[j];
+                }
+            }
+            for j in 0..width {
+                let sq = (norm2[i] + norm2[jb + j] - 2.0 * dot[j]).max(0.0);
+                dist[i * n + jb + j] = sq.sqrt();
+            }
+        }
+    }
+    dist
+}
+
+/// Lloyd's k-means with k-means++ seeding (`n_init` restarts, deterministic `seed`).
+fn kmeans(args: &[Value]) -> Result<Value, RuntimeError> {
+    if !(2..=4).contains(&args.len()) {
+        return err("std.ml.kmeans: expected 2 to 4 argument(s)");
+    }
+    let Value::Tensor(x) = &args[0] else {
+        return err("std.ml.kmeans: argument 1 must be a Tensor");
+    };
+    if x.shape.len() != 2 {
+        return err("std.ml.kmeans: x must be rank 2 [N, D]");
+    }
+    let (n, d) = (x.shape[0], x.shape[1]);
+    let k = match args[1] {
+        Value::Int(i) if i > 0 => i as usize,
+        _ => return err("std.ml.kmeans: k must be a positive Int"),
+    };
+    if k > n {
+        return err(format!("std.ml.kmeans: k={k} is larger than n={n}"));
+    }
+    let seed = match args.get(2) {
+        Some(Value::Int(i)) => *i as u64,
+        None => 42,
+        Some(_) => return err("std.ml.kmeans: seed must be an Int"),
+    };
+    let n_init = match args.get(3) {
+        Some(Value::Int(i)) if *i > 0 => *i as usize,
+        None => 1,
+        Some(_) => return err("std.ml.kmeans: n_init must be a positive Int"),
+    };
+    let p = x.to_f64_vec();
+    let mut rng = Mt19937::new(seed as u32);
+    let mut best_inertia = f64::INFINITY;
+    let mut best_labels = vec![0_i64; n];
+    let mut best_centers = vec![0.0_f64; k * d];
+
+    for _ in 0..n_init {
+        // k-means++ seeding, mesma sequência de `np.random.RandomState(seed).choice(..., p=...)`.
+        let mut centers = vec![0.0_f64; k * d];
+        let first = ((rng.random_sample() * n as f64).floor() as usize).min(n - 1);
+        centers[..d].copy_from_slice(&p[first * d..(first + 1) * d]);
+        let mut closest = vec![f64::INFINITY; n];
+        for c in 1..k {
+            for i in 0..n {
+                let base = c * d;
+                let mut acc = 0.0_f64;
+                for j in 0..d {
+                    let diff = p[i * d + j] - centers[base + j];
+                    acc += diff * diff;
+                }
+                if acc < closest[i] {
+                    closest[i] = acc;
+                }
+            }
+            let sum: f64 = closest.iter().sum();
+            let pick = if sum > 0.0 {
+                let r = rng.random_sample();
+                let mut cdf = 0.0_f64;
+                let mut chosen = n - 1;
+                for i in 0..n {
+                    cdf += closest[i] / sum;
+                    if i + 1 == n {
+                        cdf = 1.0;
+                    }
+                    if cdf >= r {
+                        chosen = i;
+                        break;
+                    }
+                }
+                chosen
+            } else {
+                ((rng.random_sample() * n as f64).floor() as usize).min(n - 1)
+            };
+            centers[c * d..(c + 1) * d].copy_from_slice(&p[pick * d..(pick + 1) * d]);
+        }
+
+        let mut labels = vec![0_i64; n];
+        let mut x_norm = vec![0.0_f64; n];
+        for i in 0..n {
+            x_norm[i] = p[i * d..(i + 1) * d].iter().map(|v| v * v).sum::<f64>();
+        }
+        for _ in 0..300 {
+            let ct = transpose(&centers, k, d);
+            let c_norm: Vec<f64> = (0..k)
+                .map(|c| centers[c * d..(c + 1) * d].iter().map(|v| v * v).sum::<f64>())
+                .collect();
+            let mut dots = vec![0.0_f64; n * k];
+            for i in 0..n {
+                let out = &mut dots[i * k..(i + 1) * k];
+                for j in 0..d {
+                    let a = p[i * d + j];
+                    let col = &ct[j * k..(j + 1) * k];
+                    for c in 0..k {
+                        out[c] += a * col[c];
+                    }
+                }
+            }
+            let mut changed = false;
+            for i in 0..n {
+                let mut best = 0usize;
+                let mut best_d = f64::INFINITY;
+                for c in 0..k {
+                    let sq = (x_norm[i] + c_norm[c] - 2.0 * dots[i * k + c]).max(0.0);
+                    if sq < best_d {
+                        best_d = sq;
+                        best = c;
+                    }
+                }
+                if labels[i] != best as i64 {
+                    labels[i] = best as i64;
+                    changed = true;
+                }
+            }
+            let mut sums = vec![0.0_f64; k * d];
+            let mut counts = vec![0usize; k];
+            for i in 0..n {
+                let c = labels[i] as usize;
+                counts[c] += 1;
+                for j in 0..d {
+                    sums[c * d + j] += p[i * d + j];
+                }
+            }
+            let mut shift = 0.0_f64;
+            for c in 0..k {
+                if counts[c] > 0 {
+                    let inv = 1.0 / counts[c] as f64;
+                    for j in 0..d {
+                        let next = sums[c * d + j] * inv;
+                        let diff = next - centers[c * d + j];
+                        shift += diff * diff;
+                        centers[c * d + j] = next;
+                    }
+                }
+            }
+            if shift <= 1e-8 || !changed {
+                break;
+            }
+        }
+        let mut inertia = 0.0_f64;
+        for i in 0..n {
+            let c = labels[i] as usize;
+            for j in 0..d {
+                let diff = p[i * d + j] - centers[c * d + j];
+                inertia += diff * diff;
+            }
+        }
+        if inertia < best_inertia {
+            best_inertia = inertia;
+            best_labels = labels;
+            best_centers = centers;
+        }
+    }
+    Ok(Value::Tuple(Arc::new(vec![
+        Value::Tensor(Arc::new(TensorVal::from_i64(vec![n], best_labels))),
+        Value::Tensor(Arc::new(TensorVal::from_f64(vec![k, d], best_centers))),
+        Value::Float(best_inertia),
+    ])))
+}
+
+/// Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist` (co044 `KMeansWrapper.fit`).
+fn kmeans_probabilities(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 3 {
+        return err("std.ml.kmeans_probabilities: expected 3 argument(s)");
+    }
+    let (Value::Tensor(x), Value::Tensor(centers), Value::Tensor(labels)) =
+        (&args[0], &args[1], &args[2])
+    else {
+        return err("std.ml.kmeans_probabilities: all arguments must be Tensors");
+    };
+    if x.shape.len() != 2 || centers.shape.len() != 2 {
+        return err("std.ml.kmeans_probabilities: x and centers must be rank 2");
+    }
+    let (n, d) = (x.shape[0], x.shape[1]);
+    let k = centers.shape[0];
+    if centers.shape[1] != d || labels.len() != n {
+        return err("std.ml.kmeans_probabilities: incompatible shapes");
+    }
+    let p = x.to_f64_vec();
+    let c = centers.to_f64_vec();
+    let l = labels.to_f64_vec();
+    let mut dists = vec![0.0_f64; n];
+    let mut max_dist = 0.0_f64;
+    for i in 0..n {
+        let ci = l[i] as usize;
+        if ci >= k {
+            return err("std.ml.kmeans_probabilities: label outside centers");
+        }
+        let mut sum = 0.0_f64;
+        for j in 0..d {
+            let diff = p[i * d + j] - c[ci * d + j];
+            sum += diff * diff;
+        }
+        let v = sum.sqrt();
+        dists[i] = v;
+        if v > max_dist {
+            max_dist = v;
+        }
+    }
+    let denom = if max_dist > 0.0 { max_dist } else { 1.0 };
+    Ok(Value::f64_vec(
+        dists.into_iter().map(|v| 1.0 - v / denom).collect(),
+    ))
+}
+
+/// Mean silhouette coefficient over a precomputed `[N, N]` distance matrix (sklearn semantics).
+fn silhouette_precomputed(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.silhouette_precomputed: expected 2 argument(s)");
+    }
+    let (Value::Tensor(dmat), Value::Tensor(lbl)) = (&args[0], &args[1]) else {
+        return err("std.ml.silhouette_precomputed: both arguments must be Tensors");
+    };
+    if dmat.shape.len() != 2 || dmat.shape[0] != dmat.shape[1] {
+        return err("std.ml.silhouette_precomputed: distances must be a square [N, N] Tensor");
+    }
+    let n = dmat.shape[0];
+    if lbl.len() != n {
+        return err(format!(
+            "std.ml.silhouette_precomputed: labels has {} element(s) but distances has {n} row(s)",
+            lbl.len()
+        ));
+    }
+    let labels: Vec<i64> = lbl
+        .to_f64_vec()
+        .into_iter()
+        .map(|v| v as i64)
+        .collect();
+    let mut counts: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for &l in &labels {
+        *counts.entry(l).or_insert(0) += 1;
+    }
+    if counts.len() <= 1 || counts.len() >= n {
+        return Ok(Value::Float(-1.0));
+    }
+    let dist = dmat.to_f64_vec();
+    let mut total = 0.0_f64;
+    for i in 0..n {
+        let mut within_sum = 0.0_f64;
+        let mut within_n = 0usize;
+        let mut between: std::collections::BTreeMap<i64, (f64, usize)> =
+            std::collections::BTreeMap::new();
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let dv = dist[i * n + j];
+            if labels[j] == labels[i] {
+                within_sum += dv;
+                within_n += 1;
+            } else {
+                let e = between.entry(labels[j]).or_insert((0.0, 0));
+                e.0 += dv;
+                e.1 += 1;
+            }
+        }
+        let a = if within_n > 0 {
+            within_sum / within_n as f64
+        } else {
+            0.0
+        };
+        let b = between
+            .values()
+            .map(|(sum, cnt)| sum / *cnt as f64)
+            .fold(f64::INFINITY, f64::min);
+        let denom = a.max(b);
+        total += if denom > 0.0 { (b - a) / denom } else { 0.0 };
+    }
+    Ok(Value::Float(total / n as f64))
+}
+
+/// Mean silhouette coefficient over Euclidean distances (sklearn semantics).
+fn silhouette_score(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.silhouette_score: expected 2 argument(s)");
+    }
+    let Value::Tensor(x) = &args[0] else {
+        return err("std.ml.silhouette_score: argument 1 must be a Tensor");
+    };
+    if x.shape.len() != 2 {
+        return err("std.ml.silhouette_score: x must be rank 2 [N, D]");
+    }
+    let (n, d) = (x.shape[0], x.shape[1]);
+    let p = x.to_f64_vec();
+    let dist = pairwise_euclidean(&p, n, d);
+    silhouette_precomputed(&[
+        Value::Tensor(Arc::new(TensorVal::from_f64(vec![n, n], dist))),
+        args[1].clone(),
+    ])
+}
+
+/// Weighted medoid over an `[N, D]` point tensor: argmin_i sum_j w[j] * ||p[i] - p[j]||.
+/// Fused O(N^2 D) kernel with O(N) scratch (no `[N, N]` distance matrix).
+fn medoid(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.medoid: expected 2 argument(s)");
+    }
+    let Value::Tensor(points) = &args[0] else {
+        return err("std.ml.medoid: argument 1 must be a Tensor");
+    };
+    let Value::Tensor(weights) = &args[1] else {
+        return err("std.ml.medoid: argument 2 must be a Tensor");
+    };
+    if points.shape.len() != 2 {
+        return err("std.ml.medoid: points must be rank 2 [N, D]");
+    }
+    let (n, d) = (points.shape[0], points.shape[1]);
+    if weights.len() != n {
+        return err(format!(
+            "std.ml.medoid: weights has {} element(s) but points has {n} row(s)",
+            weights.len()
+        ));
+    }
+    let p = points.to_f64_vec();
+    let w = weights.to_f64_vec();
+    // dist(i, j) == dist(j, i): metade dos pares e dos `sqrt`, acumulando em ambos os lados.
+    let mut totals = vec![0.0_f64; n];
+    for i in 0..n {
+        let pi = i * d;
+        for j in i + 1..n {
+            let pj = j * d;
+            let mut sum = 0.0_f64;
+            for k in 0..d {
+                let diff = p[pi + k] - p[pj + k];
+                sum += diff * diff;
+            }
+            let dv = sum.sqrt();
+            totals[i] += dv * w[j];
+            totals[j] += dv * w[i];
+        }
+    }
+    let mut best = 0usize;
+    let mut best_total = f64::INFINITY;
+    for (i, &t) in totals.iter().enumerate() {
+        if t < best_total {
+            best_total = t;
+            best = i;
+        }
+    }
+    Ok(Value::f64_vec(p[best * d..(best + 1) * d].to_vec()))
+}
+
 pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     let f = name.strip_prefix("std::ml::").unwrap_or(name);
     match f {
         "fit_logistic_sgd" | "fit_logistic_sgd_batches" | "predict_logistic_sgd" => {
             return crate::sgd::call(interp, f, args);
         }
+        "medoid" => medoid(args),
+        "cfa_loadings" => crate::cfa::call(args),
+        "kmeans" => kmeans(args),
+        "kmeans_probabilities" => kmeans_probabilities(args),
+        "silhouette_score" => silhouette_score(args),
+        "silhouette_precomputed" => silhouette_precomputed(args),
         "lbfgs_direction" => lbfgs_direction(args),
         "logistic_objective" => logistic_objective(args),
         "fit_logistic" => fit_logistic(args),

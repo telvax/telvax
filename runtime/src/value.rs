@@ -1485,16 +1485,21 @@ pub struct ChatOptions {
     pub temperature: Option<f64>,
     pub max_tokens: Option<i64>,
     pub stop: Vec<String>,
+    pub tools: Vec<serde_json::Value>,
+    pub tool_choice: Option<String>,
+    pub response_format: Option<serde_json::Value>,
 }
 
 /// The answer of a chat (`client.chat(messages)`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LlmReplyVal {
     pub text: String,
-    /// Why the model stopped: `stop`, `length`, `content_filter`, ...
+    /// Why the model stopped: `stop`, `length`, `content_filter`, `tool_calls`, ...
     pub stop_reason: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    /// Tool/function calls returned by the provider, as JSON objects.
+    pub tool_calls: Vec<serde_json::Value>,
 }
 
 /// Why a chat failed, as a kind the program can test and a message for people.
@@ -1522,6 +1527,9 @@ pub enum Native {
     Query(Arc<Query>),
     /// A SQL connection to PostgreSQL (`std.db.postgres.PostgresClient`).
     Postgres(Arc<PgClient>),
+    /// A persistent local SQLite connection (`std.db.sqlite.SqliteDb`, #709).
+    #[cfg(feature = "live")]
+    Sqlite(Arc<std::sync::Mutex<rusqlite::Connection>>),
     /// The request an `@endpoint` function is answering.
     Request(Arc<RequestInfo>),
     /// An answer of an `@endpoint` function with its status and headers.
