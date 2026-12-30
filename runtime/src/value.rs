@@ -1222,10 +1222,23 @@ impl TableVal {
 
     pub fn batch(&self) -> Result<&arrow::record_batch::RecordBatch, crate::interp::RuntimeError> {
         let res = self.batch.get_or_init(|| {
-            let Some((path, fields)) = &self.csv_source else {
+            let Some(_) = &self.csv_source else {
                 return Err("table has no batch".to_string());
             };
-            crate::table::read_csv(path, fields).map_err(|e| e.to_string())
+            // Build the batch from the same cached column arrays `csv_column` returns, so a
+            // column read and a full-batch read share buffers and both validate cell values.
+            let (_, fields) = self.csv_source.as_ref().expect("checked");
+            let schema = crate::table::schema_of(fields).map_err(|e| e.to_string())?;
+            let mut cols = Vec::with_capacity(fields.len());
+            for (name, _) in fields {
+                let col = match self.csv_column(name) {
+                    Some(Ok(col)) => col,
+                    Some(Err(e)) => return Err(e.to_string()),
+                    None => return Err("table has no batch".to_string()),
+                };
+                cols.push(col);
+            }
+            arrow::record_batch::RecordBatch::try_new(schema, cols).map_err(|e| e.to_string())
         });
         res.as_ref()
             .map_err(|e| crate::interp::RuntimeError::new(e.clone()))
@@ -2148,7 +2161,9 @@ impl Value {
             }
             (Value::Set(a), Value::Set(b)) => a.items() == b.items(),
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
-            (Value::Table(a), Value::Table(b)) => a.schema == b.schema && a.batch == b.batch,
+            (Value::Table(a), Value::Table(b)) => {
+                a.schema == b.schema && a.batch().ok() == b.batch().ok()
+            }
             (Value::LazyTable(a), Value::LazyTable(b)) => {
                 a.schema == b.schema
                     && a.source.path() == b.source.path()
@@ -2156,7 +2171,9 @@ impl Value {
                     && a.batch_rows == b.batch_rows
                     && a.transforms.len() == b.transforms.len()
             }
-            (Value::Frame(a), Value::Frame(b)) => a.schema == b.schema && a.batch == b.batch,
+            (Value::Frame(a), Value::Frame(b)) => {
+                a.schema == b.schema && a.batch().ok() == b.batch().ok()
+            }
             (Value::Ok(a), Value::Ok(b)) | (Value::Err(a), Value::Err(b)) => a.equals(b),
             (Value::Status(a, m), Value::Status(b, n)) => a == b && m == n,
             (Value::Native(Native::Duration(a)), Value::Native(Native::Duration(b))) => a == b,
