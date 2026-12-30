@@ -3096,6 +3096,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Sleeps until the given Unix timestamp in seconds; returns immediately if it has passed. Useful for quota-aware scheduling instead of fixed sleeps.",
     ),
     f(
+        "std::gcp::vertex_generate",
+        "std.gcp.vertex_generate(project: Text, location: Text, model: Text, prompt: Text, token?: Text) -> Result[Text, Text]",
+        "Calls Vertex AI `generateContent` for a Gemini model using ADC by default; returns the first candidate text. Override the endpoint with `TELVAX_VERTEX_ENDPOINT` for local emulation.",
+    ),
+    f(
         "std::gcp::pubsub_publish",
         "std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> Result[Text, Text]",
         "Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.",

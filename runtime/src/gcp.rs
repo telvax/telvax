@@ -593,6 +593,48 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, crate::RuntimeEr
             }
             ok(Value::str(reply.to_string()))
         }
+        "vertex_generate" => {
+            if !(4..=5).contains(&args.len()) {
+                return Err(err(
+                    "std.gcp.vertex_generate takes project, location, model, prompt and an optional token",
+                ));
+            }
+            let (project, location, model, prompt) = (
+                want_str(&args[0])?,
+                want_str(&args[1])?,
+                want_str(&args[2])?,
+                want_str(&args[3])?,
+            );
+            let token = bearer(args, 4)?;
+            let default = format!("https://{location}-aiplatform.googleapis.com");
+            let url = format!(
+                "{}/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent",
+                endpoint("TELVAX_VERTEX_ENDPOINT", &default)
+            );
+            let res = http()
+                .post(&url)
+                .header("Authorization", format!("Bearer {token}"))
+                .send_json(serde_json::json!({
+                    "contents": [{ "role": "user", "parts": [{ "text": prompt }] }]
+                }))
+                .map_err(|e| err(format!("Vertex generateContent failed: {e}")))?;
+            let status = res.status().as_u16();
+            let reply: serde_json::Value = res
+                .into_body()
+                .read_json()
+                .map_err(|e| err(format!("unreadable Vertex reply: {e}")))?;
+            if !(200..300).contains(&status) {
+                return fail(format!(
+                    "Vertex generateContent returned HTTP {status}: {}",
+                    reply["error"]["message"]
+                ));
+            }
+            let text = reply["candidates"][0]["content"]["parts"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            ok(Value::str(text))
+        }
         "pubsub_pull" => {
             if !(3..=4).contains(&args.len()) {
                 return Err(err(

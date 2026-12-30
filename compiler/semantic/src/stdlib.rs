@@ -1994,6 +1994,21 @@ fn gcp_gcs_list(args: &[Ty]) -> Result<Ty, String> {
 fn gcp_pubsub_publish(args: &[Ty]) -> Result<Ty, String> {
     gcp_args_text(args, 3, 4, "std.gcp.pubsub_publish")
 }
+fn gcp_vertex_generate(args: &[Ty]) -> Result<Ty, String> {
+    if !(4..=5).contains(&args.len()) {
+        return Err(format!("expected 4 to 5 argument(s), found {}", args.len()));
+    }
+    for i in 0..4 {
+        want(args, i, &s())?;
+    }
+    if let Some(t) = args.get(4) {
+        if !(s().accepts(t) || matches!(t, Ty::Option(_) | Ty::Unknown | Ty::Never)) {
+            return Err("expected Text or None".into());
+        }
+    }
+    Ok(result_of(s(), s()))
+}
+
 fn gcp_pubsub_pull(args: &[Ty]) -> Result<Ty, String> {
     if !(3..=4).contains(&args.len()) {
         return Err(format!("expected 3 to 4 argument(s), found {}", args.len()));
@@ -7232,6 +7247,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::gcp::gcs_delete", sig(gcp_gcs_delete)),
     ("std::gcp::secret_access", sig(gcp_secret_access)),
     ("std::gcp::pubsub_publish", sig(gcp_pubsub_publish)),
+    ("std::gcp::vertex_generate", sig(gcp_vertex_generate)),
     ("std::gcp::pubsub_pull", sig(gcp_pubsub_pull)),
     ("std::gcp::pubsub_ack", sig(gcp_pubsub_ack)),
     (
