@@ -113,14 +113,14 @@ To line up the numbers across the two pipelines:
 
 ## `std.onnx` and `std.tokenize`
 
-```telvax
+```telvax ignore
 from std.onnx import OnnxModel
 
 fn main() -> Result[Text, Text]:
-    let model = std.onnx.load("models/classifier.onnx")?
+    model = std.onnx.load("models/classifier.onnx")?
     std.io.println(std.json.stringify(model.inputs()))    # [["input", "float32", [1, 16, 96]]]
-    let x = std.onnx.floats(values, [1, 16, 96])
-    let out = model.run({"input": x})?
+    x = std.onnx.floats(values, [1, 16, 96])
+    out = model.run({"input": x})?
     Ok(f"{out["scores"].floats()}")
 ```
 
@@ -149,10 +149,15 @@ a tensor can also stay on the GPU from one operation to the next. This needs a b
 feature (`wgpu`: Vulkan on Linux and Windows, Metal on macOS, DirectX where available):
 
 ```telvax
-fn forward(a: Tensor[f32, 4, 4], b: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
-    let x = std.tensor.to_device(a)          # the one host-to-device copy
-    let y = std.tensor.to_device(b)
+fn forward(a, b):
+    x = std.tensor.to_device(a)  # the one host-to-device copy
+    y = std.tensor.to_device(b)
     std.tensor.matmul(std.tensor.scale(std.tensor.add(x, y), 0.5), y)
+
+fn main():
+    a = tensor.from_rows([[1.0, 2.0], [3.0, 4.0]])
+    b = tensor.from_rows([[1.0, 0.0], [0.0, 1.0]])
+    print(forward(a, b))
 ```
 
 `to_device` gives a tensor whose elements live in a device buffer. The native value records its

@@ -121,11 +121,8 @@ is not HTTP (a schedule of EventBridge, a message of SQS) is posted by the adapt
 schedule starts is an endpoint:
 
 ```telvax
-type Run:
-    year: Int
-
 @endpoint(POST, "/events")
-fn scheduled(run: Run) -> Result[Text, Text]:
+fn scheduled(run):
     Ok(f"loaded {run.year}")
 ```
 
