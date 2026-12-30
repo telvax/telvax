@@ -3394,6 +3394,9 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "std::task::TaskHandle",
+        "Handle to a background task started by `std.task.spawn`; check `is_done()`, request `cancel()` or bound the wait with `wait(timeout_seconds?)`.",
+    ),
+    (
         "std::rate::RateLimiter",
         "Made by `std.rate.new(max, window_seconds)`. A sliding-window quota shared by every clone of the limiter, including `std.task.spawn` tasks on other threads and concurrent `@endpoint` requests. Call `acquire()` before each external request to cap the total rate (e.g. 60 req/min).",
     ),
