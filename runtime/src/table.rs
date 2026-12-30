@@ -3324,14 +3324,18 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let fields = fields_of(interp, &schema)?;
             let file = want_str(&args[0])?;
             if name == "read_csv" {
-                // Validate the file up front, then keep the source so column accesses can
-                // decode only what the program actually uses.
+                // Validate the header and every declared column up front with the same
+                // column decoder used at access time, then keep the source so subsequent
+                // accesses reuse the cached arrays instead of materialising a joined batch.
                 let _ = csv_spec(&file, fields)?;
-                return Ok(Value::Table(Arc::new(crate::value::TableVal::from_csv(
-                    schema,
-                    Arc::from(&*file),
-                    fields.to_vec(),
-                ))));
+                let t =
+                    crate::value::TableVal::from_csv(schema, Arc::from(&*file), fields.to_vec());
+                for (col, _) in fields {
+                    if let Some(Err(e)) = t.csv_column(col) {
+                        return Err(e);
+                    }
+                }
+                return Ok(Value::Table(Arc::new(t)));
             }
             let batch = if name == "read_json" {
                 #[cfg(feature = "tables")]
