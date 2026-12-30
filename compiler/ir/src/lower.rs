@@ -427,7 +427,11 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
             ("tv_std_matches", vec![ptr, i64t, ptr, i64t], vec![i32t]),
             ("tv_std_to_int", vec![ptr, i64t], vec![i64t]),
             ("tv_sqlite_open", vec![ptr, i64t], vec![i64t]),
-            ("tv_sqlite_exec", vec![i64t, ptr, i64t, ptr, i64t], vec![i64t]),
+            (
+                "tv_sqlite_exec",
+                vec![i64t, ptr, i64t, ptr, i64t],
+                vec![i64t],
+            ),
             (
                 "tv_sqlite_query",
                 vec![i64t, ptr, i64t, ptr, i64t, ptr, ptr],

@@ -3165,7 +3165,6 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.http.post(url: Text, body: Text | Bytes, headers?: Map[Text, Text]) -> Result[HttpResponse, Text]",
         "Short alias of `std.http.client.post` for module-prefix syntax without `std.` or imports.",
     ),
-
     f(
         "std::oidc::verify",
         "std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]",
@@ -3256,7 +3255,6 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std.terraform.plan_summary(plan_json: Text) -> Result[Text, Text]",
         "Summarizes a `terraform plan -json` into `{\"add\":n,\"change\":n,\"remove\":n}` as Text.",
     ),
-
 ];
 
 /// What a type of `std` is.

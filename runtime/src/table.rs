@@ -191,7 +191,10 @@ pub(crate) fn cell(array: &ArrayRef, i: usize) -> Result<Value, RuntimeError> {
         }
         DataType::LargeList(_) => {
             use arrow::array::LargeListArray;
-            let list = array.as_any().downcast_ref::<LargeListArray>().expect("dtype");
+            let list = array
+                .as_any()
+                .downcast_ref::<LargeListArray>()
+                .expect("dtype");
             if list.is_null(i) {
                 Value::none()
             } else {
@@ -2023,10 +2026,17 @@ fn write_parquet_partitioned(
             other => format!("{other}"),
         };
         s.chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect()
     };
-    let mut groups: std::collections::BTreeMap<String, Vec<u32>> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<u32>> =
+        std::collections::BTreeMap::new();
     for row in 0..batch.num_rows() {
         let mut key = String::new();
         for (name, col) in partition_by.iter().zip(&columns) {
@@ -2044,11 +2054,8 @@ fn write_parquet_partitioned(
     for (key, rows) in groups {
         let dir = std::path::Path::new(path).join(&key);
         std::fs::create_dir_all(&dir).map_err(io("creating partition directory"))?;
-        let take = arrow::compute::take_record_batch(
-            batch,
-            &arrow::array::UInt32Array::from(rows),
-        )
-        .map_err(io("slicing partition rows"))?;
+        let take = arrow::compute::take_record_batch(batch, &arrow::array::UInt32Array::from(rows))
+            .map_err(io("slicing partition rows"))?;
         let file = File::create(dir.join("part-0.parquet"))
             .map_err(io("creating partition Parquet file"))?;
         let mut w = parquet::arrow::ArrowWriter::try_new(file, take.schema(), None)
@@ -3220,7 +3227,6 @@ fn reduce_scalar(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Re
     }
 }
 
-
 /// `std.table.explode(t, column)` / `explode_outer`: expands one row per element of a
 /// `List[T]` column, repeating all other columns. Without `outer`, empty and null lists emit
 /// no row; with `outer`, they emit one row with `None` in the exploded column.
@@ -3229,7 +3235,10 @@ fn explode_call(args: &[Value], outer: bool) -> Res {
         return err("std.table.explode: expected a table and a column name");
     }
     let Value::Table(t) = &args[0] else {
-        return err(format!("std.table.explode: expected a Table, found {}", args[0].type_name()));
+        return err(format!(
+            "std.table.explode: expected a Table, found {}",
+            args[0].type_name()
+        ));
     };
     let Value::Str(col) = &args[1] else {
         return err("std.table.explode: column must be Text");
@@ -3459,7 +3468,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                         return err(format!(
                             "write_parquet: partition_by must be List[Text], found {}",
                             other.type_name()
-                        ))
+                        ));
                     }
                 };
                 write_parquet_partitioned(&*t, &path, &parts).map(|()| Value::Unit)

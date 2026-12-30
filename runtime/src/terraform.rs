@@ -31,11 +31,16 @@ fn terraform_bin() -> String {
 fn run_cli(args: &[String], cwd: Option<&str>) -> Result<Value, crate::RuntimeError> {
     let bin = terraform_bin();
     let mut command = std::process::Command::new(&bin);
-    command.args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    command
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    let out = command.output().map_err(|e| err(format!("cannot run `{bin}`: {e}")))?;
+    let out = command
+        .output()
+        .map_err(|e| err(format!("cannot run `{bin}`: {e}")))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if out.status.success() {

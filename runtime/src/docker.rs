@@ -4,9 +4,9 @@
 //! `std.task` e sem importar SDK Python (#710).
 
 use std::io::{BufRead, Read, Write};
+use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::net::TcpStream;
 
 use crate::value::Value;
 
@@ -120,7 +120,10 @@ fn request(method: &str, path: &str, body: Option<&[u8]>) -> Result<(u16, String
         if line == "\r\n" || line == "\n" {
             break;
         }
-        if line.to_ascii_lowercase().starts_with("transfer-encoding: chunked") {
+        if line
+            .to_ascii_lowercase()
+            .starts_with("transfer-encoding: chunked")
+        {
             chunked = true;
         }
     }
@@ -173,8 +176,8 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, crate::RuntimeEr
                 None => false,
                 Some(_) => return Err(err("std.docker.containers_list: all must be a Bool")),
             };
-            let (s, b) = request("GET", &format!("/v1.57/containers/json?all={all}"), None)
-                .map_err(err)?;
+            let (s, b) =
+                request("GET", &format!("/v1.57/containers/json?all={all}"), None).map_err(err)?;
             json_or_text(s, &b)
         }
         "container_create" => {
@@ -217,7 +220,10 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, crate::RuntimeEr
                 "container_start" => ("POST", format!("/v1.57/containers/{id}/start")),
                 "container_wait" => ("POST", format!("/v1.57/containers/{id}/wait")),
                 "container_remove" => ("DELETE", format!("/v1.57/containers/{id}?force=1")),
-                _ => ("GET", format!("/v1.57/containers/{id}/logs?stdout=1&stderr=1")),
+                _ => (
+                    "GET",
+                    format!("/v1.57/containers/{id}/logs?stdout=1&stderr=1"),
+                ),
             };
             let (s, b) = request(method, &path, None).map_err(err)?;
             json_or_text(s, &b)

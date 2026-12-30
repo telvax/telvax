@@ -1706,10 +1706,15 @@ fn ttest_ind(args: &[Value]) -> Result<Value, RuntimeError> {
     let mut groups = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         let Value::Tensor(t) = arg else {
-            return err(format!("std.ml.ttest_ind: argument {} must be a Tensor", i + 1));
+            return err(format!(
+                "std.ml.ttest_ind: argument {} must be a Tensor",
+                i + 1
+            ));
         };
         if t.shape.len() != 1 || t.shape[0] < 2 {
-            return err("std.ml.ttest_ind: each sample must be a rank-1 Tensor with at least 2 values");
+            return err(
+                "std.ml.ttest_ind: each sample must be a rank-1 Tensor with at least 2 values",
+            );
         }
         groups.push(t.to_f64_vec());
     }
@@ -1743,7 +1748,10 @@ fn ttest_ind(args: &[Value]) -> Result<Value, RuntimeError> {
         let p = betainc(df / 2.0, 0.5, df / (df + t * t));
         (t, p.clamp(0.0, 1.0))
     };
-    Ok(Value::Tuple(Arc::new(vec![Value::Float(t), Value::Float(p)])))
+    Ok(Value::Tuple(Arc::new(vec![
+        Value::Float(t),
+        Value::Float(p),
+    ])))
 }
 
 /// Weighted medoid over an `[N, D]` point tensor: argmin_i sum_j w[j] * ||p[i] - p[j]||.
@@ -2054,7 +2062,9 @@ mod mmr_stats_tests {
         )));
         let query = Value::Tensor(Arc::new(TensorVal::from_f64(vec![2], vec![1.0, 0.0])));
         let out = mmr(&[docs, query, Value::Float(0.5), Value::Int(2)]).unwrap();
-        let Value::Vec(v) = out else { panic!("expected List[Int]") };
+        let Value::Vec(v) = out else {
+            panic!("expected List[Int]")
+        };
         let got: Vec<i64> = v
             .snapshot()
             .iter()

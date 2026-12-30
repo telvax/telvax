@@ -10,8 +10,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
-use crate::value::Value;
 use crate::RuntimeError;
+use crate::value::Value;
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,7 +21,8 @@ fn err(msg: impl Into<String>) -> Result<Value, RuntimeError> {
 }
 
 fn b64url(s: &str) -> Result<Vec<u8>, String> {
-    B64.decode(s).map_err(|e| format!("invalid base64url in JWT: {e}"))
+    B64.decode(s)
+        .map_err(|e| format!("invalid base64url in JWT: {e}"))
 }
 
 /// Builds a DER SubjectPublicKeyInfo for an RSA public key from its JWKS `n` and `e` fields.
@@ -66,7 +67,9 @@ fn rsa_spki(n: &[u8], e: &[u8]) -> Result<Vec<u8>, String> {
     bit.extend(len(rsa.len() + 1));
     bit.push(0x00);
     bit.extend_from_slice(&rsa);
-    let alg = vec![0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
+    let alg = vec![
+        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+    ];
     let mut body = Vec::new();
     body.extend_from_slice(&alg);
     body.extend_from_slice(&bit);
@@ -153,9 +156,9 @@ fn verify(args: &[Value]) -> Result<Value, RuntimeError> {
     if parts.len() != 3 {
         return bad("invalid JWT: expected three dot-separated segments".into());
     }
-    let header: serde_json::Value = match b64url(parts[0]).and_then(|b| {
-        serde_json::from_slice(&b).map_err(|e| format!("invalid JWT header: {e}"))
-    }) {
+    let header: serde_json::Value = match b64url(parts[0])
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("invalid JWT header: {e}")))
+    {
         Ok(h) => h,
         Err(e) => return bad(e),
     };
@@ -178,9 +181,9 @@ fn verify(args: &[Value]) -> Result<Value, RuntimeError> {
     {
         return bad("JWT signature verification failed".into());
     }
-    let claims: serde_json::Value = match b64url(parts[1]).and_then(|b| {
-        serde_json::from_slice(&b).map_err(|e| format!("invalid JWT payload: {e}"))
-    }) {
+    let claims: serde_json::Value = match b64url(parts[1])
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("invalid JWT payload: {e}")))
+    {
         Ok(c) => c,
         Err(e) => return bad(e),
     };

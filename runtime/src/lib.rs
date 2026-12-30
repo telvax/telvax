@@ -18,6 +18,8 @@ pub mod data;
 pub mod debug;
 #[cfg(any(feature = "gpu", feature = "cuda"))]
 pub mod device_tensor;
+#[cfg(feature = "live")]
+mod docker;
 pub mod eval;
 mod f64_expr;
 #[cfg(feature = "tables")]
@@ -25,6 +27,8 @@ mod feature_sql;
 #[cfg(feature = "flight")]
 mod flight;
 mod gbdt;
+#[cfg(feature = "live")]
+mod gcp;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 mod image;
@@ -39,16 +43,10 @@ mod native_stats;
 pub mod native_std;
 pub mod native_table;
 mod nn;
-mod onnx;
-pub mod optim;
-#[cfg(feature = "live")]
-mod docker;
-#[cfg(feature = "live")]
-mod gcp;
 #[cfg(feature = "live")]
 mod oidc;
-#[cfg(feature = "live")]
-mod terraform;
+mod onnx;
+pub mod optim;
 mod optim_v2;
 mod plot;
 pub mod profile;
@@ -57,17 +55,19 @@ pub mod rich;
 mod safetensors_hf;
 #[cfg(feature = "live")]
 mod services;
-#[cfg(feature = "live")]
-mod sqlite;
 mod sgd;
 mod show;
 mod sort_native;
+mod sparse;
 #[cfg(feature = "tables")]
 mod sql_udf;
-mod sparse;
+#[cfg(feature = "live")]
+mod sqlite;
 mod std_impl;
 mod table;
 mod tensor;
+#[cfg(feature = "live")]
+mod terraform;
 pub mod trace;
 pub mod transformer;
 mod value;

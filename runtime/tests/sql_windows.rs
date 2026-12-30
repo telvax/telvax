@@ -55,11 +55,16 @@ fn items() -> Value {
         Field::new("tags", list.data_type().clone(), true),
     ]));
     let batch = RecordBatch::try_new(schema, vec![ids, list]).unwrap();
-    Value::Table(Arc::new(telvax_runtime::TableVal::new("ItemRow".into(), batch)))
+    Value::Table(Arc::new(telvax_runtime::TableVal::new(
+        "ItemRow".into(),
+        batch,
+    )))
 }
 
 fn pairs(v: &Value) -> Vec<(i64, Option<i64>)> {
-    let Value::Table(t) = v else { panic!("expected a Table") };
+    let Value::Table(t) = v else {
+        panic!("expected a Table")
+    };
     (0..t.rows())
         .map(|i| {
             let Value::Struct(s) = t.row(i).unwrap() else {
@@ -89,12 +94,7 @@ fn explode_expands_list_column_and_outer_keeps_empty_rows() {
     );
     assert_eq!(
         pairs(&i.call("exploded_outer", vec![t]).unwrap()),
-        vec![
-            (1, Some(10)),
-            (1, Some(20)),
-            (2, None),
-            (3, Some(30))
-        ]
+        vec![(1, Some(10)), (1, Some(20)), (2, None), (3, Some(30))]
     );
 }
 
@@ -102,7 +102,9 @@ fn explode_expands_list_column_and_outer_keeps_empty_rows() {
 fn sql_lag_window_over_ordered_rows() {
     let i = load();
     let out = i.call("lagged", vec![items()]).unwrap();
-    let Value::Table(t) = &out else { panic!("expected a Table") };
+    let Value::Table(t) = &out else {
+        panic!("expected a Table")
+    };
     let got: Vec<(i64, Option<i64>)> = (0..t.rows())
         .map(|r| {
             let Value::Struct(s) = t.row(r).unwrap() else {

@@ -1889,7 +1889,9 @@ fn infra_create(args: &[Ty]) -> Result<Ty, String> {
     }
     want(args, 0, &s())?;
     elem(args, 1)?;
-    if args.len() == 3 { elem(args, 2)?; }
+    if args.len() == 3 {
+        elem(args, 2)?;
+    }
     Ok(result_of(s(), s()))
 }
 
@@ -1922,7 +1924,10 @@ fn infra_none_or_bool(args: &[Ty]) -> Result<Ty, String> {
 
 fn infra_text_arity(args: &[Ty], min: usize, max: usize) -> Result<Ty, String> {
     if !(min..=max).contains(&args.len()) {
-        return Err(format!("expected {min} to {max} argument(s), found {}", args.len()));
+        return Err(format!(
+            "expected {min} to {max} argument(s), found {}",
+            args.len()
+        ));
     }
     want(args, 0, &s())?;
     if args.len() > 1 && !matches!(args[1], Ty::Prim(Prim::Str) | Ty::Unknown | Ty::Never) {
@@ -7588,8 +7593,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(batches_check, batches_result),
     ),
     ("std::table::sql", sig_expected(sql_check, sql_result)),
-    ("std::table::explode", sig_expected(explode_check, explode_result)),
-    ("std::table::explode_outer", sig_expected(explode_check, explode_result)),
+    (
+        "std::table::explode",
+        sig_expected(explode_check, explode_result),
+    ),
+    (
+        "std::table::explode_outer",
+        sig_expected(explode_check, explode_result),
+    ),
     ("std::test::assert", sig(test_assert)),
     ("std::test::assert_eq", sig(test_assert_eq)),
     ("std::test::assert_msg", sig(test_assert_msg)),
