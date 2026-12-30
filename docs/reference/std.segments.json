@@ -742,7 +742,7 @@
 {"md": "\n\n#### `std.ml.kmeans`\n\n```text\nstd.ml.kmeans(x: Tensor[f64, N, D], k: Int, seed?: Int, n_init?: Int) -> (Tensor[i64, N], Tensor[f64, k, D], Float)\n```\n\n"},
 {"key": "fn.std::ml::kmeans", "en": "K-means with k-means++ seeding compatible with `np.random.RandomState(seed)` and Lloyd iterations: gives `(labels, centers, inertia)`. `seed` defaults to 42 and `n_init` to 1.", "hash": "1e24177628485a62"},
 {"md": "\n\n#### `std.ml.kmeans_probabilities`\n\n```text\nstd.ml.kmeans_probabilities(x: Tensor[f64, N, D], centers: Tensor[f64, k, D], labels: Tensor[i64, N]) -> List[Float]\n```\n\n"},
-{"key": "fn.std::ml::kmeans_probabilities", "en": "Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist`, as `KMeansWrapper.fit` in `co044-topic-modeling` computes it.", "hash": "eb211910f89290af"},
+{"key": "fn.std::ml::kmeans_probabilities", "en": "Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist`, as the reference `KMeansWrapper.fit` implementation computes it.", "hash": "14fc98f418870912"},
 {"md": "\n\n#### `std.ml.silhouette_score`\n\n```text\nstd.ml.silhouette_score(x: Tensor[f64, N, D], labels: Tensor[i64, N]) -> Float\n```\n\n"},
 {"key": "fn.std::ml::silhouette_score", "en": "Mean silhouette coefficient over Euclidean distances. Returns `-1` when there is only one cluster or one point per cluster, as `safe_silhouette` does.", "hash": "418869f15e1ee277"},
 {"md": "\n\n#### `std.ml.silhouette_precomputed`\n\n```text\nstd.ml.silhouette_precomputed(distances: Tensor[f64, N, N], labels: Tensor[i64, N]) -> Float\n```\n\n"},

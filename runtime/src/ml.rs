@@ -1411,7 +1411,7 @@ fn kmeans(args: &[Value]) -> Result<Value, RuntimeError> {
     ])))
 }
 
-/// Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist` (co044 `KMeansWrapper.fit`).
+/// Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist` (reference `KMeansWrapper.fit`).
 fn kmeans_probabilities(args: &[Value]) -> Result<Value, RuntimeError> {
     if args.len() != 3 {
         return err("std.ml.kmeans_probabilities: expected 3 argument(s)");
