@@ -1111,6 +1111,7 @@ impl Interp {
         };
         let handle = Arc::new(crate::value::TaskHandleVal::new());
         let cancel = handle.cancel_flag();
+        let handle_thread = handle.clone();
         if handle.cancelled() {
             return Ok(Value::Native(crate::value::Native::TaskHandle(handle)));
         }
@@ -1142,7 +1143,7 @@ impl Interp {
                         None => eprintln!("background task failed: {e}"),
                     }
                 }
-                handle.set_done();
+                handle_thread.set_done();
                 shared.background.fetch_sub(1, SeqCst);
             });
         match spawned {

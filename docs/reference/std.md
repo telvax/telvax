@@ -2191,10 +2191,10 @@ Runs a task and waits for its value, which is what `await` does.
 #### `std.task.spawn`
 
 ```text
-std.task.spawn(task: Task[T], on_error: (Text) -> () = ...)
+std.task.spawn(task: Task[T], on_error: (Text) -> () = ...) -> TaskHandle
 ```
 
-Starts a task and returns at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. Its value is dropped. If it fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.
+Starts a task and returns a `TaskHandle` at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. The handle offers `is_done()`, `cancel()` and `wait(timeout_seconds?)`. If the task fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.
 
 #### `std.task.sleep`
 
@@ -5465,6 +5465,16 @@ Made by `std.time.duration(seconds)`. A length of time stored as a number of sec
 | `add(other: Duration) -> Duration` | The two lengths added, as a new duration. |
 | `sub(other: Duration) -> Duration` | The other length taken away from this one, as a new duration. |
 | `compare(other: Duration) -> Int` | -1, 0 or 1 when this duration is shorter, equal to or longer than the other. |
+
+### `std.task.TaskHandle`
+
+Handle to a background task started by `std.task.spawn`; check `is_done()`, request `cancel()` or bound the wait with `wait(timeout_seconds?)`.
+
+| Method | What it does |
+|---|---|
+| `is_done() -> Bool` | Whether the background task has finished. |
+| `cancel() -> Bool` | Requests cooperative cancellation of the task, checked between statements; returns whether it was still running. |
+| `wait(timeout_seconds?: Float) -> Result[None, Text]` | Waits for the background task to finish, up to `timeout_seconds`; returns `Err` when the timeout expires. |
 
 ### `std.rate.RateLimiter`
 

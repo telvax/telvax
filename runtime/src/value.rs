@@ -1586,8 +1586,6 @@ pub struct LlmErrorVal {
     pub retry_after: Option<f64>,
 }
 
-/// Objects provided by the runtime's standard library.
-#[derive(Debug, Clone)]
 /// Cooperative handle to a background task: cancellation is observed at statement boundaries.
 #[derive(Debug)]
 pub struct TaskHandleVal {
@@ -1625,6 +1623,8 @@ impl TaskHandleVal {
     }
 }
 
+/// Objects provided by the runtime's standard library.
+#[derive(Debug, Clone)]
 pub enum Native {
     /// `endpoint` is the Ollama host when running live; `None` uses the offline stand-in.
     Embedder(Arc<EmbedderVal>),
