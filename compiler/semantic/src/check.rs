@@ -2189,6 +2189,16 @@ impl Checker {
         self.anon_structs = copy.anon_structs;
         self.structural_records = copy.structural_records;
         self.return_exprs = copy.return_exprs;
+        // Generic instances and their methods discovered while probing a light function's body
+        // must survive the probe, or later calls report "no field/method" on the instance.
+        self.methods = copy.methods;
+        self.fn_sigs = copy.fn_sigs;
+        self.instance_args = copy.instance_args;
+        self.impls = copy.impls;
+        self.impl_of_fn = copy.impl_of_fn;
+        self.enums = copy.enums;
+        self.anon_enums = copy.anon_enums;
+        self.pending = copy.pending;
         for (name, ps, r) in resolved_sigs {
             self.fn_sigs.insert(name, (ps, r));
         }
@@ -5964,12 +5974,16 @@ impl Checker {
             .collect();
         let saved_subst = std::mem::replace(&mut self.type_params, param_types);
         let saved_impl = self.impl_ty.take();
-        if let (Some(imp), Some(t)) = (&owner, type_name) {
+        let owner_patterns = if let (Some(imp), Some(t)) = (&owner, type_name) {
             let pattern: Vec<Ty> = imp.ty_args.iter().map(|a| self.resolve_type(a)).collect();
-            if let Ty::Struct(k) | Ty::Enum(k) = self.instantiate_adt(t, pattern, span) {
-                self.impl_ty = Some(k);
+            let instantiated = self.instantiate_adt(t, pattern, span);
+            if let Ty::Struct(k) | Ty::Enum(k) = &instantiated {
+                self.impl_ty = Some(k.clone());
             }
-        }
+            Some((t.to_string(), instantiated))
+        } else {
+            None
+        };
         let decl_params: Vec<Ty> = decl
             .params
             .iter()
@@ -6037,6 +6051,23 @@ impl Checker {
                         g.name.node
                     ),
                 );
+            }
+        }
+        // Now that the impl's type parameters are bound from the arguments, materialise the
+        // associated functions and methods for this concrete instance (the earlier
+        // `instantiate_adt` used `Param`s only to resolve the declaration's signature).
+        if let Some((t, instantiated)) = owner_patterns {
+            let pattern: Vec<Ty> = match instantiated {
+                Ty::Struct(k) | Ty::Enum(k) => self
+                    .instance_args
+                    .get(&k)
+                    .map(|(_, args)| args.clone())
+                    .map(|args| args.iter().map(|a| self.subst_params(a, &bind)).collect())
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            if !pattern.is_empty() {
+                self.instantiate_adt(&t, pattern, span);
             }
         }
         // A literal argument must take the type the call is used as (`let n: Int = id(7)`)
@@ -6256,6 +6287,7 @@ impl Checker {
     fn method_of(&self, ty: &Ty, name: &str) -> Option<String> {
         let type_name = match self.resolve(ty) {
             Ty::Struct(n) | Ty::Enum(n) => n,
+            Ty::Named(n) if self.instance_args.contains_key(&n) => n,
             _ => return None,
         };
         let full = format!("{type_name}::{name}");

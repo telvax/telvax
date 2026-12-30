@@ -114,7 +114,9 @@ pub(crate) fn replacement_py_to_rust(src: &str) -> String {
             out.push_str(&src[i + 1..j]);
             out.push('}');
             i = j;
-        } else if bytes[i] == b'$' {
+        } else if bytes[i] == b'$'
+            && !(i + 1 < bytes.len() && (bytes[i + 1].is_ascii_digit() || bytes[i + 1] == b'{'))
+        {
             out.push_str("$$");
             i += 1;
         } else {
