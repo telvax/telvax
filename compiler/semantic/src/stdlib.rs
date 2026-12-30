@@ -6500,6 +6500,13 @@ fn table_len(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn write_table(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unit)
+}
+
+fn write_parquet_check(args: &[Ty]) -> Result<Ty, String> {
     if !(2..=3).contains(&args.len()) {
         return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
     }
@@ -7743,7 +7750,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(table_reduce_check, mean_expected),
     ),
     ("std::table::write_csv", sig(write_table)),
-    ("std::table::write_parquet", sig(write_table)),
+    ("std::table::write_parquet", sig(write_parquet_check)),
     ("std::table::write_ipc", sig(write_table)),
     ("std::table::write_flight", sig(flight_write_check)),
     ("std::table::head", sig(table_head)),

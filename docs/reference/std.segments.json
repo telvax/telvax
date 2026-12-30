@@ -473,7 +473,7 @@
 {"key": "fn.std::table::mean", "en": "The average of a numeric column, always a `Float`; an all-null nullable column gives `None` and a non-nullable one `0.0`. Nulls are skipped and the same diagnostics as `sum` apply to non-numeric columns and unknown names.", "hash": "2809aac6f10d10a8"},
 {"md": "\n\n#### `std.table.write_csv`\n\n```text\nstd.table.write_csv(t: Table[Row], path: Text)\n```\n\n"},
 {"key": "fn.std::table::write_csv", "en": "Writes a CSV file with a header line. Needs `fs.write`.", "hash": "510e588bea2c841d"},
-{"md": "\n\n#### `std.table.write_parquet`\n\n```text\nstd.table.write_parquet(t: Table[Row], path: Text)\n```\n\n"},
+{"md": "\n\n#### `std.table.write_parquet`\n\n```text\nstd.table.write_parquet(t: Table[Row], path: Text, partition_by?: List[Text]) -> ()\n```\n\n"},
 {"key": "fn.std::table::write_parquet", "en": "Writes a Parquet file. Not in `telvax-lite`. Needs `fs.write`.", "hash": "7bca84fa03c1d112"},
 {"md": "\n\n#### `std.table.write_ipc`\n\n```text\nstd.table.write_ipc(t: Table[Row], path: Text)\n```\n\n"},
 {"key": "fn.std::table::write_ipc", "en": "Writes an Arrow IPC file (Feather v2), which PyArrow, Polars and pandas read. Needs `fs.write`.", "hash": "1fbf09a3380bfd1c"},

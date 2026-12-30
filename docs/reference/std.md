@@ -1843,7 +1843,7 @@ Writes a CSV file with a header line. Needs `fs.write`.
 #### `std.table.write_parquet`
 
 ```text
-std.table.write_parquet(t: Table[Row], path: Text)
+std.table.write_parquet(t: Table[Row], path: Text, partition_by?: List[Text]) -> ()
 ```
 
 Writes a Parquet file. Not in `telvax-lite`. Needs `fs.write`.
