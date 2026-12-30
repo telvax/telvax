@@ -77,9 +77,10 @@ This is a service: it needs a running [Ollama](https://ollama.com) to answer. Th
 [`examples/rag-service.tvx`](examples/rag-service.tvx), and it runs offline with stand-ins for the models.
 A program with nothing to set up is in [Quick start](#quick-start).
 
-> **Early alpha.** Good for trying the language and giving feedback. Expect bugs and breaking changes
-> in the library and the tools; the syntax of edition 2026 is frozen ([stability](docs/guide/stability.md)).
-> What works, and what has not been run on real hardware, is listed in [`docs/design/status.md`](docs/design/status.md).
+> **Stable 1.x core.** The edition 2026 syntax and the core language, typed tables, tensors and `@endpoint`
+> runtime are covered by the [1.x compatibility promise](docs/guide/compatibility.md) and tested on every release.
+> Advanced capabilities (native backend coverage, GPU/LLM features and physical Windows hardware) keep evolving;
+> what was verified, and what has not been run on real hardware, is listed in [`docs/design/status.md`](docs/design/status.md).
 
 ## Highlights
 
@@ -222,7 +223,7 @@ The documentation is also a website: <https://telvax.github.io/telvax/>.
 | Accelerators | `compiler/accel/` | StableHLO and PTX generators (not run on TPU / NVIDIA hardware); GPU execution lives in `runtime` (`gpu` feature) |
 | Python | `python/` | PyO3 module; zero-copy Arrow, NumPy and CUDA-array interchange; Ray executor |
 | Distribution | `tools/cluster` | `telvax worker` + `--workers` for `std.dist.map` |
-| Benchmarks | `benchmarks/` | alpha targets: RAG overhead, memory footprint, ingestion throughput |
+| Benchmarks | `benchmarks/` | measured results: RAG overhead, memory footprint, ingestion throughput and ML ports |
 
 [`docs/design/status.md`](docs/design/status.md) maps every item of the original engineering
 specification to what exists, what was verified and how, and what is still open.

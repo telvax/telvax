@@ -178,9 +178,9 @@ a row type; `Table[Row]` and struct payloads remain available when you want stat
 
 ## When Telvax is not the right tool yet
 
-It is an alpha. The native backend covers a small subset, PTX and StableHLO output has not been run
-on NVIDIA GPUs or TPUs, and syntax can still change. [`docs/design/status.md`](../design/status.md)
-lists what was verified and how.
+The 1.x core and the edition 2026 syntax are stable. The native backend still covers a small subset,
+and PTX and StableHLO output has not been run on NVIDIA GPUs or TPUs.
+[`docs/design/status.md`](../design/status.md) lists what was verified and how.
 
 ## 11. Kaggle competitions
 
