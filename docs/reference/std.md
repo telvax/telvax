@@ -2890,7 +2890,7 @@ K-means with k-means++ seeding compatible with `np.random.RandomState(seed)` and
 std.ml.kmeans_probabilities(x: Tensor[f64, N, D], centers: Tensor[f64, k, D], labels: Tensor[i64, N]) -> List[Float]
 ```
 
-Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist`, as `KMeansWrapper.fit` in `co044-topic-modeling` computes it.
+Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist`, as the reference `KMeansWrapper.fit` implementation computes it.
 
 #### `std.ml.silhouette_score`
 
