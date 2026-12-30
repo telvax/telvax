@@ -15,6 +15,15 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "Runner macOS para os builds (alternativa quando o pool macos-latest esta sem capacidade)"
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15-intel
+          - macos-13
 
 permissions:
   contents: write
@@ -99,10 +108,10 @@ jobs:
           # Linux is built on the oldest Ubuntu of GitHub: a binary needs at least the glibc of the system that built it (#463).
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, lto: "" }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, lto: "" }
-          - { os: macos-latest, target: aarch64-apple-darwin, lto: thin, lld: true }
+          - { os: ${{ inputs.macos_runner || 'macos-latest' }}, target: aarch64-apple-darwin, lto: thin, lld: true }
           # Intel macOS is cross-compiled on the arm64 runner: the Intel runners are the scarcest and the slowest
           # (#230). Apple's toolchain builds for both architectures.
-          - { os: macos-latest, target: x86_64-apple-darwin, lto: thin }
+          - { os: ${{ inputs.macos_runner || 'macos-latest' }}, target: x86_64-apple-darwin, lto: thin }
     runs-on: ${{ matrix.os }}
     defaults:
       run:

@@ -15,10 +15,7 @@ fn table(rows: usize) -> Value {
     ));
     let batch =
         RecordBatch::try_from_iter([("id", ids), ("name", names), ("score", scores)]).unwrap();
-    Value::Table(Arc::new(telvax_runtime::TableVal {
-        schema: "Row".into(),
-        batch,
-    }))
+    Value::Table(Arc::new(telvax_runtime::TableVal::new("Row".into(), batch)))
 }
 
 #[test]
