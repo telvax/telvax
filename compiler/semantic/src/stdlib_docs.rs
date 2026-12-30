@@ -3011,6 +3011,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Runs a Standard SQL query through the BigQuery REST API and returns the JSON reply as `Text` (parse it with `std.json.parse`); `token` defaults to ADC.",
     ),
     f(
+        "std::table::explode",
+        "std.table.explode(t: Table[Row], column: Text) -> Table[Row]",
+        "Expands one row per element of a `List[T]` column, repeating all other columns. Empty and null lists emit no row; use `explode_outer` to emit one row with `None`.",
+    ),
+    f(
+        "std::table::explode_outer",
+        "std.table.explode_outer(t: Table[Row], column: Text) -> Table[Row]",
+        "Like `explode`, but preserves rows whose list column is empty or `None`.",
+    ),
+    f(
         "std::table::read_json",
         "std.table.read_json(path: Text, multiline?: Bool) -> Table[Row]",
         "Reads newline-delimited JSON, a JSON array of objects, or a directory of JSON files (Spark `multiline=True`) into the declared `Table[Row]`. `multiline=true` parses each file as a complete JSON document first.",

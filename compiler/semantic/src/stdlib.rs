@@ -6402,6 +6402,17 @@ fn sql_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+fn explode_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn explode_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_table(expected, "std.table.explode")
+}
+
 fn sql_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     expect_table(expected, "std::table::sql")
 }
@@ -7536,6 +7547,8 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(batches_check, batches_result),
     ),
     ("std::table::sql", sig_expected(sql_check, sql_result)),
+    ("std::table::explode", sig_expected(explode_check, explode_result)),
+    ("std::table::explode_outer", sig_expected(explode_check, explode_result)),
     ("std::test::assert", sig(test_assert)),
     ("std::test::assert_eq", sig(test_assert_eq)),
     ("std::test::assert_msg", sig(test_assert_msg)),

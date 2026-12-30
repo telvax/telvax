@@ -3182,6 +3182,77 @@ fn reduce_scalar(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Re
     }
 }
 
+
+/// `std.table.explode(t, column)` / `explode_outer`: expands one row per element of a
+/// `List[T]` column, repeating all other columns. Without `outer`, empty and null lists emit
+/// no row; with `outer`, they emit one row with `None` in the exploded column.
+fn explode_call(args: &[Value], outer: bool) -> Res {
+    if args.len() != 2 {
+        return err("std.table.explode: expected a table and a column name");
+    }
+    let Value::Table(t) = &args[0] else {
+        return err(format!("std.table.explode: expected a Table, found {}", args[0].type_name()));
+    };
+    let Value::Str(col) = &args[1] else {
+        return err("std.table.explode: column must be Text");
+    };
+    let batch = t.batch()?;
+    let idx = batch
+        .schema()
+        .index_of(col.as_ref())
+        .map_err(|_| RuntimeError::new(format!("std.table.explode: no column `{col}`")))?;
+    use arrow::array::{Array, ArrayRef, ListArray};
+    let Some(list) = batch.column(idx).as_any().downcast_ref::<ListArray>() else {
+        return err("std.table.explode: column must be a List");
+    };
+    let offsets = list.value_offsets();
+    let mut picks: Vec<(usize, Option<usize>)> = Vec::new();
+    for row in 0..batch.num_rows() {
+        if list.is_null(row) {
+            if outer {
+                picks.push((row, None));
+            }
+            continue;
+        }
+        let start = offsets[row] as usize;
+        let end = offsets[row + 1] as usize;
+        if end == start {
+            if outer {
+                picks.push((row, None));
+            }
+        } else {
+            for k in start..end {
+                picks.push((row, Some(k)));
+            }
+        }
+    }
+    let values = list.values().clone();
+    let mut cols: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
+    for (ci, arr) in batch.columns().iter().enumerate() {
+        let refs: Vec<ArrayRef> = if ci == idx {
+            picks
+                .iter()
+                .map(|&(_, item)| match item {
+                    Some(k) => values.slice(k, 1),
+                    None => arrow::array::new_null_array(values.data_type(), 1),
+                })
+                .collect()
+        } else {
+            picks.iter().map(|&(row, _)| arr.slice(row, 1)).collect()
+        };
+        let combined = if refs.is_empty() {
+            arrow::array::new_null_array(arr.data_type(), 0)
+        } else {
+            arrow::compute::concat(&refs)
+                .map_err(|e| RuntimeError::new(format!("std.table.explode: {e}")))?
+        };
+        cols.push(combined);
+    }
+    let out = RecordBatch::try_new(batch.schema(), cols)
+        .map_err(|e| RuntimeError::new(format!("std.table.explode: {e}")))?;
+    Ok(Value::Table(Arc::new(TableVal::new(t.schema.clone(), out))))
+}
+
 pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> Res {
     let name = path.rsplit("::").next().unwrap_or(path);
     match name {
@@ -3338,6 +3409,8 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 unavailable("Parquet")
             }
         }
+        "explode" => explode_call(args, false),
+        "explode_outer" => explode_call(args, true),
         "sql" => {
             #[cfg(feature = "tables")]
             {
