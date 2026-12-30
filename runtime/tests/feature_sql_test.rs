@@ -272,10 +272,7 @@ fn generated() -> RecordBatch {
 #[test]
 fn lowered_pipeline_matches_datafusion_and_exact_values() {
     let i = load();
-    let t = Value::Table(Arc::new(telvax_runtime::TableVal {
-        schema: "TxRow".into(),
-        batch: generated(),
-    }));
+    let t = Value::Table(Arc::new(telvax_runtime::TableVal::new("TxRow".into(), generated())));
     let fast = feature_matrix(
         &i.call("features", vec![t.clone(), Value::str(QUERY_FAST)])
             .unwrap(),
