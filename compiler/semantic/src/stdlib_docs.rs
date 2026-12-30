@@ -2976,6 +2976,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Mean silhouette coefficient over an already computed `[N, N]` distance matrix, so selecting `k` reuses the distances.",
     ),
     f(
+        "std::ml::mmr",
+        "std.ml.mmr(docs: Tensor[f64, N, D], query: Tensor[f64, D], lambda: Float, top_k: Int) -> List[Int]",
+        "Maximum Marginal Relevance over cosine similarities: greedily selects `top_k` document indices balancing relevance to `query` against redundancy with documents already selected (`lambda` in `[0, 1]`).",
+    ),
+    f(
+        "std::ml::ttest_ind",
+        "std.ml.ttest_ind(a: Tensor[f64, N], b: Tensor[f64, M]) -> (Float, Float)",
+        "Welch two-sample t-test returning `(t_statistic, two_sided_p_value)` over two rank-1 samples.",
+    ),
+    f(
         "std::tokenize::encode_batch",
         "std.tokenize.encode_batch(tokenizer: Tokenizer, texts: List[Text], max_length: Int, pad_to_max?: Bool) -> (Tensor[i64, N, L], Tensor[i64, N, L])",
         "Batch tokenization with truncation and right padding that gives `(input_ids, attention_mask)` as dynamic `Tensor[i64, N, L]` ready for `std.onnx.from_tensor`.",

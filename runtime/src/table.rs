@@ -63,6 +63,11 @@ pub(crate) fn arrow_type(ty: &Ty) -> Result<DataType, RuntimeError> {
         Ty::Prim(Prim::Str) => DataType::Utf8,
         Ty::Prim(Prim::Date) => DataType::Date32,
         Ty::Prim(Prim::Timestamp) => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+        Ty::Vec(elem) => DataType::List(Arc::new(Field::new(
+            "item",
+            arrow_type(elem)?,
+            matches!(**elem, Ty::Option(_)),
+        ))),
         other => return err(format!("`{other}` cannot be a table column")),
     })
 }
@@ -169,6 +174,34 @@ pub(crate) fn cell(array: &ArrayRef, i: usize) -> Result<Value, RuntimeError> {
                 chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc)
                     .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
             )
+        }
+        DataType::List(_) => {
+            use arrow::array::ListArray;
+            let list = array.as_any().downcast_ref::<ListArray>().expect("dtype");
+            if list.is_null(i) {
+                Value::None
+            } else {
+                let items = list.value(i);
+                let mut out = Vec::with_capacity(items.len());
+                for k in 0..items.len() {
+                    out.push(cell(&items, k)?);
+                }
+                Value::vec(out)
+            }
+        }
+        DataType::LargeList(_) => {
+            use arrow::array::LargeListArray;
+            let list = array.as_any().downcast_ref::<LargeListArray>().expect("dtype");
+            if list.is_null(i) {
+                Value::None
+            } else {
+                let items = list.value(i);
+                let mut out = Vec::with_capacity(items.len());
+                for k in 0..items.len() {
+                    out.push(cell(&items, k)?);
+                }
+                Value::vec(out)
+            }
         }
         other => return err(format!("unsupported column type {other}")),
     })

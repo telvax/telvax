@@ -3739,6 +3739,22 @@ fn ml_medoid(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(Ty::Prim(Prim::F64)))
 }
 
+fn ml_mmr(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    want(args, 2, &Ty::Prim(Prim::F64))?;
+    want_int(args, 3)?;
+    Ok(vec_of(Ty::Prim(Prim::I64)))
+}
+
+fn ml_ttest_ind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    Ok(Ty::Tuple(vec![Ty::Prim(Prim::F64), Ty::Prim(Prim::F64)]))
+}
+
 fn tensor_clip(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 3)?;
     want_tensor(args, 0)?;
@@ -7150,6 +7166,8 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::silhouette_score", sig(ml_silhouette)),
     ("std::ml::silhouette_precomputed", sig(ml_silhouette)),
     ("std::ml::kmeans_probabilities", sig(ml_kmeans_probs)),
+    ("std::ml::mmr", sig(ml_mmr)),
+    ("std::ml::ttest_ind", sig(ml_ttest_ind)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
     ("std::image::load", sig(image_load)),
     ("std::image::decode", sig(image_decode)),
