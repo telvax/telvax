@@ -326,15 +326,17 @@ and put its result in a named column. The column's type is worked out from the r
 window is null, so the result column is `V?`:
 
 ```telvax
-type Reading:
-    at: Timestamp
-    temp: f64?
-
-fn rolling_total(t: Table[Reading]) -> Table[{at: Timestamp, temp: f64?, total: f64?}]:
+fn rolling_total(t):
     t.rolling("total", 7, ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
 
-fn daily(t: Table[Reading]) -> Table[{at: Timestamp, total: f64}]:
+fn daily(t):
     t.resample_in_zone("at", "1d", "total", "America/New_York", ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
+
+fn main():
+    t = table.from_rows([Reading(at: time.datetime(2026, 10, 17, 16, 53, 3), temp: None),
+        Reading(at: time.datetime(2026, 10, 18, 16, 53, 3), temp: 21.5)])
+    print(rolling_total(t))
+    print(daily(t))
 ```
 
 `rolling_by("total", "at", std.time.duration(86400.0), f)` instead takes the rows in `(t - duration, t]`. `resample`
@@ -355,12 +357,12 @@ A column typed `T?` may hold empty values: `temp: f64?` reads CSV cells that are
 that finds an empty value is an error that names the column and says to write `?`.
 
 ```telvax
-type Reading:
-    id: Int
-    temp: f64?
-
-fn warm(t: Table[Reading]) -> Table[Reading]:
+fn warm(t):
     t.filter(r => r.temp.unwrap_or(0.0) > 20.0)
+
+fn main():
+    t = table.from_rows([Reading(id: 0, temp: None), Reading(id: 1, temp: 18.0), Reading(id: 2, temp: 25.0)])
+    print(warm(t))
 ```
 
 `Date` and `Timestamp` are column types for dates and times. In the table they are Arrow `Date32` and
@@ -372,13 +374,19 @@ build those texts, the parts (`year`, `month`, `day`, `hour`, `minute`, `second`
 IANA zones with daylight-saving rules. The text still compares and sorts as before, and SQL works on the columns.
 
 ```telvax
-type Event:
-    id: Int
-    day: Date
-    at: Timestamp?
-
-fn latest(t: Table[Event]) -> Table[Event]:
+fn latest(t):
     t.sort_by_desc("day").head(1)
+
+fn next_day(day):
+    time.add_days(day, 1)
+
+fn later(at: Timestamp, wait: time.Duration) -> Timestamp:
+    at + wait
+
+fn main():
+    e = table.from_rows([Event(id: 1, day: time.date(2026, 10, 17), at: time.datetime(2026, 10, 17, 16, 53, 3))])
+    print(latest(e))
+    print(next_day(time.date(2026, 10, 17)))
 ```
 
 `std.table.read_ipc(path)` and `write_ipc(table, path)` read and write an Arrow IPC file (Feather v2), which PyArrow,
@@ -1129,7 +1137,7 @@ error, or when the name belongs to a dependency). They follow imports into the o
 ## Strings and lists
 
 ```telvax
-fn demo(s) -> u64:
+fn demo(s):
     words = s.split(" ")  # List[Text]
     words.push("extra")
     if s.contains("telvax") and not s.starts_with("#"):
@@ -1248,14 +1256,14 @@ Telvax one checks the column names and types before it runs.
 ## Errors, tuples and iterators
 
 ```telvax
-fn split_pair(line) -> Result[(Text, Text), Text]:
+fn split_pair(line):
     parts = line.split("=")
     if parts.len() != 2:
         return Err(f"bad line: {line}")
     Ok((parts[0].trim(), parts[1].trim()))
 
-fn port_of(line) -> Result[Int, Text]:
-    let key, value = split_pair(line)?  # `?` returns the Err early
+fn port_of(line):
+    key, value = split_pair(line)?  # `?` returns the Err early
     match value.to_int():
         case Some(n):
             Ok(n)
