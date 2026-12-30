@@ -1206,12 +1206,20 @@ pub(crate) fn call_function(
         return crate::gcp::call(path, &args);
     }
     #[cfg(feature = "live")]
+    if path.starts_with("std::oidc::") {
+        return crate::oidc::call(path, &args);
+    }
+    #[cfg(feature = "live")]
     if path.starts_with("std::db::sqlite::") {
         return crate::sqlite::call(path, &args);
     }
     #[cfg(not(feature = "live"))]
     if path.starts_with("std::gcp::") {
         return err("std.gcp needs a build with the `live` feature");
+    }
+    #[cfg(not(feature = "live"))]
+    if path.starts_with("std::oidc::") {
+        return err("std.oidc needs a build with the `live` feature");
     }
     if path.starts_with("std::ml::GBDT::") {
         return crate::gbdt::call(path, &args, result);

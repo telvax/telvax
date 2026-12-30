@@ -3162,6 +3162,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
 
     f(
+        "std::oidc::verify",
+        "std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]",
+        "Verifies an RS256 OIDC JWT against a JWKS document, checks `iss`, `aud` and `exp`, and returns the claim object as JSON `Text`. Intended for validating `x-user-token` in `@endpoint` handlers.",
+    ),
+    f(
         "std::docker::ping",
         "std.docker.ping() -> Result[Text, Text]",
         "Native Docker Engine API client (Unix socket or `TELVAX_DOCKER_HOST`), no CLI or Python SDK (#710).",
