@@ -1,5 +1,5 @@
 //! `std.gcp`: cadeia ADC (Application Default Credentials) e clientes REST mínimos de
-//! GCS e BigQuery para migrar os repos da Globo sem chave de service account fixa (#700).
+//! GCS e BigQuery para pipelines em nuvem sem chave de service account fixa (#700).
 //!
 //! Ordem de resolução do token:
 //! 1. `GOOGLE_OAUTH_ACCESS_TOKEN` / `ACCESS_TOKEN` (token já emitido, ex.: Workload Identity);
