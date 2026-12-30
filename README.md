@@ -63,7 +63,7 @@ fn embed(s):
     s |> text.clean_whitespace() |> text.truncate(512) |> embedder.embed()
 
 @endpoint(POST, "/v1/embed")
-fn handle(payload) -> Result[Tensor[f32, 768], Status]:
+fn handle(payload):
     if payload.query.is_empty():
         return Err(Status.BadRequest("empty query"))
     Ok(embed(payload.query))

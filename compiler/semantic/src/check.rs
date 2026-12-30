@@ -504,6 +504,7 @@ fn method_module(ty: &Ty, name: &str) -> Option<&'static str> {
                     | "append"
                     | "push_all"
                     | "unique"
+                    | "compact"
                     | "flat_map"
                     | "group_by"
                     | "sort_by"
@@ -591,6 +592,7 @@ fn prelude(name: &str) -> Option<Vec<String>> {
         "print" => &["std", "io", "println"],
         // The everyday conversions and lengths, as in Python.
         "len" => &["std", "iter", "len"],
+        "compact" => &["std", "iter", "compact"],
         "set" => &["std", "set", "new"],
         "str" => &["std", "text", "to_text"],
         "int" => &["std", "math", "to_int"],
@@ -1311,13 +1313,31 @@ impl Checker {
             }
             self.fn_sigs.insert(f.name.node.clone(), (params, ret));
         }
+        // Pre-register named std objects (`OllamaEmbedder.new(..)`) so light functions using
+        // them can infer their return types before globals are lowered (#747).
+        for item in &program.items {
+            if let ast::Item::Let(l) = item
+                && l.ty.is_none()
+                && matches!(&l.init.node, ast::ExprKind::Call { .. })
+            {
+                let mut copy = self.clone();
+                copy.probing = true;
+                copy.diags.clear();
+                let init = copy.expr(&l.init, None);
+                let ty = copy.finalize_ty(&init.ty);
+                if matches!(ty, Ty::Named(_)) {
+                    self.globals.insert(l.name.node.clone(), ty);
+                }
+            }
+        }
         self.infer_whole_module(&mut fns);
         self.adopt_trait_returns(&mut fns);
         self.check_trait_impls(&fns);
 
         self.infer_returns(&mut fns);
 
-        // Globals, in source order.
+        // Globals, in source order. Their types may already be pre-registered above.
+        let mut seen_globals = HashSet::new();
         for item in &program.items {
             if let ast::Item::Let(l) = item {
                 let annotated = l.ty.as_ref().map(|t| self.resolve_type(t));
@@ -1332,11 +1352,9 @@ impl Checker {
                 let mut init = init;
                 self.finalize_expr(&mut init);
                 let ty = self.finalize_ty(&ty);
-                if self
-                    .globals
-                    .insert(l.name.node.clone(), ty.clone())
-                    .is_some()
-                {
+                let duplicate = !seen_globals.insert(l.name.node.clone());
+                self.globals.insert(l.name.node.clone(), ty.clone());
+                if duplicate {
                     self.err(
                         l.name.span.clone(),
                         format!("global `{}` is defined twice", l.name.node),
@@ -1776,6 +1794,149 @@ impl Checker {
         }
     }
 
+    fn nullable_pair(a: &Ty, b: &Ty) -> bool {
+        match (a, b) {
+            (Ty::Option(x), Ty::Option(y)) => Self::nullable_pair(x, y),
+            (Ty::Option(x), other) | (other, Ty::Option(x)) => {
+                !Self::has_open_ty(other) && (Self::has_open_ty(x) || &**x == other)
+            }
+            _ => false,
+        }
+    }
+
+    fn merge_field_ty(&self, old: &Ty, new: &Ty) -> Ty {
+        let a = self.resolve(old);
+        let b = self.resolve(new);
+        match (&a, &b) {
+            (Ty::Option(x), Ty::Option(y)) => {
+                let inner = if Self::has_open_ty(x) {
+                    (**y).clone()
+                } else {
+                    (**x).clone()
+                };
+                Ty::Option(Box::new(inner))
+            }
+            (Ty::Option(x), other) | (other, Ty::Option(x)) => {
+                if matches!(other, Ty::Unknown | Ty::Never | Ty::Infer(_)) {
+                    return a;
+                }
+                let inner = if Self::has_open_ty(x) {
+                    other.clone()
+                } else {
+                    (**x).clone()
+                };
+                Ty::Option(Box::new(inner))
+            }
+            _ => {
+                if Self::has_open_ty(&b) && !Self::has_open_ty(&a) {
+                    a
+                } else {
+                    b
+                }
+            }
+        }
+    }
+
+    fn expr_is_result(e: &ast::Expr) -> bool {
+        match &e.node {
+            ast::ExprKind::Call { callee, .. } => matches!(
+                &callee.node,
+                ast::ExprKind::Path(p)
+                    if p.len() == 1 && (p[0].node == "Ok" || p[0].node == "Err")
+            ),
+            ast::ExprKind::Match { arms, .. } => arms.iter().any(|a| Self::expr_is_result(&a.body)),
+            ast::ExprKind::If {
+                then, otherwise, ..
+            } => {
+                Self::tail_is_result(then) || otherwise.as_deref().is_some_and(Self::expr_is_result)
+            }
+            ast::ExprKind::Block(b) => b.tail.as_deref().is_some_and(Self::expr_is_result),
+            _ => false,
+        }
+    }
+
+    fn tail_is_result(body: &ast::Block) -> bool {
+        body.tail.as_deref().is_some_and(Self::expr_is_result)
+    }
+
+    fn uses_status(e: &ast::Expr) -> bool {
+        match &e.node {
+            ast::ExprKind::Path(p) => p.len() >= 2 && p[0].node == "Status",
+            ast::ExprKind::Call { callee, args } => {
+                Self::uses_status(callee) || args.iter().any(Self::uses_status)
+            }
+            ast::ExprKind::Field { base, .. } => {
+                matches!(&base.node, ast::ExprKind::Path(p) if p.len() == 1 && p[0].node == "Status")
+                    || Self::uses_status(base)
+            }
+            ast::ExprKind::Block(b) => Self::block_uses_status(b),
+            ast::ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                Self::uses_status(cond)
+                    || Self::block_uses_status(then)
+                    || otherwise.as_deref().is_some_and(Self::uses_status)
+            }
+            ast::ExprKind::Match { scrutinee, arms } => {
+                Self::uses_status(scrutinee) || arms.iter().any(|a| Self::uses_status(&a.body))
+            }
+            ast::ExprKind::Return(v) => v.as_deref().is_some_and(Self::uses_status),
+            ast::ExprKind::Pipe { lhs, rhs } => Self::uses_status(lhs) || Self::uses_status(rhs),
+            ast::ExprKind::Binary { lhs, rhs, .. } => {
+                Self::uses_status(lhs) || Self::uses_status(rhs)
+            }
+            _ => false,
+        }
+    }
+
+    fn block_uses_status(b: &ast::Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            ast::Stmt::Expr(e) => Self::uses_status(e),
+            ast::Stmt::Let(l) => Self::uses_status(&l.init),
+        }) || b.tail.as_deref().is_some_and(Self::uses_status)
+    }
+
+    fn result_error_ty(f: &ast::Fn) -> Ty {
+        if f.attrs.iter().any(|a| a.name.node == "endpoint") && Self::block_uses_status(&f.body) {
+            std_type("std::http::Status").unwrap_or_else(|| Ty::str())
+        } else {
+            Ty::str()
+        }
+    }
+
+    fn seeded_result_ty(&mut self, name: &str, f: &ast::Fn) -> Ty {
+        if let Some(Ty::Result(ok, _)) = self.fn_sigs.get(name).map(|(_, r)| self.resolve(r))
+            && matches!(*ok, Ty::Infer(_))
+        {
+            return Ty::Result(ok, Box::new(Self::result_error_ty(f)));
+        }
+        self.subst.push(None);
+        Ty::Result(
+            Box::new(Ty::Infer((self.subst.len() - 1) as u32)),
+            Box::new(Self::result_error_ty(f)),
+        )
+    }
+
+    fn contains_unknown(ty: &Ty) -> bool {
+        match ty {
+            Ty::Unknown => true,
+            Ty::Vec(t) | Ty::Option(t) | Ty::Task(t) | Ty::Cache(t) | Ty::Set(t) => {
+                Self::contains_unknown(t)
+            }
+            Ty::Tuple(items) | Ty::Fn(items, _) => {
+                items.iter().any(Self::contains_unknown)
+                    || matches!(ty, Ty::Fn(_, r) if Self::contains_unknown(r))
+            }
+            Ty::Result(a, b) | Ty::Map(a, b) => {
+                Self::contains_unknown(a) || Self::contains_unknown(b)
+            }
+            Ty::VecStore { meta, .. } => Self::contains_unknown(meta),
+            _ => false,
+        }
+    }
+
     /// Pass 1 of RFC 0056: unify each omitted parameter with its default expression's type,
     /// defaulting integer literals to `Int` in an inferred context, and record literal text
     /// defaults for check-time Parquet schema inference.
@@ -1890,22 +2051,44 @@ impl Checker {
                 if omitted_ret {
                     telvax_ast::tail::tailify_block(&mut f.body);
                 }
-                let original_ret = self.fn_sigs[name].1.clone();
                 let mut copy = self.clone();
                 copy.probing = true;
                 copy.diags.clear();
                 copy.impl_ty = impl_ty;
                 copy.return_exprs.clear();
+                let seeded = copy.seeded_result_ty(name, &f);
+                let original_ret = if Self::tail_is_result(&f.body) {
+                    seeded.clone()
+                } else {
+                    self.fn_sigs[name].1.clone()
+                };
                 if omitted_ret && let Some(sig) = copy.fn_sigs.get_mut(name) {
-                    sig.1 = Ty::Unknown;
+                    sig.1 = if Self::tail_is_result(&f.body) {
+                        seeded
+                    } else {
+                        Ty::Unknown
+                    };
                 }
                 let before_diags = copy.diags.len();
                 let out = copy.lower_fn(&f);
                 copy.drain_infer_constraints();
                 let mut tailified_ok = false;
                 if omitted_ret {
-                    let inferred = (copy.diags.len() == before_diags)
-                        .then(|| copy.inferred_return(&out.body.ty, &copy.return_exprs.clone()))
+                    let params_open = copy.fn_sigs.get(name).is_some_and(|(ps, _)| {
+                        ps.iter().any(|p| matches!(copy.resolve(p), Ty::Infer(_)))
+                    });
+                    let returns_open = copy
+                        .return_exprs
+                        .iter()
+                        .any(|r| matches!(copy.resolve(r), Ty::Unknown));
+                    let inferred = (!params_open && !returns_open)
+                        .then(|| {
+                            (copy.diags.len() == before_diags)
+                                .then(|| {
+                                    copy.inferred_return(&out.body.ty, &copy.return_exprs.clone())
+                                })
+                                .flatten()
+                        })
                         .flatten();
                     tailified_ok = inferred.is_some();
                     if let Some(sig) = copy.fn_sigs.get_mut(name) {
@@ -1913,9 +2096,7 @@ impl Checker {
                     }
                 }
                 self.adopt_probe(copy, &order);
-                // A light function's body is tailified for HIR parity with annotated functions,
-                // including `main` whose `->` was omitted (RFC 0056 §1).
-                if tailified_ok && omitted_ret {
+                if omitted_ret && (tailified_ok || Self::tail_is_result(&f.body)) {
                     fns[idx].0 = f;
                 }
             }
@@ -2239,8 +2420,8 @@ impl Checker {
                 copy.skip_finalize = true;
                 copy.return_exprs.clear();
                 if let Some(sig) = copy.fn_sigs.get_mut(&f.name.node) {
-                    sig.1 = if tail_is_result(&f.body) {
-                        Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::str()))
+                    sig.1 = if result_tail {
+                        Ty::Result(Box::new(Ty::Unknown), Box::new(Self::result_error_ty(&f)))
                     } else {
                         Ty::Unknown
                     };
@@ -2250,10 +2431,19 @@ impl Checker {
                 let returns = copy.return_exprs.clone();
                 let ty = match copy.inferred_return(&body.body.ty, &returns) {
                     Some(t) => t,
-                    None if result_tail => Ty::Result(Box::new(Ty::Unknown), Box::new(Ty::str())),
+                    None if result_tail => {
+                        Ty::Result(Box::new(Ty::Unknown), Box::new(Self::result_error_ty(&f)))
+                    }
                     None => return true,
                 };
-                if copy.diags.len() > known {
+                if copy.diags.len() > known && !result_tail {
+                    return true;
+                }
+                if copy
+                    .return_exprs
+                    .iter()
+                    .any(|r| matches!(copy.resolve(r), Ty::Unknown))
+                {
                     return true;
                 }
                 self.subst = copy.subst;
@@ -2337,6 +2527,17 @@ impl Checker {
             }
             if names[0] == "std" || self.imports.contains_key(names[0]) {
                 return Ty::Named(names.join("::"));
+            }
+            let short = format!("std::{}", names.join("::"));
+            let shadowed = self.lookup_local(names[0]).is_some()
+                || self.globals.contains_key(names[0])
+                || self.fn_sigs.contains_key(names[0])
+                || self.struct_fields.contains_key(names[0])
+                || self.enums.contains_key(names[0])
+                || self.traits.contains_key(names[0])
+                || self.aliases.contains_key(names[0]);
+            if !shadowed && stdlib::is_type(&short) {
+                return std_type(&short).unwrap_or_else(|| Ty::Named(short));
             }
             self.err(
                 t.span.clone(),
@@ -2756,6 +2957,16 @@ impl Checker {
                 .cloned()
                 .ok_or_else(|| "write the row type".into()),
             _ => Err("write the row type".into()),
+        }
+    }
+
+    /// The type of a table reader: `Table[Row]` or `List[Table[Row]]` for batches (#748).
+    fn reader_ty(&mut self, is_batches: bool, span: &Span, columns: Vec<(String, Ty)>) -> Ty {
+        let table = self.anon_table(columns, span);
+        if is_batches {
+            Ty::Vec(Box::new(table))
+        } else {
+            table
         }
     }
 
@@ -4351,10 +4562,11 @@ impl Checker {
         let Ty::Result(ok, err) = operand else {
             return None;
         };
-        if let Some(want) = expected
-            && !self.resolve(want).accepts(&ok)
-        {
-            return None;
+        if let Some(want) = expected {
+            let want = self.resolve(want);
+            if matches!(want, Ty::Result(..)) || !want.accepts(&ok) {
+                return None;
+            }
         }
         if !ret_err.accepts(&err) && self.error_conversion(&ret_err, &err).is_none() {
             return None;
@@ -4581,6 +4793,9 @@ impl Checker {
                 Self::mk(hir::ExprKind::FString(parts), Ty::str(), span)
             }
             K::Field { base, name } => {
+                if let Some(path) = self.short_module_chain(&e.node) {
+                    return self.path(&path, expected, span);
+                }
                 if let Some(path) = self.short_module_field(base, name) {
                     return self.path(&path, expected, span);
                 }
@@ -4845,7 +5060,8 @@ impl Checker {
                 let ret = self.ret.clone();
                 let value = match value {
                     Some(v) => {
-                        let v = self.expr(v, Some(&ret));
+                        let expected = (!matches!(ret, Ty::Unknown)).then_some(&ret);
+                        let v = self.expr(v, expected);
                         self.return_exprs.push(v.ty.clone());
                         Some(Box::new(self.coerce(v, &ret)))
                     }
@@ -6963,7 +7179,9 @@ impl Checker {
             }
             _ => ": add a `_` arm".to_string(),
         };
-        self.err(span.clone(), format!("non-exhaustive `match`{missing}"));
+        if !matches!(sty, Ty::Unknown) {
+            self.err(span.clone(), format!("non-exhaustive `match`{missing}"));
+        }
     }
 
     /// For each arm, whether the arms before it (leaving out the ones with a guard) already take
@@ -7279,6 +7497,54 @@ impl Checker {
             return None;
         }
         Some(vec![p[0].clone(), name.clone()])
+    }
+
+    /// `random.Generator.new` is sugar for `std.random.Generator.new` when no local binding
+    /// shadows `random` and the full path names a stdlib function (#752).
+    fn short_module_chain(&self, e: &ast::ExprKind) -> Option<Vec<ast::Ident>> {
+        let mut rev: Vec<ast::Ident> = Vec::new();
+        let mut cur = e;
+        loop {
+            match cur {
+                ast::ExprKind::Field { base, name } => {
+                    rev.push(name.clone());
+                    cur = &base.node;
+                }
+                ast::ExprKind::Path(p) if p.len() == 1 => {
+                    rev.push(p[0].clone());
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        if rev.len() < 3 || rev.len() > 5 {
+            return None;
+        }
+        rev.reverse();
+        let first = &rev[0].node;
+        if self.lookup_local(first).is_some()
+            || self.globals.contains_key(first)
+            || self.fn_sigs.contains_key(first)
+            || self.generic_fns.contains_key(first)
+            || self.imports.contains_key(first)
+            || self.struct_fields.contains_key(first)
+            || self.enums.contains_key(first)
+            || self.traits.contains_key(first)
+            || self.aliases.contains_key(first)
+        {
+            return None;
+        }
+        if !telvax_ast::is_std_module(first) {
+            return None;
+        }
+        let joined = format!(
+            "std::{}",
+            rev.iter()
+                .map(|i| i.node.as_str())
+                .collect::<Vec<_>>()
+                .join("::")
+        );
+        stdlib::function(&joined).is_some().then_some(rev)
     }
 
     fn path(&mut self, p: &[ast::Ident], expected: Option<&Ty>, span: &Span) -> hir::Expr {
@@ -8159,22 +8425,47 @@ impl Checker {
             let want = expected
                 .or(inferred_tensor.as_ref())
                 .map(|e| self.resolve(e));
-            // `read_csv("file.csv")` with no row type asked for: the columns of the file.
+            let reader_name = match &callee.kind {
+                hir::ExprKind::Extern(path) => Some(path.join("::")),
+                _ => None,
+            };
+            let is_batches = matches!(
+                reader_name.as_deref(),
+                Some(
+                    "std::table::read_csv_batches"
+                        | "std::table::read_parquet_batches"
+                        | "std::table::read_ipc_batches"
+                )
+            );
             let csv_columns = match (&callee.kind, checked.first().map(|a| &a.kind)) {
                 (hir::ExprKind::Extern(path), Some(hir::ExprKind::Lit(hir::Lit::Str(file))))
-                    if want.is_none() && path.join("::") == "std::table::read_csv" =>
+                    if want.is_none()
+                        && matches!(
+                            path.join("::").as_str(),
+                            "std::table::read_csv"
+                                | "std::table::lazy_csv"
+                                | "std::table::read_csv_batches"
+                        ) =>
                 {
                     crate::csv_infer::infer_columns(file)
                 }
                 _ => None,
             };
-            // `read_parquet(path)` with no row type asked for: the Arrow schema in the footer
-            // (RFC 0056 §3). The path may be a literal, a top-level text constant, or a `main`
-            // default literal that inference has already constrained to `Text`.
             let parquet_columns = match (&callee.kind, checked.first()) {
                 (hir::ExprKind::Extern(path), Some(first))
-                    if want.is_none() && path.join("::") == "std::table::read_parquet" =>
+                    if want.is_none()
+                        && matches!(
+                            path.join("::").as_str(),
+                            "std::table::read_parquet"
+                                | "std::table::lazy_parquet"
+                                | "std::table::read_parquet_batches"
+                        ) =>
                 {
+                    let fn_name = match path.join("::").as_str() {
+                        "std::table::lazy_parquet" => "lazy_parquet",
+                        "std::table::read_parquet_batches" => "read_parquet_batches",
+                        _ => "read_parquet",
+                    };
                     Some(match self.literal_table_path(first) {
                         Ok(file) => crate::parquet_infer::infer_columns(&file).map_err(|e| {
                             let (code, msg) = match e {
@@ -8182,17 +8473,37 @@ impl Checker {
                                 crate::parquet_infer::Error::Type(m) => ("E-PARQUET-TYPE", m),
                             };
                             format!(
-                                "{code}: cannot infer the row type of `read_parquet`: {msg}; write the row type, e.g. `let t: Table[Row] = table.read_parquet(...)`"
+                                "{code}: cannot infer the row type of `{fn_name}`: {msg}; write the row type, e.g. `let t: Table[Row] = table.{fn_name}(...)`"
                             )
                         }),
                         Err(msg) => Err(format!(
-                            "E-PARQUET-PATH: cannot infer the row type of `read_parquet`: {msg}; write the row type, e.g. `let t: Table[Row] = table.read_parquet(...)`"
+                            "E-PARQUET-PATH: cannot infer the row type of `{fn_name}`: {msg}; write the row type, e.g. `let t: Table[Row] = table.{fn_name}(...)`"
                         )),
                     })
                 }
                 _ => None,
             };
             if let Some(Err(msg)) = &parquet_columns {
+                self.err(span.clone(), msg);
+            }
+            let ipc_columns = match (&callee.kind, checked.first()) {
+                (hir::ExprKind::Extern(path), Some(first))
+                    if want.is_none() && path.join("::") == "std::table::read_ipc_batches" =>
+                {
+                    Some(match self.literal_table_path(first) {
+                        Ok(file) => crate::ipc_infer::infer_columns(&file).map_err(|msg| {
+                            format!(
+                                "E-IPC-SCHEMA: cannot infer the row type of `read_ipc_batches`: {msg}; write the row type, e.g. `let parts: List[Table[Row]] = table.read_ipc_batches(...)`"
+                            )
+                        }),
+                        Err(msg) => Err(format!(
+                            "E-IPC-PATH: cannot infer the row type of `read_ipc_batches`: {msg}; write the row type, e.g. `let parts: List[Table[Row]] = table.read_ipc_batches(...)`"
+                        )),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(Err(msg)) = &ipc_columns {
                 self.err(span.clone(), msg);
             }
             // `t.sql(query)` with no row type asked for: canonical RFC 0047 feature
@@ -8219,7 +8530,8 @@ impl Checker {
             }
             ty = match want {
                 _ if matches!(sql_columns, Some(Err(_)))
-                    || matches!(parquet_columns, Some(Err(_))) =>
+                    || matches!(parquet_columns, Some(Err(_)))
+                    || matches!(ipc_columns, Some(Err(_))) =>
                 {
                     Ty::Unknown
                 }
@@ -8227,13 +8539,16 @@ impl Checker {
                     let Some(Ok(columns)) = sql_columns else {
                         unreachable!()
                     };
-                    self.anon_table(columns, span)
+                    self.reader_ty(is_batches, span, columns)
                 }
                 _ if csv_columns.is_some() => {
-                    self.anon_table(csv_columns.unwrap_or_default(), span)
+                    self.reader_ty(is_batches, span, csv_columns.unwrap_or_default())
                 }
                 _ if matches!(parquet_columns, Some(Ok(_))) => {
-                    self.anon_table(parquet_columns.unwrap().unwrap(), span)
+                    self.reader_ty(is_batches, span, parquet_columns.unwrap().unwrap())
+                }
+                _ if matches!(ipc_columns, Some(Ok(_))) => {
+                    self.reader_ty(is_batches, span, ipc_columns.unwrap().unwrap())
                 }
                 // The context knows nothing about the type; the runtime checks the real shape.
                 Some(Ty::Unknown | Ty::Never) => Ty::Unknown,
@@ -8375,14 +8690,32 @@ impl Checker {
             _ => (Ty::Unknown, Ty::Unknown),
         };
         let want = if is_ok { &want_ok } else { &want_err };
-        let arg = self.expr(arg, Some(want));
+        let arg = if matches!(want, Ty::Unknown | Ty::Infer(_)) {
+            self.expr(arg, None)
+        } else {
+            self.expr(arg, Some(want))
+        };
         let errors = self.diags.len();
-        let arg = self.coerce_plain(arg, want);
+        let arg = if let Ty::Infer(id) = want
+            && Self::contains_unknown(&arg.ty)
+        {
+            if !self.default_unknown_infers.contains(id) {
+                self.default_unknown_infers.push(*id);
+            }
+            arg
+        } else {
+            self.coerce_plain(arg, want)
+        };
         let ty = if is_ok {
             Ty::Result(Box::new(arg.ty.clone()), Box::new(want_err))
         } else {
             Ty::Result(Box::new(want_ok), Box::new(arg.ty.clone()))
         };
+        if !Self::contains_unknown(&ty)
+            && let Some(e @ Ty::Result(..)) = expected.as_ref()
+        {
+            self.unify(e, &ty);
+        }
         // Keep the declared type when the argument is less specific.
         let ty = match expected.as_ref() {
             Some(e @ Ty::Result(..)) if e.accepts(&ty) || self.diags.len() > errors => e.clone(),
@@ -9019,7 +9352,13 @@ impl Checker {
                 .collect();
             let both_known = prev.iter().all(|(_, t)| !Self::has_open_ty(t))
                 && decl_resolved.iter().all(|(_, t)| !Self::has_open_ty(t));
-            if prev != decl_resolved && both_known {
+            let nullability_only = prev != decl_resolved
+                && prev.len() == decl_resolved.len()
+                && prev
+                    .iter()
+                    .zip(&decl_resolved)
+                    .all(|((_, a), (_, b))| a == b || Self::nullable_pair(a, b));
+            if prev != decl_resolved && both_known && !nullability_only {
                 let conflict = InferConflict::Record(
                     name.to_string(),
                     prev.clone(),
@@ -9041,11 +9380,7 @@ impl Checker {
                             .find(|(n2, _)| n2 == n)
                             .map(|(_, t)| t.clone())
                             .unwrap_or(Ty::Unknown);
-                        let ty = if Self::has_open_ty(&new) && !Self::has_open_ty(old) {
-                            old.clone()
-                        } else {
-                            new
-                        };
+                        let ty = self.merge_field_ty(old, &new);
                         (n.clone(), ty)
                     })
                     .collect();
@@ -9066,6 +9401,30 @@ impl Checker {
                 defaults: Vec::new(),
                 span: span.clone(),
             });
+        }
+        let final_fields = self.struct_fields.get(name).cloned().unwrap_or_default();
+        for (fname, value) in &mut out {
+            let field_ty = final_fields
+                .iter()
+                .find(|(n, _)| n == fname)
+                .map(|(_, ty)| self.resolve(ty));
+            if let Some(Ty::Option(_)) = field_ty
+                && !matches!(value.ty, Ty::Option(_) | Ty::Unknown | Ty::Never)
+            {
+                let ty = Ty::Option(Box::new(value.ty.clone()));
+                let span = value.span.clone();
+                let inner =
+                    std::mem::replace(value, Self::mk(hir::ExprKind::Error, Ty::Unknown, &span));
+                *value = Self::mk(
+                    hir::ExprKind::EnumCtor {
+                        enum_name: "Option".into(),
+                        variant: "Some".into(),
+                        args: vec![inner],
+                    },
+                    ty,
+                    &span,
+                );
+            }
         }
         Self::mk(
             hir::ExprKind::StructLit {
