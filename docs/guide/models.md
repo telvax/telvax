@@ -114,12 +114,12 @@ To line up the numbers across the two pipelines:
 ## `std.onnx` and `std.tokenize`
 
 ```telvax ignore
-from std.onnx import OnnxModel
+from onnx import OnnxModel
 
 fn main() -> Result[Text, Text]:
-    model = std.onnx.load("models/classifier.onnx")?
-    std.io.println(std.json.stringify(model.inputs()))    # [["input", "float32", [1, 16, 96]]]
-    x = std.onnx.floats(values, [1, 16, 96])
+    model = onnx.load("models/classifier.onnx")?
+    io.println(json.stringify(model.inputs()))    # [["input", "float32", [1, 16, 96]]]
+    x = onnx.floats(values, [1, 16, 96])
     out = model.run({"input": x})?
     Ok(f"{out["scores"].floats()}")
 ```
@@ -150,9 +150,9 @@ feature (`wgpu`: Vulkan on Linux and Windows, Metal on macOS, DirectX where avai
 
 ```telvax
 fn forward(a, b):
-    x = std.tensor.to_device(a)  # the one host-to-device copy
-    y = std.tensor.to_device(b)
-    std.tensor.matmul(std.tensor.scale(std.tensor.add(x, y), 0.5), y)
+    x = tensor.to_device(a)  # the one host-to-device copy
+    y = tensor.to_device(b)
+    tensor.matmul(tensor.scale(tensor.add(x, y), 0.5), y)
 
 fn main():
     a = tensor.from_rows([[1.0, 2.0], [3.0, 4.0]])

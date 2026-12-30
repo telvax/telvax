@@ -92,7 +92,7 @@ store, builds a prompt from the hits and asks a model, as one `@endpoint`. Stage
 `|>`:
 
 ```telvax ignore
-answer = prompt |> llm.complete() |> std.text.trim()
+answer = prompt |> llm.complete() |> text.trim()
 ```
 
 ```sh
@@ -110,7 +110,7 @@ talks to the real ones.
 
 ```telvax
 fn count_words(text):
-    counts = std.map.new()
+    counts = map.new()
     for word in text.to_lowercase().split(" "):
         seen = counts.get(word).unwrap_or(0)
         counts.insert(word, seen + 1)

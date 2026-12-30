@@ -54,13 +54,13 @@ language. Tensor shapes are part of the type system, a pipeline operator (`|>`) 
 function marked `@endpoint` becomes an HTTP route with validation and JSON handling generated for it.
 
 ```telvax
-import std.ai.embeddings.OllamaEmbedder
-import std.http.Status
+import ai.embeddings.OllamaEmbedder
+import http.Status
 
 embedder = OllamaEmbedder.new("nomic-embed-text")
 
-fn embed(text):
-    text |> std.text.clean_whitespace() |> std.text.truncate(512) |> embedder.embed()
+fn embed(s):
+    s |> text.clean_whitespace() |> text.truncate(512) |> embedder.embed()
 
 @endpoint(POST, "/v1/embed")
 fn handle(payload) -> Result[Tensor[f32, 768], Status]:
