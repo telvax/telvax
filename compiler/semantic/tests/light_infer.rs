@@ -350,8 +350,14 @@ fn lazy_and_batch_readers_infer_their_schemas() {
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::{DataType, Field, Schema};
 
-    let pq = footer_parquet("readers", "message schema { OPTIONAL INT64 id; OPTIONAL DOUBLE score; }");
-    let csv = format!("{}/../../examples/dataframe/sales.csv", env!("CARGO_MANIFEST_DIR"));
+    let pq = footer_parquet(
+        "readers",
+        "message schema { OPTIONAL INT64 id; OPTIONAL DOUBLE score; }",
+    );
+    let csv = format!(
+        "{}/../../examples/dataframe/sales.csv",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let csv = csv.as_str();
     let ipc_path = std::env::temp_dir().join(format!("tvx-rfc0060-{}.feather", std::process::id()));
     {
@@ -382,22 +388,39 @@ fn main():
             hir::ExprKind::Block(b) => {
                 for s in &b.stmts {
                     match s {
-                        hir::Stmt::Let { local, init } => out.push((local.name.clone(), local.ty.clone())),
+                        hir::Stmt::Let { local, init } => {
+                            out.push((local.name.clone(), local.ty.clone()))
+                        }
                         hir::Stmt::Expr(x) => locals_in(x, out),
                     }
                 }
-                if let Some(tail) = &b.tail { locals_in(tail, out); }
+                if let Some(tail) = &b.tail {
+                    locals_in(tail, out);
+                }
             }
             hir::ExprKind::Call { callee, args } => {
                 locals_in(callee, out);
-                for a in args { locals_in(a, out); }
+                for a in args {
+                    locals_in(a, out);
+                }
             }
             _ => {}
         }
     }
     let mut inferred = Vec::new();
-    locals_in(&hir::Expr { kind: hir::ExprKind::Block(main.body.clone()), ty: Ty::Unit, span: main.span.clone() }, &mut inferred);
-    let inferred: Vec<Ty> = inferred.into_iter().filter(|(n, _)| "abcde".contains(n.as_str())).map(|(_, t)| t).collect();
+    locals_in(
+        &hir::Expr {
+            kind: hir::ExprKind::Block(main.body.clone()),
+            ty: Ty::Unit,
+            span: main.span.clone(),
+        },
+        &mut inferred,
+    );
+    let inferred: Vec<Ty> = inferred
+        .into_iter()
+        .filter(|(n, _)| "abcde".contains(n.as_str()))
+        .map(|(_, t)| t)
+        .collect();
     assert_eq!(inferred.len(), 5);
     assert!(matches!(inferred[0], Ty::Table(_)));
     assert!(matches!(inferred[1], Ty::Vec(_)));

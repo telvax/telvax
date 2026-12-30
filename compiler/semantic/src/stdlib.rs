@@ -268,7 +268,10 @@ fn iter_compact(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     match elem(args, 0)? {
         Ty::Option(inner) => Ok(vec_of((*inner).clone())),
-        other => Err(format!("compact needs a list of optional values, found `{}`", other)),
+        other => Err(format!(
+            "compact needs a list of optional values, found `{}`",
+            other
+        )),
     }
 }
 

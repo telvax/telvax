@@ -1809,18 +1809,30 @@ impl Checker {
         let b = self.resolve(new);
         match (&a, &b) {
             (Ty::Option(x), Ty::Option(y)) => {
-                let inner = if Self::has_open_ty(x) { (**y).clone() } else { (**x).clone() };
+                let inner = if Self::has_open_ty(x) {
+                    (**y).clone()
+                } else {
+                    (**x).clone()
+                };
                 Ty::Option(Box::new(inner))
             }
             (Ty::Option(x), other) | (other, Ty::Option(x)) => {
                 if matches!(other, Ty::Unknown | Ty::Never | Ty::Infer(_)) {
                     return a;
                 }
-                let inner = if Self::has_open_ty(x) { other.clone() } else { (**x).clone() };
+                let inner = if Self::has_open_ty(x) {
+                    other.clone()
+                } else {
+                    (**x).clone()
+                };
                 Ty::Option(Box::new(inner))
             }
             _ => {
-                if Self::has_open_ty(&b) && !Self::has_open_ty(&a) { a } else { b }
+                if Self::has_open_ty(&b) && !Self::has_open_ty(&a) {
+                    a
+                } else {
+                    b
+                }
             }
         }
     }
@@ -1833,9 +1845,10 @@ impl Checker {
                     if p.len() == 1 && (p[0].node == "Ok" || p[0].node == "Err")
             ),
             ast::ExprKind::Match { arms, .. } => arms.iter().any(|a| Self::expr_is_result(&a.body)),
-            ast::ExprKind::If { then, otherwise, .. } => {
-                Self::tail_is_result(then)
-                    || otherwise.as_deref().is_some_and(Self::expr_is_result)
+            ast::ExprKind::If {
+                then, otherwise, ..
+            } => {
+                Self::tail_is_result(then) || otherwise.as_deref().is_some_and(Self::expr_is_result)
             }
             ast::ExprKind::Block(b) => b.tail.as_deref().is_some_and(Self::expr_is_result),
             _ => false,
@@ -1857,8 +1870,13 @@ impl Checker {
                     || Self::uses_status(base)
             }
             ast::ExprKind::Block(b) => Self::block_uses_status(b),
-            ast::ExprKind::If { cond, then, otherwise } => {
-                Self::uses_status(cond) || Self::block_uses_status(then)
+            ast::ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                Self::uses_status(cond)
+                    || Self::block_uses_status(then)
                     || otherwise.as_deref().is_some_and(Self::uses_status)
             }
             ast::ExprKind::Match { scrutinee, arms } => {
@@ -1866,7 +1884,9 @@ impl Checker {
             }
             ast::ExprKind::Return(v) => v.as_deref().is_some_and(Self::uses_status),
             ast::ExprKind::Pipe { lhs, rhs } => Self::uses_status(lhs) || Self::uses_status(rhs),
-            ast::ExprKind::Binary { lhs, rhs, .. } => Self::uses_status(lhs) || Self::uses_status(rhs),
+            ast::ExprKind::Binary { lhs, rhs, .. } => {
+                Self::uses_status(lhs) || Self::uses_status(rhs)
+            }
             _ => false,
         }
     }
@@ -2044,25 +2064,32 @@ impl Checker {
                     self.fn_sigs[name].1.clone()
                 };
                 if omitted_ret && let Some(sig) = copy.fn_sigs.get_mut(name) {
-                    sig.1 = if Self::tail_is_result(&f.body) { seeded } else { Ty::Unknown };
+                    sig.1 = if Self::tail_is_result(&f.body) {
+                        seeded
+                    } else {
+                        Ty::Unknown
+                    };
                 }
                 let before_diags = copy.diags.len();
                 let out = copy.lower_fn(&f);
                 copy.drain_infer_constraints();
                 let mut tailified_ok = false;
                 if omitted_ret {
-                    let params_open = copy
-                        .fn_sigs
-                        .get(name)
-                        .is_some_and(|(ps, _)| ps.iter().any(|p| matches!(copy.resolve(p), Ty::Infer(_))));
+                    let params_open = copy.fn_sigs.get(name).is_some_and(|(ps, _)| {
+                        ps.iter().any(|p| matches!(copy.resolve(p), Ty::Infer(_)))
+                    });
                     let returns_open = copy
                         .return_exprs
                         .iter()
                         .any(|r| matches!(copy.resolve(r), Ty::Unknown));
                     let inferred = (!params_open && !returns_open)
-                        .then(|| (copy.diags.len() == before_diags)
-                            .then(|| copy.inferred_return(&out.body.ty, &copy.return_exprs.clone()))
-                            .flatten())
+                        .then(|| {
+                            (copy.diags.len() == before_diags)
+                                .then(|| {
+                                    copy.inferred_return(&out.body.ty, &copy.return_exprs.clone())
+                                })
+                                .flatten()
+                        })
                         .flatten();
                     tailified_ok = inferred.is_some();
                     if let Some(sig) = copy.fn_sigs.get_mut(name) {
@@ -2395,7 +2422,9 @@ impl Checker {
                 let returns = copy.return_exprs.clone();
                 let ty = match copy.inferred_return(&body.body.ty, &returns) {
                     Some(t) => t,
-                    None if result_tail => Ty::Result(Box::new(Ty::Unknown), Box::new(Self::result_error_ty(&f))),
+                    None if result_tail => {
+                        Ty::Result(Box::new(Ty::Unknown), Box::new(Self::result_error_ty(&f)))
+                    }
                     None => return true,
                 };
                 if copy.diags.len() > known && !result_tail {
@@ -2925,7 +2954,11 @@ impl Checker {
     /// The type of a table reader: `Table[Row]` or `List[Table[Row]]` for batches (#748).
     fn reader_ty(&mut self, is_batches: bool, span: &Span, columns: Vec<(String, Ty)>) -> Ty {
         let table = self.anon_table(columns, span);
-        if is_batches { Ty::Vec(Box::new(table)) } else { table }
+        if is_batches {
+            Ty::Vec(Box::new(table))
+        } else {
+            table
+        }
     }
 
     /// The literal file path of a `read_parquet` call (RFC 0056 §3).
@@ -7473,7 +7506,13 @@ impl Checker {
         if !telvax_ast::is_std_module(first) {
             return None;
         }
-        let joined = format!("std::{}", rev.iter().map(|i| i.node.as_str()).collect::<Vec<_>>().join("::"));
+        let joined = format!(
+            "std::{}",
+            rev.iter()
+                .map(|i| i.node.as_str())
+                .collect::<Vec<_>>()
+                .join("::")
+        );
         stdlib::function(&joined).is_some().then_some(rev)
     }
 
@@ -8361,14 +8400,20 @@ impl Checker {
             };
             let is_batches = matches!(
                 reader_name.as_deref(),
-                Some("std::table::read_csv_batches" | "std::table::read_parquet_batches" | "std::table::read_ipc_batches")
+                Some(
+                    "std::table::read_csv_batches"
+                        | "std::table::read_parquet_batches"
+                        | "std::table::read_ipc_batches"
+                )
             );
             let csv_columns = match (&callee.kind, checked.first().map(|a| &a.kind)) {
                 (hir::ExprKind::Extern(path), Some(hir::ExprKind::Lit(hir::Lit::Str(file))))
                     if want.is_none()
                         && matches!(
                             path.join("::").as_str(),
-                            "std::table::read_csv" | "std::table::lazy_csv" | "std::table::read_csv_batches"
+                            "std::table::read_csv"
+                                | "std::table::lazy_csv"
+                                | "std::table::read_csv_batches"
                         ) =>
                 {
                     crate::csv_infer::infer_columns(file)
@@ -8380,7 +8425,9 @@ impl Checker {
                     if want.is_none()
                         && matches!(
                             path.join("::").as_str(),
-                            "std::table::read_parquet" | "std::table::lazy_parquet" | "std::table::read_parquet_batches"
+                            "std::table::read_parquet"
+                                | "std::table::lazy_parquet"
+                                | "std::table::read_parquet_batches"
                         ) =>
                 {
                     let fn_name = match path.join("::").as_str() {
@@ -8458,7 +8505,9 @@ impl Checker {
                     Ty::Unknown
                 }
                 _ if matches!(sql_columns, Some(Ok(_))) => {
-                    let Some(Ok(columns)) = sql_columns else { unreachable!() };
+                    let Some(Ok(columns)) = sql_columns else {
+                        unreachable!()
+                    };
                     self.reader_ty(is_batches, span, columns)
                 }
                 _ if csv_columns.is_some() => {
@@ -9274,7 +9323,10 @@ impl Checker {
                 && decl_resolved.iter().all(|(_, t)| !Self::has_open_ty(t));
             let nullability_only = prev != decl_resolved
                 && prev.len() == decl_resolved.len()
-                && prev.iter().zip(&decl_resolved).all(|((_, a), (_, b))| a == b || Self::nullable_pair(a, b));
+                && prev
+                    .iter()
+                    .zip(&decl_resolved)
+                    .all(|((_, a), (_, b))| a == b || Self::nullable_pair(a, b));
             if prev != decl_resolved && both_known && !nullability_only {
                 let conflict = InferConflict::Record(
                     name.to_string(),
@@ -9330,10 +9382,8 @@ impl Checker {
             {
                 let ty = Ty::Option(Box::new(value.ty.clone()));
                 let span = value.span.clone();
-                let inner = std::mem::replace(
-                    value,
-                    Self::mk(hir::ExprKind::Error, Ty::Unknown, &span),
-                );
+                let inner =
+                    std::mem::replace(value, Self::mk(hir::ExprKind::Error, Ty::Unknown, &span));
                 *value = Self::mk(
                     hir::ExprKind::EnumCtor {
                         enum_name: "Option".into(),
