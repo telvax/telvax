@@ -6,7 +6,7 @@ when they change), records are inferred from their constructors, and function pa
 returns need no annotations when their types can be worked out from the module. Telvax checks
 before the program runs what Python finds out halfway through: every name has a type, inferred
 by default and written down only when you want to pin it. `let`, `type` and annotations from
-edition 2026 still work unchanged ([stability](guide/stability.md)).
+edition 2026 still work unchanged ([stability](stability.md)).
 
 The code in this guide is tested: each block that is not marked `ignore` is checked, formatted and,
 when it has `fn main`, run. Run them from the root of the repository.
