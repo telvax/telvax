@@ -671,6 +671,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "The same as `std.iter.append`.",
     ),
     f(
+        "std::iter::compact",
+        "std.iter.compact(xs: List[T?]) -> List[T]",
+        "The `Some` values of a list of optional values, in order, unwrapped. Use it on a nullable column of a table read from CSV or Parquet before calling numeric methods such as `mean`.",
+    ),
+    f(
         "std::iter::unique",
         "std.iter.unique(items: List[T]) -> List[T]",
         "The items with duplicates removed, keeping the first occurrence of each.",

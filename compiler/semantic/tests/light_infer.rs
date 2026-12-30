@@ -344,3 +344,66 @@ fn main(n = 20, out = ""):
         ]
     );
 }
+
+#[test]
+fn lazy_and_batch_readers_infer_their_schemas() {
+    use arrow_ipc::writer::FileWriter;
+    use arrow_schema::{DataType, Field, Schema};
+
+    let pq = footer_parquet("readers", "message schema { OPTIONAL INT64 id; OPTIONAL DOUBLE score; }");
+    let csv = format!("{}/../../examples/dataframe/sales.csv", env!("CARGO_MANIFEST_DIR"));
+    let csv = csv.as_str();
+    let ipc_path = std::env::temp_dir().join(format!("tvx-rfc0060-{}.feather", std::process::id()));
+    {
+        let schema = Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("score", DataType::Float64, false),
+        ]);
+        let file = File::create(&ipc_path).unwrap();
+        let mut writer = FileWriter::try_new(file, &schema).unwrap();
+        writer.finish().unwrap();
+    }
+    let ipc = ipc_path.to_str().unwrap();
+    let src = format!(
+        r#"
+fn main():
+    a = table.lazy_parquet("{pq}", 65536)
+    b = table.read_parquet_batches("{pq}", 100000)
+    c = table.lazy_csv("{csv}", 65536)
+    d = table.read_csv_batches("{csv}", 100000)
+    e = table.read_ipc_batches("{ipc}", 100000)
+    print(a.len() + b.len() + c.len() + d.len() + e.len())
+"#
+    );
+    let hir = assert_clean(&src);
+    let main = hir.fns.iter().find(|f| f.name == "main").unwrap();
+    fn locals_in(e: &hir::Expr, out: &mut Vec<(String, Ty)>) {
+        match &e.kind {
+            hir::ExprKind::Block(b) => {
+                for s in &b.stmts {
+                    match s {
+                        hir::Stmt::Let { local, init } => out.push((local.name.clone(), local.ty.clone())),
+                        hir::Stmt::Expr(x) => locals_in(x, out),
+                    }
+                }
+                if let Some(tail) = &b.tail { locals_in(tail, out); }
+            }
+            hir::ExprKind::Call { callee, args } => {
+                locals_in(callee, out);
+                for a in args { locals_in(a, out); }
+            }
+            _ => {}
+        }
+    }
+    let mut inferred = Vec::new();
+    locals_in(&hir::Expr { kind: hir::ExprKind::Block(main.body.clone()), ty: Ty::Unit, span: main.span.clone() }, &mut inferred);
+    let inferred: Vec<Ty> = inferred.into_iter().filter(|(n, _)| "abcde".contains(n.as_str())).map(|(_, t)| t).collect();
+    assert_eq!(inferred.len(), 5);
+    assert!(matches!(inferred[0], Ty::Table(_)));
+    assert!(matches!(inferred[1], Ty::Vec(_)));
+    assert!(matches!(inferred[2], Ty::Table(_)));
+    assert!(matches!(inferred[3], Ty::Vec(_)));
+    assert!(matches!(inferred[4], Ty::Vec(_)));
+    std::fs::remove_file(&pq).ok();
+    std::fs::remove_file(&ipc_path).ok();
+}

@@ -15,6 +15,7 @@ workspace = true
 telvax_ast = { path = "../ast" }
 telvax_diagnostics = { path = "../diagnostics" }
 parquet = { version = "59", default-features = false, features = ["arrow"] }
+arrow-ipc = "59"
 arrow-schema = "59"
 
 [dev-dependencies]

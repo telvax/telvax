@@ -263,6 +263,15 @@ fn iter_unique(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(elem(args, 0)?))
 }
 
+/// `compact(xs: List[T?]) -> List[T]`: keep the `Some` values in order (#749).
+fn iter_compact(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match elem(args, 0)? {
+        Ty::Option(inner) => Ok(vec_of((*inner).clone())),
+        other => Err(format!("compact needs a list of optional values, found `{}`", other)),
+    }
+}
+
 fn iter_index_of(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let t = elem(args, 0)?;
@@ -7015,6 +7024,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::iter::append", sig(iter_append)),
     ("std::iter::push_all", sig(iter_append)),
     ("std::iter::unique", sig(iter_unique)),
+    ("std::iter::compact", sig(iter_compact)),
     ("std::iter::flat_map", hinted(iter_flat_map, one_arg_hint)),
     ("std::iter::group_by", hinted(iter_group_by, key_fn_hint)),
     ("std::iter::sort_by", hinted(iter_sort_by, sort_by_hint)),

@@ -1135,6 +1135,9 @@ enum BlockItem {
     /// `a, b = value` becomes a temporary and one `let` per name.
     Lets(Vec<Let>),
     Expr(Expr),
+    /// Bare multiple assignment (`a, b = value`): flattened into the enclosing block so new
+    /// bindings declared by the checker stay in scope (#750).
+    ManyStmts(Vec<Stmt>),
     /// `pass`
     Nothing,
 }
@@ -1146,6 +1149,7 @@ fn make_block(items: Vec<BlockItem>, span: SimpleSpan) -> Block {
             BlockItem::Let(l) => stmts.push(Stmt::Let(l)),
             BlockItem::Lets(ls) => stmts.extend(ls.into_iter().map(Stmt::Let)),
             BlockItem::Expr(e) => stmts.push(Stmt::Expr(e)),
+            BlockItem::ManyStmts(ss) => stmts.extend(ss),
             BlockItem::Nothing => {}
         }
     }
@@ -2492,8 +2496,8 @@ where
                     .or_not(),
             )
             .map_with(|(target, rest), e| {
-                BlockItem::Expr(match rest {
-                    None => target,
+                match rest {
+                    None => BlockItem::Expr(target),
                     Some(Tail::Many(more, value)) => {
                         // `a, b = x, y` evaluates the whole right side, then assigns each target.
                         let span = rng(e.span());
@@ -2533,14 +2537,7 @@ where
                                 span: at,
                             }));
                         }
-                        spanned(
-                            ExprKind::Block(Block {
-                                stmts,
-                                tail: None,
-                                span: span.clone(),
-                            }),
-                            e.span(),
-                        )
+                        BlockItem::ManyStmts(stmts)
                     }
                     Some(Tail::Assign(op, value)) => {
                         let value = match op {
@@ -2554,15 +2551,15 @@ where
                                 SimpleSpan::from(target.span.start..value.span.end),
                             ),
                         };
-                        spanned(
+                        BlockItem::Expr(spanned(
                             ExprKind::Assign {
                                 target: Box::new(target),
                                 value: Box::new(value),
                             },
                             e.span(),
-                        )
+                        ))
                     }
-                })
+                }
             });
 
         // Script mode com anotação, sem `let`/`var`: `t: Table[Row] = read_csv("a.csv")`.

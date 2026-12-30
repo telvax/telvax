@@ -825,6 +825,14 @@ std.iter.push_all(items: List[T], other: List[T])
 
 The same as `std.iter.append`.
 
+#### `std.iter.compact`
+
+```text
+std.iter.compact(xs: List[T?]) -> List[T]
+```
+
+The `Some` values of a list of optional values, in order, unwrapped. Use it on a nullable column of a table read from CSV or Parquet before calling numeric methods such as `mean`.
+
 #### `std.iter.unique`
 
 ```text
