@@ -218,7 +218,7 @@ jobs:
       # Lite build: no DataFusion or Parquet, so no SQL; tables, CSV and real services stay (about 10 MB).
       - run: >
           cargo build --release --locked -p telvax_cli --no-default-features --features live
-          --target-dir target/lite/${{ matrix.target }} --target ${{ matrix.target }}
+          --target-dir target/lite --target ${{ matrix.target }}
       - name: Package
         run: |
           mkdir dist-full dist-lite dist-up
