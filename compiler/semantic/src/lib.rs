@@ -4,6 +4,7 @@ mod check;
 pub mod coverage;
 mod csv_infer;
 pub mod hir;
+mod ipc_infer;
 mod named;
 mod parquet_infer;
 mod sql_infer;

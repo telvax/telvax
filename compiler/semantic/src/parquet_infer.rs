@@ -53,7 +53,7 @@ pub fn infer_columns(path: &str) -> Result<Vec<(String, Ty)>, Error> {
     Ok(fields)
 }
 
-fn base_type(dt: &DataType) -> Result<Ty, String> {
+pub(crate) fn base_type(dt: &DataType) -> Result<Ty, String> {
     Ok(match dt {
         DataType::Int8
         | DataType::Int16
@@ -76,7 +76,7 @@ fn base_type(dt: &DataType) -> Result<Ty, String> {
 }
 
 /// How an unsupported Arrow type is shown in the diagnostic.
-fn describe(dt: &DataType) -> String {
+pub(crate) fn describe(dt: &DataType) -> String {
     match dt {
         DataType::Decimal32(p, s) => format!("Decimal32({p}, {s})"),
         DataType::Decimal64(p, s) => format!("Decimal64({p}, {s})"),

@@ -1203,15 +1203,11 @@ fn several_targets_are_assigned_at_once() {
     let p =
         ok_program("fn f():\n    var a = 1\n    var b = 2\n    a, b = b, a\n    let c, d = 1, 2\n");
     let Item::Fn(f) = &p.items[0] else { panic!() };
-    // The right side is evaluated once into a temporary, then each target is assigned.
-    let Stmt::Expr(e) = &f.body.stmts[2] else {
-        panic!("{:?}", f.body.stmts)
-    };
-    let ExprKind::Block(b) = &e.node else {
-        panic!()
-    };
-    assert_eq!(b.stmts.len(), 3);
-    assert!(matches!(&b.stmts[1], Stmt::Expr(a) if matches!(a.node, ExprKind::Assign { .. })));
+    // The right side is evaluated once into a temporary, then each target is assigned in the
+    // enclosing block, so a bare `a, b = value` can also declare new bindings (#750).
+    assert!(matches!(&f.body.stmts[2], Stmt::Let(l) if l.name.node.starts_with("__assign")));
+    assert!(matches!(&f.body.stmts[3], Stmt::Expr(a) if matches!(a.node, ExprKind::Assign { .. })));
+    assert!(matches!(&f.body.stmts[4], Stmt::Expr(b) if matches!(b.node, ExprKind::Assign { .. })));
 }
 
 #[test]

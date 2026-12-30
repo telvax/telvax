@@ -3261,6 +3261,20 @@ pub(crate) fn call_function(
             }
             Ok(Value::Unit)
         }
+        "std::iter::compact" => {
+            let mut out: Vec<Value> = Vec::new();
+            for item in want_vec(&args[0])? {
+                if let Value::Enum(e) = &item
+                    && e.name == "Option"
+                    && e.variant == "Some"
+                {
+                    if let Some(v) = e.fields.first() {
+                        out.push(v.clone());
+                    }
+                }
+            }
+            Ok(Value::vec(out))
+        }
         "std::iter::unique" => {
             let mut out: Vec<Value> = Vec::new();
             for item in want_vec(&args[0])? {
