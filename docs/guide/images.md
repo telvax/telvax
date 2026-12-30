@@ -11,10 +11,10 @@ resizes it and normalizes it:
 ```telvax
 fn main():
     png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC"
-    bytes = std.encoding.from_base64(png).unwrap()
-    img = std.image.decode(bytes).unwrap()
-    x = std.image.resize(img, 2, 2)
-    y = std.image.normalize(x, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])
+    bytes = encoding.from_base64(png).unwrap()
+    img = image.decode(bytes).unwrap()
+    x = image.resize(img, 2, 2)
+    y = image.normalize(x, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])
     print(y.to_vec().len())
 ```
 
@@ -42,9 +42,9 @@ known only at run time is diagnosed by `telvax build` rather than miscompiled.
 A file on disk is loaded the same way, and the tensor goes straight into a model:
 
 ```telvax ignore
-img = std.image.load("train/apple/0.jpg")?
-x = std.image.resize(img, 160, 160)
-input = std.onnx.from_tensor(x)   # shares x's buffer; no copy of the pixels
+img = image.load("train/apple/0.jpg")?
+x = image.resize(img, 160, 160)
+input = onnx.from_tensor(x)   # shares x's buffer; no copy of the pixels
 ```
 
 Several images make one batch in one model call. `stack` joins their buffers once and the output rows come back in
@@ -52,7 +52,7 @@ list order:
 
 ```telvax ignore
 fn features(model, images):
-    batch = std.tensor.stack(images)
+    batch = tensor.stack(images)
     return model.run_batch(batch).unwrap().floats()
 ```
 
