@@ -2806,7 +2806,8 @@ fn table_take(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let schema = want_table(args, 0)?;
     match &args[1] {
-        Ty::Vec(items) if **items == int() => {}
+        Ty::Vec(items)
+            if **items == int() || matches!(&**items, Ty::IntVar(_)) || is_dynamic(items) => {}
         t if *t == int() || is_dynamic(t) || matches!(t, Ty::IntVar(_)) => {}
         other => {
             return Err(format!(
