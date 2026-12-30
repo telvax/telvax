@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Telvax is an early alpha. Only the latest release receives security fixes; older versions are not
+Telvax is at 1.x. Only the latest 1.x release receives security fixes; older versions are not
 patched, so please update before reporting.
 
 ## Reporting a vulnerability
