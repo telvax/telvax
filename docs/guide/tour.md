@@ -138,7 +138,7 @@ Names are checked against the function: a misspelled or repeated name is a compi
 the line before it:
 
 ```telvax ignore
-answer = prompt |> llm.complete() |> std.text.trim()
+answer = prompt |> llm.complete() |> text.trim()
 
 docs = query
     |> embed()
@@ -161,13 +161,13 @@ like any other.
 
 ```telvax
 fn forward(x, w):
-    x |> std.tensor.matmul(w) |> std.tensor.relu()  # [2,3] x [3,2] -> [2,2], checked
+    x |> tensor.matmul(w) |> tensor.relu()  # [2,3] x [3,2] -> [2,2], checked
 
 fn best(t):
-    t |> std.table.sql("SELECT * FROM t WHERE score > 0.5 ORDER BY score DESC")
+    t |> table.sql("SELECT * FROM t WHERE score > 0.5 ORDER BY score DESC")
 
 fn mean_score(t):
-    std.tensor.mean(t.score)  # a zero-copy column
+    tensor.mean(t.score)  # a zero-copy column
 
 fn main():
     x = tensor.from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
@@ -394,7 +394,7 @@ memory at once; a reader that hands them out one at a time does not exist yet.
 
 ```telvax
 fn total_score(path):
-    let parts: List[Table[{id: Int, score: Float}]] = std.table.read_parquet_batches(path, 100000)
+    let parts: List[Table[{id: Int, score: Float}]] = table.read_parquet_batches(path, 100000)
     var sum = 0.0
     for part in parts:
         sum += part.score.sum()
@@ -416,10 +416,10 @@ pass the vector from `OllamaEmbedder.embed` instead.
 
 ```telvax
 fn retrieve(question):
-    store = std.vecstore.new(768, "cosine")
-    store.insert(std.vecstore.embed("Telvax types tensor shapes"), Doc(title: "types", topic: "lang"))
-    store.insert(std.vecstore.embed("A vector store keeps embeddings"), Doc(title: "rag", topic: "rag"))
-    q = std.vecstore.embed(question)
+    store = vecstore.new(768, "cosine")
+    store.insert(vecstore.embed("Telvax types tensor shapes"), Doc(title: "types", topic: "lang"))
+    store.insert(vecstore.embed("A vector store keeps embeddings"), Doc(title: "rag", topic: "rag"))
+    q = vecstore.embed(question)
     store.search(q, 2, d => d.topic == "rag")
 ```
 
@@ -462,7 +462,7 @@ payload, and there is at most one. `/a/{x}` and `/a/{y}` are the same route.
 A parameter of type `Request` receives the request. It is not part of the payload, and there is at most one:
 
 ```telvax ignore
-import std.http.Request
+import http.Request
 
 @endpoint(DELETE, "/v1/cache")
 fn clear(req):
@@ -485,7 +485,7 @@ stored_at = {}
 fn lookup(text):
     match stored_at.get(text):
         case Some(t):
-            if std.time.now() - t < 300.0:
+            if time.now() - t < 300.0:
                 cache.get(text)
             else:
                 None
@@ -502,7 +502,7 @@ full, forgets an entry `ttl_seconds` after it was set, and is shared by all requ
 `stored_at` and the removal by hand are not needed:
 
 ```telvax ignore
-cache = std.cache.new(10000, 300.0)
+cache = cache.new(10000, 300.0)
 
 fn lookup(text):
     cache.get(text)
@@ -519,7 +519,7 @@ entry goes is the least recently used of its shard.
 An endpoint answers `200` with the value as JSON. To choose the status or add headers, return a `Response`:
 
 ```telvax ignore
-import std.http.Response
+import http.Response
 
 @endpoint(POST, "/v1/analyze_batch")
 fn submit(input):
@@ -549,7 +549,7 @@ async fn work(id: Text, texts: List[Text]):
 fn start(input):
     id = new_id()
     jobs.insert(id, "running")
-    std.task.spawn(work(id, input.texts))
+    task.spawn(work(id, input.texts))
     Ok(Response.new(Accepted(job_id: id)).status(202))
 ```
 
@@ -568,8 +568,8 @@ fn start(input):
 client reads, and each `sink.send(...)` is one event, sent at once:
 
 ```telvax ignore
-import std.http.Response
-import std.http.Sink
+import http.Response
+import http.Sink
 
 @endpoint(POST, "/v1/analyze_stream")
 fn stream(input):
@@ -593,9 +593,9 @@ fn stream(input):
 changed, and `query` gives the rows as a list of structural records (or a `type` you write):
 
 ```telvax ignore
-import std.db.postgres.PostgresClient
+import db.postgres.PostgresClient
 
-db = PostgresClient.connect(std.env.get("DATABASE_URL").unwrap())
+db = PostgresClient.connect(env.get("DATABASE_URL").unwrap())
 
 fn finish(id, result):
     db.execute("UPDATE jobs SET status = $1, result = $2 WHERE id = $3", ("done", result, id))
@@ -625,10 +625,10 @@ server lists under its own name, `cache_hit`:
 fn lookup(key):
     match cache.get(key):
         case Some(v):
-            std.metrics.count("cache_hit")
+            metrics.count("cache_hit")
             Some(v)
         case None:
-            std.metrics.count("cache_miss")
+            metrics.count("cache_miss")
             None
 ```
 
@@ -675,9 +675,9 @@ Your own middleware wraps every request. A function marked `@middleware` takes t
 chain, and gives a `Response`; the `middleware:` line of the block lists them, outermost first:
 
 ```telvax ignore
-import std.http.Next
-import std.http.Request
-import std.http.Response
+import http.Next
+import http.Request
+import http.Response
 
 @middleware
 fn version_header(req, next):
@@ -752,7 +752,7 @@ fn work(item):
     ...
 
 fn run_all(jobs):
-    std.dist.map(jobs, work)
+    dist.map(jobs, work)
 ```
 
 `std.dist.map` takes the *name* of a top-level function. It runs on local threads by default;
@@ -844,7 +844,7 @@ The path is a text literal, relative to the directory of the main file, so `telv
 that needs no data files next to it:
 
 ```telvax
-lexicon = std.fs.embed("lexicons/vader.txt")
+lexicon = fs.embed("lexicons/vader.txt")
 ```
 
 It needs no capability, because the file is read at build time, not by the running program. A file that does not
@@ -930,13 +930,13 @@ fn fake_read(path: Text):
     Ok("from the test")
 
 fn test_total():
-    std.test.mock(price, item => 7)
+    test.mock(price, item => 7)
     assert_eq(total("a"), 14)
-    assert_eq(std.test.calls(price), 1)
+    assert_eq(test.calls(price), 1)
 
 fn test_read():
-    std.test.mock("std.fs.read", fake_read)
-    assert_eq(std.fs.read("any.txt"), Ok("from the test"))
+    test.mock("fs.read", fake_read)
+    assert_eq(fs.read("any.txt"), Ok("from the test"))
 ```
 
 A replacement cannot call the function it replaces. Calls through methods (`x.len()`) cannot be
@@ -1155,8 +1155,10 @@ When a program has to give the same numbers every time (a sample, a split into t
 seed: the same seed gives the same numbers, on every machine and in every release.
 
 ```telvax
+import random.Generator
+
 fn main():
-    g = std.random.Generator.new(42)
+    g = Generator.new(42)
     print(f"{g.int(1, 6)}")
     print(f"{g.float()}")
     print(f"{g.shuffle([1, 2, 3, 4])}")
@@ -1172,7 +1174,7 @@ ones that NumPy gives for the same seed. A generator is not made for secrets: ke
 
 ```telvax
 fn demo(text):
-    counts = std.map.new()
+    counts = map.new()
     for word in text.split(" "):
         seen = counts.get(word).unwrap_or(0)  # Int?
         counts.insert(word, seen + 1)
