@@ -1855,6 +1855,74 @@ fn sqlite_call(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+fn sqlite_query(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn sqlite_execute(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(Ty::Prim(Prim::I64), s()))
+}
+
+fn infra_one_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_create(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    elem(args, 1)?;
+    if args.len() == 3 { elem(args, 2)?; }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity2(args: &[Ty]) -> Result<Ty, String> {
+    infra_text_arity(args, 1, 2)
+}
+
+fn infra_zero(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_none_or_bool(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() > 1 {
+        return Err("expected 0 to 1 argument(s)".into());
+    }
+    if !args.is_empty() && !matches!(args[0], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("expected Bool".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity(args: &[Ty], min: usize, max: usize) -> Result<Ty, String> {
+    if !(min..=max).contains(&args.len()) {
+        return Err(format!("expected {min} to {max} argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() > 1 && !matches!(args[1], Ty::Prim(Prim::Str) | Ty::Unknown | Ty::Never) {
+        return Err("expected Text".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
 fn gcp_access_token(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=2).contains(&args.len()) {
         return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
@@ -7099,6 +7167,23 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::db::sqlite::execute", sig(sqlite_call)),
     ("std::db::sqlite::exec_raw", sig(sqlite_call)),
     ("std::db::sqlite::query_raw", sig(sqlite_call)),
+    ("std::docker::ping", sig(infra_zero)),
+    ("std::docker::version", sig(infra_zero)),
+    ("std::docker::images_list", sig(infra_zero)),
+    ("std::docker::containers_list", sig(infra_none_or_bool)),
+    ("std::docker::container_create", sig(infra_create)),
+    ("std::docker::container_start", sig(infra_one_text)),
+    ("std::docker::container_wait", sig(infra_one_text)),
+    ("std::docker::container_remove", sig(infra_one_text)),
+    ("std::docker::container_logs", sig(infra_one_text)),
+    ("std::terraform::version", sig(infra_zero)),
+    ("std::terraform::init", sig(infra_one_text)),
+    ("std::terraform::plan", sig(infra_text_arity2)),
+    ("std::terraform::apply", sig(infra_text_arity2)),
+    ("std::terraform::destroy", sig(infra_text_arity2)),
+    ("std::terraform::output", sig(infra_one_text)),
+    ("std::terraform::state", sig(infra_one_text)),
+    ("std::terraform::plan_summary", sig(infra_one_text)),
     ("std::gcp::access_token", sig(gcp_access_token)),
     ("std::gcp::gcs_read", sig(gcp_gcs_read)),
     ("std::gcp::gcs_write", sig(gcp_gcs_write)),

@@ -43,6 +43,12 @@ pub mod native_table;
 mod nn;
 mod onnx;
 pub mod optim;
+#[cfg(feature = "live")]
+mod docker;
+#[cfg(feature = "live")]
+mod gcp;
+#[cfg(feature = "live")]
+mod terraform;
 mod optim_v2;
 mod plot;
 pub mod profile;
@@ -51,9 +57,17 @@ pub mod rich;
 mod safetensors_hf;
 #[cfg(feature = "live")]
 mod services;
+#[cfg(feature = "live")]
+pub mod native_std;
+#[cfg(feature = "live")]
+mod sqlite;
 mod sgd;
 mod show;
 mod sort_native;
+#[cfg(feature = "tables")]
+mod cfa;
+#[cfg(feature = "tables")]
+mod sql_udf;
 mod sparse;
 #[cfg(feature = "tables")]
 mod sql_udf;

@@ -1194,6 +1194,14 @@ pub(crate) fn call_function(
         return crate::image::call(path, &args);
     }
     #[cfg(feature = "live")]
+    if path.starts_with("std::docker::") {
+        return crate::docker::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::terraform::") {
+        return crate::terraform::call(path, &args);
+    }
+    #[cfg(feature = "live")]
     if path.starts_with("std::gcp::") {
         return crate::gcp::call(path, &args);
     }

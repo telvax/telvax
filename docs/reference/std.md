@@ -4889,6 +4889,142 @@ std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> 
 
 Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.
 
+#### `std.docker.ping`
+
+```text
+std.docker.ping() -> Result[Text, Text]
+```
+
+Native Docker Engine API client (Unix socket or `TELVAX_DOCKER_HOST`), no CLI or Python SDK (#710).
+
+#### `std.docker.version`
+
+```text
+std.docker.version() -> Result[Text, Text]
+```
+
+Returns the Engine version JSON as Text.
+
+#### `std.docker.images_list`
+
+```text
+std.docker.images_list() -> Result[Text, Text]
+```
+
+Lists local images as JSON Text.
+
+#### `std.docker.containers_list`
+
+```text
+std.docker.containers_list(all?: Bool) -> Result[Text, Text]
+```
+
+Lists containers as JSON Text.
+
+#### `std.docker.container_create`
+
+```text
+std.docker.container_create(image: Text, cmd: List[Text], env?: List[Text]) -> Result[Text, Text]
+```
+
+Creates a container over the Engine API, returning its JSON with the id.
+
+#### `std.docker.container_start`
+
+```text
+std.docker.container_start(id: Text) -> Result[Text, Text]
+```
+
+Starts a container.
+
+#### `std.docker.container_wait`
+
+```text
+std.docker.container_wait(id: Text) -> Result[Text, Text]
+```
+
+Waits for a container and returns its exit status JSON.
+
+#### `std.docker.container_remove`
+
+```text
+std.docker.container_remove(id: Text) -> Result[Text, Text]
+```
+
+Force-removes a container.
+
+#### `std.docker.container_logs`
+
+```text
+std.docker.container_logs(id: Text) -> Result[Text, Text]
+```
+
+Reads container stdout/stderr logs.
+
+#### `std.terraform.version`
+
+```text
+std.terraform.version() -> Result[Text, Text]
+```
+
+Runs `terraform version -json` natively, no Python wrapper (#710).
+
+#### `std.terraform.init`
+
+```text
+std.terraform.init(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform init` in `dir`.
+
+#### `std.terraform.plan`
+
+```text
+std.terraform.plan(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform plan -json` and returns the machine-readable plan as Text.
+
+#### `std.terraform.apply`
+
+```text
+std.terraform.apply(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform apply -json -auto-approve`.
+
+#### `std.terraform.destroy`
+
+```text
+std.terraform.destroy(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform destroy -json -auto-approve`.
+
+#### `std.terraform.output`
+
+```text
+std.terraform.output(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform output -json`.
+
+#### `std.terraform.state`
+
+```text
+std.terraform.state(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform state pull`.
+
+#### `std.terraform.plan_summary`
+
+```text
+std.terraform.plan_summary(plan_json: Text) -> Result[Text, Text]
+```
+
+Summarizes a `terraform plan -json` into `{"add":n,"change":n,"remove":n}` as Text.
+
 ## Types
 
 ### `std.http.Request`

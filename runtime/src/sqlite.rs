@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::value::{Native, Value};
 
+pub(crate) type SqliteConn = Arc<Mutex<rusqlite::Connection>>;
+
 fn want_str(v: &Value) -> Result<String, crate::RuntimeError> {
     match v {
         Value::Str(s) => Ok(s.to_string()),

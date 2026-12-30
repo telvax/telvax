@@ -847,6 +847,31 @@ pub(crate) fn to_tensor(v: &Value) -> Result<Value, RuntimeError> {
     )))
 }
 
+/// `std.tensor.from_table(t)`: converts the numeric columns of a `Table` into `[N, D]` f64 tensor.
+pub(crate) fn to_tensor(v: &Value) -> Result<Value, RuntimeError> {
+    let Value::Table(t) = v else {
+        return err("std.tensor.from_table expects a Table");
+    };
+    let n = t.batch.num_rows();
+    let cols = t.batch.num_columns();
+    let mut flat = vec![0.0_f64; n * cols];
+    for (j, col) in t.batch.columns().iter().enumerate() {
+        let arr = arrow::compute::cast(col, &DataType::Float64)
+            .map_err(|e| RuntimeError::new(format!("std.tensor.from_table: column {j} is not numeric: {e}")))?;
+        let vals = arr
+            .as_any()
+            .downcast_ref::<arrow::array::Float64Array>()
+            .expect("cast to f64");
+        for (i, &x) in vals.values().iter().enumerate() {
+            flat[i * cols + j] = x;
+        }
+    }
+    Ok(Value::Tensor(std::sync::Arc::new(crate::value::TensorVal::from_f64(
+        vec![n, cols],
+        flat,
+    ))))
+}
+
 /// Every other table operation forces a lazy table through the same path as an eager one.
 fn want_table(interp: &Interp, v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
     match v {
