@@ -10,11 +10,11 @@ resizes it and normalizes it:
 
 ```telvax
 fn main():
-    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC"
-    let bytes = std.encoding.from_base64(png).unwrap()
-    let img = std.image.decode(bytes).unwrap()
-    let x = std.image.resize(img, 2, 2)
-    let y = std.image.normalize(x, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC"
+    bytes = std.encoding.from_base64(png).unwrap()
+    img = std.image.decode(bytes).unwrap()
+    x = std.image.resize(img, 2, 2)
+    y = std.image.normalize(x, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])
     print(y.to_vec().len())
 ```
 
@@ -42,9 +42,9 @@ known only at run time is diagnosed by `telvax build` rather than miscompiled.
 A file on disk is loaded the same way, and the tensor goes straight into a model:
 
 ```telvax ignore
-let img = std.image.load("train/apple/0.jpg")?
-let x = std.image.resize(img, 160, 160)
-let input = std.onnx.from_tensor(x)   # shares x's buffer; no copy of the pixels
+img = std.image.load("train/apple/0.jpg")?
+x = std.image.resize(img, 160, 160)
+input = std.onnx.from_tensor(x)   # shares x's buffer; no copy of the pixels
 ```
 
 Several images make one batch. `stack` joins their buffers once and `run_batch` sends `chunk` rows per model call,
@@ -52,8 +52,8 @@ with the output rows coming back in list order. Start with 32-128 rows per call:
 can be slower than per-image `run` because stacking and splitting dominate.
 
 ```telvax ignore
-fn features(model: OnnxModel, images: List[Tensor[f32, H, W, 3]], width: Int) -> List[List[Float]]:
-    let batch = std.tensor.stack(images)
+fn features(model, images, width):
+    batch = std.tensor.stack(images)
     return model.run_batch(batch).unwrap().rows(width)
 ```
 
