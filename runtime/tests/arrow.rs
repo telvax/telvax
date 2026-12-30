@@ -1016,7 +1016,8 @@ fn date_and_timestamp_columns() {
     // The Arrow types are real temporal types, so Parquet and SQL see dates, not strings.
     let Value::Table(raw) = &t else { panic!() };
     assert_eq!(
-        raw.batch().unwrap()
+        raw.batch()
+            .unwrap()
             .schema()
             .field_with_name("day")
             .unwrap()
@@ -1847,7 +1848,8 @@ fn read(path: Text) -> Table[Row]:
     let Value::Table(tbl) = &t else { panic!() };
     assert_eq!(tbl.rows(), N);
     assert_eq!(
-        tbl.batch().unwrap()
+        tbl.batch()
+            .unwrap()
             .schema()
             .field_with_name("small")
             .unwrap()
