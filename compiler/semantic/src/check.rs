@@ -1895,7 +1895,6 @@ impl Checker {
         b.stmts.iter().any(|s| match s {
             ast::Stmt::Expr(e) => Self::uses_status(e),
             ast::Stmt::Let(l) => Self::uses_status(&l.init),
-            _ => false,
         }) || b.tail.as_deref().is_some_and(Self::uses_status)
     }
 
