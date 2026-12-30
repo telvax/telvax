@@ -344,10 +344,10 @@ fn numeric_columns_share_the_arrow_buffer() {
     let t = i.call("load", vec![Value::str(csv())]).unwrap();
     let Value::Table(table) = &t else { panic!() };
     let col = tensor(i.call("scores", vec![t.clone()]).unwrap());
-    let idx = table.batch.schema().index_of("score").unwrap();
+    let idx = table.batch().unwrap().schema().index_of("score").unwrap();
     assert_eq!(
         col.f32_slice().unwrap().as_ptr(),
-        table.batch.column(idx).to_data().buffers()[0].as_ptr() as *const f32,
+        table.batch().unwrap().column(idx).to_data().buffers()[0].as_ptr() as *const f32,
         "reading a column must not copy it"
     );
 }
@@ -1016,7 +1016,7 @@ fn date_and_timestamp_columns() {
     // The Arrow types are real temporal types, so Parquet and SQL see dates, not strings.
     let Value::Table(raw) = &t else { panic!() };
     assert_eq!(
-        raw.batch
+        raw.batch().unwrap()
             .schema()
             .field_with_name("day")
             .unwrap()
@@ -1086,7 +1086,7 @@ fn arrow_ipc_round_trip() {
     let (Value::Table(a), Value::Table(b)) = (&back, &t) else {
         panic!()
     };
-    assert_eq!(a.batch.columns(), b.batch.columns());
+    assert_eq!(a.batch().unwrap().columns(), b.batch().unwrap().columns());
     assert_eq!(
         tensor(i.call("scores", vec![back]).unwrap()).to_f32_vec(),
         [1.0, 2.5, 3.5]
@@ -1284,8 +1284,8 @@ fn tables_are_read_and_split_in_batches() {
         panic!()
     };
     assert_eq!(
-        first.batch.column(1).to_data().buffers()[0].as_ptr(),
-        whole.batch.column(1).to_data().buffers()[0].as_ptr()
+        first.batch().unwrap().column(1).to_data().buffers()[0].as_ptr(),
+        whole.batch().unwrap().column(1).to_data().buffers()[0].as_ptr()
     );
 
     let e = i
@@ -1517,7 +1517,7 @@ fn concat_takes_a_reader_without_an_annotation() {
     let i = load(BY_NAME_SRC);
     let t = i.call("twice", vec![Value::str(csv())]).unwrap();
     let Value::Table(table) = &t else { panic!() };
-    assert_eq!(table.batch.num_rows(), 6);
+    assert_eq!(table.batch().unwrap().num_rows(), 6);
 }
 
 #[test]
@@ -1847,7 +1847,7 @@ fn read(path: Text) -> Table[Row]:
     let Value::Table(tbl) = &t else { panic!() };
     assert_eq!(tbl.rows(), N);
     assert_eq!(
-        tbl.batch
+        tbl.batch().unwrap()
             .schema()
             .field_with_name("small")
             .unwrap()
@@ -1855,11 +1855,11 @@ fn read(path: Text) -> Table[Row]:
         &DataType::Int64
     );
     assert_eq!(
-        tbl.batch.column(2).null_count(),
+        tbl.batch().unwrap().column(2).null_count(),
         (0..N).filter(|i| i % 7 == 0).count()
     );
     assert_eq!(
-        tbl.batch.column(3).null_count(),
+        tbl.batch().unwrap().column(3).null_count(),
         (0..N).filter(|i| i % 5 == 0).count()
     );
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
