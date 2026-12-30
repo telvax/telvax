@@ -1,7 +1,7 @@
 # Contributing to Telvax
 
-Thanks for trying Telvax. At 0.0.x the most useful contribution is a bug report or a program that
-did not behave as you expected.
+Thanks for using Telvax. At 1.x the most useful contribution is a reproducible bug report, a
+measured benchmark, or a program that did not behave as you expected.
 
 ## Reporting problems
 
