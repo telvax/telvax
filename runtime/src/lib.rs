@@ -32,6 +32,8 @@ mod gcp;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 mod image;
+#[cfg(feature = "live")]
+mod infra;
 mod interp;
 pub mod lora;
 mod metrics;

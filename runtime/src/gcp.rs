@@ -206,7 +206,7 @@ fn gcloud_adc_path() -> Option<String> {
     path.is_file().then(|| path.to_string_lossy().into_owned())
 }
 
-fn access_token(scopes: &str) -> Result<String, String> {
+pub(crate) fn access_token(scopes: &str) -> Result<String, String> {
     if let Ok(t) =
         std::env::var("GOOGLE_OAUTH_ACCESS_TOKEN").or_else(|_| std::env::var("ACCESS_TOKEN"))
         && !t.is_empty()
