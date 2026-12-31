@@ -1502,6 +1502,7 @@ impl Interp {
 
     fn block(&self, b: &hir::Block, ctx: &mut Ctx) -> Eval {
         for s in &b.stmts {
+            self.point(telvax_hir::coverage::stmt_start(s), ctx);
             if CANCEL_CURRENT.with(|c| {
                 c.borrow()
                     .as_ref()
