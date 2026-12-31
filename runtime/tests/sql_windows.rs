@@ -76,7 +76,7 @@ fn pairs(v: &Value) -> Vec<(i64, Option<i64>)> {
             };
             let tag = match &s.fields[1].1 {
                 Value::Int(n) => Some(*n),
-                Value::None => None,
+                Value::none() => None,
                 other => panic!("expected Int or None, got {other:?}"),
             };
             (id, tag)
@@ -116,7 +116,7 @@ fn sql_lag_window_over_ordered_rows() {
             };
             let prev = match &s.fields[1].1 {
                 Value::Int(n) => Some(*n),
-                Value::None => None,
+                Value::none() => None,
                 other => panic!("{other:?}"),
             };
             (id, prev)
