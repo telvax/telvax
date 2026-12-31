@@ -3171,6 +3171,26 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Short alias of `std.http.client.post` for module-prefix syntax without `std.` or imports.",
     ),
     f(
+        "std.infra.plan",
+        "std.infra.plan(spec: Text) -> Result[Text, Text]",
+        "Compares a JSON infrastructure spec with the current GCP REST state and returns a plan with `add`, `change` and `unchanged` resources. Uses ADC and `TELVAX_INFRA_ENDPOINT` for local emulation.",
+    ),
+    f(
+        "std.infra.apply",
+        "std.infra.apply(spec: Text) -> Result[Text, Text]",
+        "Creates or updates the resources of a JSON infrastructure spec directly through GCP REST APIs and returns an apply report.",
+    ),
+    f(
+        "std.infra.destroy",
+        "std.infra.destroy(spec: Text) -> Result[Text, Text]",
+        "Deletes the resources declared in a JSON infrastructure spec through GCP REST APIs.",
+    ),
+    f(
+        "std.infra.state",
+        "std.infra.state(spec: Text) -> Result[Text, Text]",
+        "Reads the current GCP REST state of the resources declared in a JSON infrastructure spec.",
+    ),
+    f(
         "std::oidc::verify",
         "std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]",
         "Verifies an RS256 OIDC JWT against a JWKS document, checks `iss`, `aud` and `exp`, and returns the claim object as JSON `Text`. Intended for validating `x-user-token` in `@endpoint` handlers.",

@@ -1900,6 +1900,12 @@ fn sqlite_execute(args: &[Ty]) -> Result<Ty, String> {
     Ok(result_of(Ty::Prim(Prim::I64), s()))
 }
 
+fn infra_plan(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
 fn oidc_verify(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 4)?;
     for i in 0..4 {
@@ -7273,6 +7279,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::db::sqlite::execute", sig(sqlite_call)),
     ("std::db::sqlite::exec_raw", sig(sqlite_call)),
     ("std::db::sqlite::query_raw", sig(sqlite_call)),
+    ("std::infra::plan", sig(infra_plan)),
+    ("std::infra::apply", sig(infra_plan)),
+    ("std::infra::destroy", sig(infra_plan)),
+    ("std::infra::state", sig(infra_plan)),
     ("std::oidc::verify", sig(oidc_verify)),
     ("std::docker::ping", sig(infra_zero)),
     ("std::docker::version", sig(infra_zero)),
