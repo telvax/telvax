@@ -62,18 +62,9 @@ fn rsa_spki(n: &[u8], e: &[u8]) -> Result<Vec<u8>, String> {
     let mut rsa = Vec::new();
     rsa.extend(int(n));
     rsa.extend(int(e));
-    let rsa = seq(&rsa);
-    let mut bit = vec![0x03];
-    bit.extend(len(rsa.len() + 1));
-    bit.push(0x00);
-    bit.extend_from_slice(&rsa);
-    let alg = vec![
-        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
-    ];
-    let mut body = Vec::new();
-    body.extend_from_slice(&alg);
-    body.extend_from_slice(&bit);
-    Ok(seq(&body))
+    // ring's RSA_PKCS1_* algorithms take a DER-encoded PKCS#1 RSAPublicKey
+    // (SEQUENCE { modulus INTEGER, publicExponent INTEGER }), not a SubjectPublicKeyInfo.
+    Ok(seq(&rsa))
 }
 
 struct CachedKeys {
@@ -239,10 +230,50 @@ mod oidc_tests {
         let exponent = vec![0x01, 0x00, 0x01];
         let spki = rsa_spki(&modulus, &exponent).unwrap();
         assert_eq!(spki[0], 0x30); // SEQUENCE
-        assert!(spki.windows(15).any(|w| w
-            == [
-                0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
-                0x00
-            ]));
+        assert_eq!(&spki[1..3], &[0x82, 0x01]);
+    }
+
+    #[test]
+    fn pkcs1_matches_cryptography_der() {
+        let n_hex = "ca0d8911df4174e83a79f040a79103c4269613f6f063a5a73f18674d31af7fa39f4bfee366a9f8bfe286e537b3276272c697b445ec6e79e19dae2c28f4d09e7f64a7e50db4658e70cfb1a5fb8d9e0857b04488aeb36a3ad65a76267921abd100e9744bb17f1593efb55fe05991d54d0ca5b130cecaed99ff2736e6095482cfc998126e0e88255245dd5c8d55e8246aab8c6cc1027ef66f8820ededd5eb6abc1ed0a88f7f0e990385c86050dfa85160bf3390eceb1413991d98fa346db6cb90eb2cd508686c5d85afbc3896fba8c0304dcc5eb6c59d187ebcc0afa4a9f32d7263a2c16028014006e74bc916bc499d2d341ffd887088ad00b084346b9df7523f0b";
+        let n: Vec<u8> = n_hex
+            .as_bytes()
+            .chunks(2)
+            .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
+            .collect();
+        let e = vec![0x01, 0x00, 0x01];
+        let want = "3082010a0282010100ca0d8911df4174e83a79f040a79103c4269613f6f063a5a73f18674d31af7fa39f4bfee366a9f8bfe286e537b3276272c697b445ec6e79e19dae2c28f4d09e7f64a7e50db4658e70cfb1a5fb8d9e0857b04488aeb36a3ad65a76267921abd100e9744bb17f1593efb55fe05991d54d0ca5b130cecaed99ff2736e6095482cfc998126e0e88255245dd5c8d55e8246aab8c6cc1027ef66f8820ededd5eb6abc1ed0a88f7f0e990385c86050dfa85160bf3390eceb1413991d98fa346db6cb90eb2cd508686c5d85afbc3896fba8c0304dcc5eb6c59d187ebcc0afa4a9f32d7263a2c16028014006e74bc916bc499d2d341ffd887088ad00b084346b9df7523f0b0203010001";
+        let got = rsa_spki(&n, &e).unwrap();
+        assert_eq!(
+            got.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            want
+        );
+    }
+
+    #[test]
+    fn ring_verifies_cryptography_signed_jwt() {
+        let Ok(token) = std::env::var("TELVAX_TEST_JWT") else {
+            return;
+        };
+        let Ok(n_hex) = std::env::var("TELVAX_TEST_N") else {
+            return;
+        };
+        let n: Vec<u8> = n_hex
+            .as_bytes()
+            .chunks(2)
+            .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
+            .collect();
+        let spki = rsa_spki(&n, &[0x01, 0x00, 0x01]).unwrap();
+        let parts: Vec<&str> = token.split('.').collect();
+        let sig = b64url(parts[2]).unwrap();
+        let input = format!("{}.{}", parts[0], parts[1]);
+        let r = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, &spki)
+            .verify(input.as_bytes(), &sig);
+        assert!(
+            r.is_ok(),
+            "ring rejected JWT: {r:?}, spki_len={}, sig_len={}",
+            spki.len(),
+            sig.len()
+        );
     }
 }
