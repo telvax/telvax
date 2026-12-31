@@ -1586,6 +1586,43 @@ pub struct LlmErrorVal {
     pub retry_after: Option<f64>,
 }
 
+/// Cooperative handle to a background task: cancellation is observed at statement boundaries.
+#[derive(Debug)]
+pub struct TaskHandleVal {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done: std::sync::atomic::AtomicBool,
+    join: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl TaskHandleVal {
+    pub fn new() -> Self {
+        Self {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            done: std::sync::atomic::AtomicBool::new(false),
+            join: std::sync::Mutex::new(None),
+        }
+    }
+    pub fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancel.clone()
+    }
+    pub fn is_done(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn set_done(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn request_cancel(&self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn set_join(&self, handle: std::thread::JoinHandle<()>) {
+        *self.join.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+}
+
 /// Objects provided by the runtime's standard library.
 #[derive(Debug, Clone)]
 pub enum Native {
@@ -1612,8 +1649,11 @@ pub enum Native {
     Sink(SinkVal),
     /// A cache with a size limit and an expiry (`std.cache.new`).
     Cache(Arc<CacheVal>),
+    /// A cache with a size limit and an expiry (`std.cache.new`).
     /// A shared sliding-window rate limiter (`std.rate.new`).
     RateLimiter(Arc<RateLimiterVal>),
+    /// A handle to a background task started by `std.task.spawn` (#706).
+    TaskHandle(Arc<TaskHandleVal>),
     /// A random number generator with a seed (`std.random.Generator.new`).
     Generator(Arc<GeneratorVal>),
     /// A length of time in seconds (`std.time.duration`).

@@ -1538,6 +1538,222 @@ fn silhouette_score(args: &[Value]) -> Result<Value, RuntimeError> {
     ])
 }
 
+/// Maximum Marginal Relevance over cosine similarities: greedily picks `top_k` document
+/// indices balancing relevance to `query` against redundancy with already picked documents.
+/// `lambda` in `[0, 1]` weights relevance (`1` = pure relevance, `0` = pure diversity).
+fn mmr(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 4 {
+        return err("std.ml.mmr: expected 4 argument(s)");
+    }
+    let Value::Tensor(docs) = &args[0] else {
+        return err("std.ml.mmr: argument 1 must be a Tensor");
+    };
+    let Value::Tensor(query) = &args[1] else {
+        return err("std.ml.mmr: argument 2 must be a Tensor");
+    };
+    let lambda = want_f64(&args[2])?;
+    if !(0.0..=1.0).contains(&lambda) {
+        return err("std.ml.mmr: lambda must be between 0 and 1");
+    }
+    let top_k = want_i64(&args[3])?;
+    if top_k < 0 {
+        return err("std.ml.mmr: top_k must be non-negative");
+    }
+    if docs.shape.len() != 2 || query.shape.len() != 1 {
+        return err("std.ml.mmr: docs must be [N, D] and query [D]");
+    }
+    let (n, d) = (docs.shape[0], docs.shape[1]);
+    if query.shape[0] != d {
+        return err("std.ml.mmr: query dimension must match docs");
+    }
+    let x = docs.to_f64_vec();
+    let q = query.to_f64_vec();
+    let norm = |v: &[f64]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let qn = norm(&q);
+    let mut rel = vec![0.0_f64; n];
+    let mut doc_norms = vec![0.0_f64; n];
+    for i in 0..n {
+        let row = &x[i * d..(i + 1) * d];
+        let dn = norm(row);
+        doc_norms[i] = dn;
+        if dn > 0.0 && qn > 0.0 {
+            let dot: f64 = row.iter().zip(q.iter()).map(|(a, b)| a * b).sum();
+            rel[i] = dot / (dn * qn);
+        }
+    }
+    let cos = |i: usize, j: usize| -> f64 {
+        if doc_norms[i] == 0.0 || doc_norms[j] == 0.0 {
+            return 0.0;
+        }
+        let a = &x[i * d..(i + 1) * d];
+        let b = &x[j * d..(j + 1) * d];
+        let dot: f64 = a.iter().zip(b.iter()).map(|(u, v)| u * v).sum();
+        dot / (doc_norms[i] * doc_norms[j])
+    };
+    let mut selected: Vec<usize> = Vec::new();
+    let mut taken = vec![false; n];
+    let count = (top_k as usize).min(n);
+    for _ in 0..count {
+        let mut best: Option<(usize, f64)> = None;
+        for i in 0..n {
+            if taken[i] {
+                continue;
+            }
+            let red = selected.iter().map(|&j| cos(i, j)).fold(0.0_f64, f64::max);
+            let score = lambda * rel[i] - (1.0 - lambda) * red;
+            if best.is_none_or(|(_, s)| score > s) {
+                best = Some((i, score));
+            }
+        }
+        let Some((i, _)) = best else { break };
+        taken[i] = true;
+        selected.push(i);
+    }
+    Ok(Value::vec(
+        selected.into_iter().map(|i| Value::Int(i as i64)).collect(),
+    ))
+}
+
+/// Regularized incomplete beta `I_x(a, b)` via the continued fraction of the incomplete
+/// beta function (Lentz's method), used for the Student-t two-sided p-value.
+fn betainc(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    // Lanczos log-gamma (g=7, 9 coefficients), stable for a, b > 0 without nightly float_gamma.
+    let ln = |v: f64| -> f64 {
+        const G: f64 = 7.0;
+        const C: [f64; 9] = [
+            0.99999999999980993,
+            676.5203681218851,
+            -1259.1392167224028,
+            771.32342877765313,
+            -176.61502916214059,
+            12.507343278686905,
+            -0.13857109526572012,
+            9.9843695780195716e-6,
+            1.5056327351493116e-7,
+        ];
+        let z = v - 1.0;
+        let mut x = C[0];
+        for (i, c) in C.iter().enumerate().skip(1) {
+            x += c / (z + i as f64);
+        }
+        let t = z + G + 0.5;
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + x.ln()
+    };
+    let front = (ln(a + b) - ln(a) - ln(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        front * betacf(a, b, x) / a
+    } else {
+        1.0 - front * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const EPS: f64 = 3e-12;
+    const FPMIN: f64 = 1e-300;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..300 {
+        let m2 = 2 * m;
+        let aa = m as f64 * (b - m as f64) * x / ((qam + m2 as f64) * (a + m2 as f64));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + m as f64) * (qab + m as f64) * x / ((a + m2 as f64) * (qap + m2 as f64));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// Welch's two-sample t-test: returns `(t_statistic, two_sided_p_value)`.
+fn ttest_ind(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.ttest_ind: expected 2 argument(s)");
+    }
+    let mut groups = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        let Value::Tensor(t) = arg else {
+            return err(format!(
+                "std.ml.ttest_ind: argument {} must be a Tensor",
+                i + 1
+            ));
+        };
+        if t.shape.len() != 1 || t.shape[0] < 2 {
+            return err(
+                "std.ml.ttest_ind: each sample must be a rank-1 Tensor with at least 2 values",
+            );
+        }
+        groups.push(t.to_f64_vec());
+    }
+    let stats = |v: &[f64]| -> (f64, f64, usize) {
+        let n = v.len();
+        let mean = v.iter().sum::<f64>() / n as f64;
+        let var = v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        (mean, var, n)
+    };
+    let (m1, v1, n1) = stats(&groups[0]);
+    let (m2, v2, n2) = stats(&groups[1]);
+    let s1 = v1 / n1 as f64;
+    let s2 = v2 / n2 as f64;
+    let se = (s1 + s2).sqrt();
+    let (t, p) = if se == 0.0 {
+        if m1 == m2 {
+            (0.0, 1.0)
+        } else if m1 > m2 {
+            (f64::INFINITY, 0.0)
+        } else {
+            (f64::NEG_INFINITY, 0.0)
+        }
+    } else {
+        let t = (m1 - m2) / se;
+        let denom = s1.powi(2) / (n1 - 1) as f64 + s2.powi(2) / (n2 - 1) as f64;
+        let df = if denom == 0.0 {
+            (n1 + n2 - 2) as f64
+        } else {
+            (s1 + s2).powi(2) / denom
+        };
+        let p = betainc(df / 2.0, 0.5, df / (df + t * t));
+        (t, p.clamp(0.0, 1.0))
+    };
+    Ok(Value::Tuple(Arc::new(vec![
+        Value::Float(t),
+        Value::Float(p),
+    ])))
+}
+
 /// Weighted medoid over an `[N, D]` point tensor: argmin_i sum_j w[j] * ||p[i] - p[j]||.
 /// Fused O(N^2 D) kernel with O(N) scratch (no `[N, N]` distance matrix).
 fn medoid(args: &[Value]) -> Result<Value, RuntimeError> {
@@ -1602,6 +1818,8 @@ pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value,
         "cfa_loadings" => err("std.ml.cfa_loadings needs the `tables` feature"),
         "kmeans" => kmeans(args),
         "kmeans_probabilities" => kmeans_probabilities(args),
+        "mmr" => mmr(args),
+        "ttest_ind" => ttest_ind(args),
         "silhouette_score" => silhouette_score(args),
         "silhouette_precomputed" => silhouette_precomputed(args),
         "lbfgs_direction" => lbfgs_direction(args),
@@ -1829,5 +2047,59 @@ pub(crate) fn features_method(
         "width" => Ok(Value::Int(f.width() as i64)),
         "target" => Ok(Value::str(f.target.as_str())),
         _ => err(format!("Features has no method `{name}`")),
+    }
+}
+
+#[cfg(test)]
+mod mmr_stats_tests {
+    use super::*;
+
+    #[test]
+    fn mmr_balances_relevance_and_diversity() {
+        let docs = Value::Tensor(Arc::new(TensorVal::from_f64(
+            vec![3, 2],
+            vec![1.0, 0.0, 0.0, 1.0, 0.9, 0.1],
+        )));
+        let query = Value::Tensor(Arc::new(TensorVal::from_f64(vec![2], vec![1.0, 0.0])));
+        let out = mmr(&[docs, query, Value::Float(0.5), Value::Int(2)]).unwrap();
+        let Value::Vec(v) = out else {
+            panic!("expected List[Int]")
+        };
+        let got: Vec<i64> = v
+            .snapshot()
+            .iter()
+            .map(|x| match x {
+                Value::Int(i) => *i,
+                other => panic!("expected Int, found {}", other.type_name()),
+            })
+            .collect();
+        assert_eq!(got, vec![0, 1]);
+    }
+
+    #[test]
+    fn welch_ttest_separates_and_matches_equal_samples() {
+        let a = Value::Tensor(Arc::new(TensorVal::from_f64(
+            vec![4],
+            vec![1.0, 2.0, 3.0, 4.0],
+        )));
+        let b = Value::Tensor(Arc::new(TensorVal::from_f64(
+            vec![4],
+            vec![10.0, 11.0, 12.0, 13.0],
+        )));
+        let Value::Tuple(res) = ttest_ind(&[a.clone(), b]).unwrap() else {
+            panic!("expected (Float, Float)")
+        };
+        let f = |v: &Value| match v {
+            Value::Float(x) => *x,
+            other => panic!("expected Float, found {}", other.type_name()),
+        };
+        let (t, p) = (f(&res[0]), f(&res[1]));
+        assert!((t + 9.8596).abs() < 1e-3, "t={t}");
+        assert!(p > 0.0 && p < 1e-4, "p={p}");
+        let Value::Tuple(same) = ttest_ind(&[a.clone(), a]).unwrap() else {
+            panic!("expected (Float, Float)")
+        };
+        assert_eq!(f(&same[0]), 0.0);
+        assert_eq!(f(&same[1]), 1.0);
     }
 }

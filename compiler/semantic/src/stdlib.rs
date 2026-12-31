@@ -1414,10 +1414,29 @@ fn task_spawn(args: &[Ty]) -> Result<Ty, String> {
         ));
     }
     match &args[0] {
-        Ty::Task(_) => Ok(Ty::Unit),
-        t if is_dynamic(t) => Ok(Ty::Unit),
+        Ty::Task(_) => Ok(named("TaskHandle")),
+        t if is_dynamic(t) => Ok(named("TaskHandle")),
         other => Err(format!("argument 1 must be a task, found `{other}`")),
     }
+}
+
+fn task_handle_bool(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn task_handle_wait(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() > 1 {
+        return Err(format!("expected 0 to 1 argument(s), found {}", args.len()));
+    }
+    if let Some(a) = args.first() {
+        match a {
+            Ty::Prim(p) if p.is_numeric() => {}
+            Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => {}
+            other => return Err(format!("timeout must be a number, found `{other}`")),
+        }
+    }
+    Ok(result_of(Ty::Unit, s()))
 }
 
 fn task_sleep(args: &[Ty]) -> Result<Ty, String> {
@@ -1867,6 +1886,87 @@ fn sqlite_call(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+fn sqlite_query(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn sqlite_execute(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(Ty::Prim(Prim::I64), s()))
+}
+
+fn oidc_verify(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    for i in 0..4 {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_one_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_create(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    elem(args, 1)?;
+    if args.len() == 3 {
+        elem(args, 2)?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity2(args: &[Ty]) -> Result<Ty, String> {
+    infra_text_arity(args, 1, 2)
+}
+
+fn infra_zero(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_none_or_bool(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() > 1 {
+        return Err("expected 0 to 1 argument(s)".into());
+    }
+    if !args.is_empty() && !matches!(args[0], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("expected Bool".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity(args: &[Ty], min: usize, max: usize) -> Result<Ty, String> {
+    if !(min..=max).contains(&args.len()) {
+        return Err(format!(
+            "expected {min} to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    want(args, 0, &s())?;
+    if args.len() > 1 && !matches!(args[1], Ty::Prim(Prim::Str) | Ty::Unknown | Ty::Never) {
+        return Err("expected Text".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
 fn gcp_access_token(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=2).contains(&args.len()) {
         return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
@@ -1930,6 +2030,21 @@ fn gcp_gcs_list(args: &[Ty]) -> Result<Ty, String> {
 fn gcp_pubsub_publish(args: &[Ty]) -> Result<Ty, String> {
     gcp_args_text(args, 3, 4, "std.gcp.pubsub_publish")
 }
+fn gcp_vertex_generate(args: &[Ty]) -> Result<Ty, String> {
+    if !(4..=5).contains(&args.len()) {
+        return Err(format!("expected 4 to 5 argument(s), found {}", args.len()));
+    }
+    for i in 0..4 {
+        want(args, i, &s())?;
+    }
+    if let Some(t) = args.get(4) {
+        if !(s().accepts(t) || matches!(t, Ty::Option(_) | Ty::Unknown | Ty::Never)) {
+            return Err("expected Text or None".into());
+        }
+    }
+    Ok(result_of(s(), s()))
+}
+
 fn gcp_pubsub_pull(args: &[Ty]) -> Result<Ty, String> {
     if !(3..=4).contains(&args.len()) {
         return Err(format!("expected 3 to 4 argument(s), found {}", args.len()));
@@ -3682,6 +3797,22 @@ fn ml_medoid(args: &[Ty]) -> Result<Ty, String> {
     want_tensor(args, 0)?;
     want_tensor(args, 1)?;
     Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+fn ml_mmr(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    want(args, 2, &Ty::Prim(Prim::F64))?;
+    want_int(args, 3)?;
+    Ok(vec_of(Ty::Prim(Prim::I64)))
+}
+
+fn ml_ttest_ind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    Ok(Ty::Tuple(vec![Ty::Prim(Prim::F64), Ty::Prim(Prim::F64)]))
 }
 
 fn tensor_clip(args: &[Ty]) -> Result<Ty, String> {
@@ -6331,6 +6462,17 @@ fn sql_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+fn explode_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn explode_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_table(expected, "std.table.explode")
+}
+
 fn sql_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     expect_table(expected, "std::table::sql")
 }
@@ -6398,6 +6540,22 @@ fn write_table(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_table(args, 0)?;
     want(args, 1, &s())?;
+    Ok(Ty::Unit)
+}
+
+fn write_parquet_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    if let Some(part) = args.get(2) {
+        match part {
+            Ty::Vec(inner) if s().accepts(inner) || matches!(**inner, Ty::Unknown | Ty::Never) => {}
+            Ty::Unknown | Ty::Never => {}
+            other => return Err(format!("partition_by must be List[Text], found `{other}`")),
+        }
+    }
     Ok(Ty::Unit)
 }
 
@@ -7096,6 +7254,8 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::silhouette_score", sig(ml_silhouette)),
     ("std::ml::silhouette_precomputed", sig(ml_silhouette)),
     ("std::ml::kmeans_probabilities", sig(ml_kmeans_probs)),
+    ("std::ml::mmr", sig(ml_mmr)),
+    ("std::ml::ttest_ind", sig(ml_ttest_ind)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
     ("std::image::load", sig(image_load)),
     ("std::image::decode", sig(image_decode)),
@@ -7113,6 +7273,24 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::db::sqlite::execute", sig(sqlite_call)),
     ("std::db::sqlite::exec_raw", sig(sqlite_call)),
     ("std::db::sqlite::query_raw", sig(sqlite_call)),
+    ("std::oidc::verify", sig(oidc_verify)),
+    ("std::docker::ping", sig(infra_zero)),
+    ("std::docker::version", sig(infra_zero)),
+    ("std::docker::images_list", sig(infra_zero)),
+    ("std::docker::containers_list", sig(infra_none_or_bool)),
+    ("std::docker::container_create", sig(infra_create)),
+    ("std::docker::container_start", sig(infra_one_text)),
+    ("std::docker::container_wait", sig(infra_one_text)),
+    ("std::docker::container_remove", sig(infra_one_text)),
+    ("std::docker::container_logs", sig(infra_one_text)),
+    ("std::terraform::version", sig(infra_zero)),
+    ("std::terraform::init", sig(infra_one_text)),
+    ("std::terraform::plan", sig(infra_text_arity2)),
+    ("std::terraform::apply", sig(infra_text_arity2)),
+    ("std::terraform::destroy", sig(infra_text_arity2)),
+    ("std::terraform::output", sig(infra_one_text)),
+    ("std::terraform::state", sig(infra_one_text)),
+    ("std::terraform::plan_summary", sig(infra_one_text)),
     ("std::gcp::access_token", sig(gcp_access_token)),
     ("std::gcp::gcs_read", sig(gcp_gcs_read)),
     ("std::gcp::gcs_write", sig(gcp_gcs_write)),
@@ -7123,6 +7301,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::gcp::gcs_delete", sig(gcp_gcs_delete)),
     ("std::gcp::secret_access", sig(gcp_secret_access)),
     ("std::gcp::pubsub_publish", sig(gcp_pubsub_publish)),
+    ("std::gcp::vertex_generate", sig(gcp_vertex_generate)),
     ("std::gcp::pubsub_pull", sig(gcp_pubsub_pull)),
     ("std::gcp::pubsub_ack", sig(gcp_pubsub_ack)),
     (
@@ -7447,6 +7626,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(batches_check, batches_result),
     ),
     ("std::table::sql", sig_expected(sql_check, sql_result)),
+    (
+        "std::table::explode",
+        sig_expected(explode_check, explode_result),
+    ),
+    (
+        "std::table::explode_outer",
+        sig_expected(explode_check, explode_result),
+    ),
     ("std::test::assert", sig(test_assert)),
     ("std::test::assert_eq", sig(test_assert_eq)),
     ("std::test::assert_msg", sig(test_assert_msg)),
@@ -7607,7 +7794,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(table_reduce_check, mean_expected),
     ),
     ("std::table::write_csv", sig(write_table)),
-    ("std::table::write_parquet", sig(write_table)),
+    ("std::table::write_parquet", sig(write_parquet_check)),
     ("std::table::write_ipc", sig(write_table)),
     ("std::table::write_flight", sig(flight_write_check)),
     ("std::table::head", sig(table_head)),
@@ -7923,6 +8110,9 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Value", "keys", sig(value_keys)),
     ("Value", "values", sig(value_values)),
     ("Value", "len", sig(value_len)),
+    ("TaskHandle", "is_done", sig(task_handle_bool)),
+    ("TaskHandle", "cancel", sig(task_handle_bool)),
+    ("TaskHandle", "wait", sig(task_handle_wait)),
     ("RateLimiter", "acquire", sig(rate_method)),
     ("RateLimiter", "available", sig(rate_method)),
     ("Cache", "get", sig(cache_get)),
@@ -7995,6 +8185,7 @@ const TYPES: &[&str] = &[
     "std::http::Sink",
     "std::http::Next",
     "std::http::Status",
+    "std::task::TaskHandle",
     "std::rate::RateLimiter",
     "std::cache::Cache",
     "std::random::Generator",

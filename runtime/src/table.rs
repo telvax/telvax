@@ -63,6 +63,11 @@ pub(crate) fn arrow_type(ty: &Ty) -> Result<DataType, RuntimeError> {
         Ty::Prim(Prim::Str) => DataType::Utf8,
         Ty::Prim(Prim::Date) => DataType::Date32,
         Ty::Prim(Prim::Timestamp) => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+        Ty::Vec(elem) => DataType::List(Arc::new(Field::new(
+            "item",
+            arrow_type(elem)?,
+            matches!(**elem, Ty::Option(_)),
+        ))),
         other => return err(format!("`{other}` cannot be a table column")),
     })
 }
@@ -169,6 +174,37 @@ pub(crate) fn cell(array: &ArrayRef, i: usize) -> Result<Value, RuntimeError> {
                 chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc)
                     .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
             )
+        }
+        DataType::List(_) => {
+            use arrow::array::ListArray;
+            let list = array.as_any().downcast_ref::<ListArray>().expect("dtype");
+            if list.is_null(i) {
+                Value::none()
+            } else {
+                let items = list.value(i);
+                let mut out = Vec::with_capacity(items.len());
+                for k in 0..items.len() {
+                    out.push(cell(&items, k)?);
+                }
+                Value::vec(out)
+            }
+        }
+        DataType::LargeList(_) => {
+            use arrow::array::LargeListArray;
+            let list = array
+                .as_any()
+                .downcast_ref::<LargeListArray>()
+                .expect("dtype");
+            if list.is_null(i) {
+                Value::none()
+            } else {
+                let items = list.value(i);
+                let mut out = Vec::with_capacity(items.len());
+                for k in 0..items.len() {
+                    out.push(cell(&items, k)?);
+                }
+                Value::vec(out)
+            }
         }
         other => return err(format!("unsupported column type {other}")),
     })
@@ -1963,6 +1999,73 @@ fn write_parquet(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     w.close().map(|_| ()).map_err(io("writing Parquet"))
 }
 
+/// Spark-style `partitionBy` output: writes one `part-0.parquet` per distinct combination of
+/// the `partition_by` columns under `<path>/<col>=<value>/...`. With no partition columns,
+/// writes a single Parquet file at `path` as before.
+fn write_parquet_partitioned(
+    t: &TableVal,
+    path: &str,
+    partition_by: &[String],
+) -> Result<(), RuntimeError> {
+    if partition_by.is_empty() {
+        return write_parquet(t, path);
+    }
+    let batch = t.batch()?;
+    let schema = batch.schema();
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(partition_by.len());
+    for name in partition_by {
+        let idx = schema
+            .index_of(name)
+            .map_err(|_| RuntimeError::new(format!("write_parquet: no column `{name}`")))?;
+        columns.push(batch.column(idx).clone());
+    }
+    let sanitize = |v: &Value| -> String {
+        let s = match v {
+            Value::Str(s) => s.to_string(),
+            Value::Unit => "__HIVE_DEFAULT_PARTITION__".into(),
+            other => format!("{other}"),
+        };
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let mut groups: std::collections::BTreeMap<String, Vec<u32>> =
+        std::collections::BTreeMap::new();
+    for row in 0..batch.num_rows() {
+        let mut key = String::new();
+        for (name, col) in partition_by.iter().zip(&columns) {
+            let val = cell(col, row)?;
+            if !key.is_empty() {
+                key.push('/');
+            }
+            key.push_str(name);
+            key.push('=');
+            key.push_str(&sanitize(&val));
+        }
+        groups.entry(key).or_default().push(row as u32);
+    }
+    std::fs::create_dir_all(path).map_err(io(&format!("cannot create `{path}`")))?;
+    for (key, rows) in groups {
+        let dir = std::path::Path::new(path).join(&key);
+        std::fs::create_dir_all(&dir).map_err(io("creating partition directory"))?;
+        let take = arrow::compute::take_record_batch(batch, &arrow::array::UInt32Array::from(rows))
+            .map_err(io("slicing partition rows"))?;
+        let file = File::create(dir.join("part-0.parquet"))
+            .map_err(io("creating partition Parquet file"))?;
+        let mut w = parquet::arrow::ArrowWriter::try_new(file, take.schema(), None)
+            .map_err(io("writing Parquet"))?;
+        w.write(&take).map_err(io("writing Parquet"))?;
+        w.close().map(|_| ()).map_err(io("writing Parquet"))?;
+    }
+    Ok(())
+}
+
 /// Runs `query` with the table registered as `t`. DataFusion needs a Tokio runtime, so the
 /// query runs on its own short-lived thread and works from any calling context.
 #[cfg(feature = "tables")]
@@ -3124,6 +3227,98 @@ fn reduce_scalar(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Re
     }
 }
 
+/// `std.table.explode(t, column)` / `explode_outer`: expands one row per element of a
+/// `List[T]` column, repeating all other columns. Without `outer`, empty and null lists emit
+/// no row; with `outer`, they emit one row with `None` in the exploded column.
+fn explode_call(args: &[Value], outer: bool) -> Res {
+    if args.len() != 2 {
+        return err("std.table.explode: expected a table and a column name");
+    }
+    let Value::Table(t) = &args[0] else {
+        return err(format!(
+            "std.table.explode: expected a Table, found {}",
+            args[0].type_name()
+        ));
+    };
+    let Value::Str(col) = &args[1] else {
+        return err("std.table.explode: column must be Text");
+    };
+    let batch = t.batch()?;
+    let idx = batch
+        .schema()
+        .index_of(col.as_ref())
+        .map_err(|_| RuntimeError::new(format!("std.table.explode: no column `{col}`")))?;
+    use arrow::array::{Array, ArrayRef, ListArray};
+    let Some(list) = batch.column(idx).as_any().downcast_ref::<ListArray>() else {
+        return err("std.table.explode: column must be a List");
+    };
+    let offsets = list.value_offsets();
+    let mut picks: Vec<(usize, Option<usize>)> = Vec::new();
+    for row in 0..batch.num_rows() {
+        if list.is_null(row) {
+            if outer {
+                picks.push((row, None));
+            }
+            continue;
+        }
+        let start = offsets[row] as usize;
+        let end = offsets[row + 1] as usize;
+        if end == start {
+            if outer {
+                picks.push((row, None));
+            }
+        } else {
+            for k in start..end {
+                picks.push((row, Some(k)));
+            }
+        }
+    }
+    let values = list.values().clone();
+    let mut cols: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
+    for (ci, arr) in batch.columns().iter().enumerate() {
+        let refs: Vec<ArrayRef> = if ci == idx {
+            picks
+                .iter()
+                .map(|&(_, item)| match item {
+                    Some(k) => values.slice(k, 1),
+                    None => arrow::array::new_null_array(values.data_type(), 1),
+                })
+                .collect()
+        } else {
+            picks.iter().map(|&(row, _)| arr.slice(row, 1)).collect()
+        };
+        let combined = if refs.is_empty() {
+            arrow::array::new_null_array(arr.data_type(), 0)
+        } else {
+            let slices: Vec<&dyn Array> = refs.iter().map(|a| a.as_ref()).collect();
+            arrow::compute::concat(&slices)
+                .map_err(|e| RuntimeError::new(format!("std.table.explode: {e}")))?
+        };
+        cols.push(combined);
+    }
+    let item_type = list.value_type().clone();
+    let fields = batch
+        .schema()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if i == idx {
+                Arc::new(arrow::datatypes::Field::new(
+                    f.name(),
+                    item_type.clone(),
+                    true,
+                ))
+            } else {
+                f.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    let out = RecordBatch::try_new(Arc::new(arrow::datatypes::Schema::new(fields)), cols)
+        .map_err(|e| RuntimeError::new(format!("std.table.explode: {e}")))?;
+    Ok(Value::Table(Arc::new(TableVal::new(t.schema.clone(), out))))
+}
+
 pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> Res {
     let name = path.rsplit("::").next().unwrap_or(path);
     match name {
@@ -3276,14 +3471,37 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
         "write_parquet" => {
             #[cfg(feature = "tables")]
             {
-                write_parquet(&*want_table(interp, &args[0])?, &want_str(&args[1])?)
-                    .map(|()| Value::Unit)
+                let t = want_table(interp, &args[0])?;
+                let path = want_str(&args[1])?;
+                let parts = match args.get(2) {
+                    None => Vec::new(),
+                    Some(Value::Vec(v)) => v
+                        .snapshot()
+                        .iter()
+                        .map(|x| match x {
+                            Value::Str(s) => Ok(s.to_string()),
+                            other => err(format!(
+                                "write_parquet: partition_by must be List[Text], found {}",
+                                other.type_name()
+                            )),
+                        })
+                        .collect::<Result<Vec<_>, RuntimeError>>()?,
+                    Some(other) => {
+                        return err(format!(
+                            "write_parquet: partition_by must be List[Text], found {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                write_parquet_partitioned(&*t, &path, &parts).map(|()| Value::Unit)
             }
             #[cfg(not(feature = "tables"))]
             {
                 unavailable("Parquet")
             }
         }
+        "explode" => explode_call(args, false),
+        "explode_outer" => explode_call(args, true),
         "sql" => {
             #[cfg(feature = "tables")]
             {

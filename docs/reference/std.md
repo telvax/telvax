@@ -1851,7 +1851,7 @@ Writes a CSV file with a header line. Needs `fs.write`.
 #### `std.table.write_parquet`
 
 ```text
-std.table.write_parquet(t: Table[Row], path: Text)
+std.table.write_parquet(t: Table[Row], path: Text, partition_by?: List[Text]) -> ()
 ```
 
 Writes a Parquet file. Not in `telvax-lite`. Needs `fs.write`.
@@ -2092,6 +2092,22 @@ std.table.take(t: Table[Row], n: Int) -> Table[Row]
 
 The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error. On a lazy table the second form keeps the first `n` surviving rows and stops reading as soon as it has them.
 
+#### `std.table.explode`
+
+```text
+std.table.explode(t: Table[Row], column: Text) -> Table[Row]
+```
+
+Expands one row per element of a `List[T]` column, repeating all other columns. Empty and null lists emit no row; use `explode_outer` to emit one row with `None`.
+
+#### `std.table.explode_outer`
+
+```text
+std.table.explode_outer(t: Table[Row], column: Text) -> Table[Row]
+```
+
+Like `explode`, but preserves rows whose list column is empty or `None`.
+
 #### `std.table.read_json`
 
 ```text
@@ -2175,10 +2191,10 @@ Runs a task and waits for its value, which is what `await` does.
 #### `std.task.spawn`
 
 ```text
-std.task.spawn(task: Task[T], on_error: (Text) -> () = ...)
+std.task.spawn(task: Task[T], on_error: (Text) -> () = ...) -> TaskHandle
 ```
 
-Starts a task and returns at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. Its value is dropped. If it fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.
+Starts a task and returns a `TaskHandle` at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. The handle offers `is_done()`, `cancel()` and `wait(timeout_seconds?)`. If the task fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.
 
 #### `std.task.sleep`
 
@@ -2915,6 +2931,22 @@ std.ml.silhouette_precomputed(distances: Tensor[f64, N, N], labels: Tensor[i64, 
 ```
 
 Mean silhouette coefficient over an already computed `[N, N]` distance matrix, so selecting `k` reuses the distances.
+
+#### `std.ml.mmr`
+
+```text
+std.ml.mmr(docs: Tensor[f64, N, D], query: Tensor[f64, D], lambda: Float, top_k: Int) -> List[Int]
+```
+
+Maximum Marginal Relevance over cosine similarities: greedily selects `top_k` document indices balancing relevance to `query` against redundancy with documents already selected (`lambda` in `[0, 1]`).
+
+#### `std.ml.ttest_ind`
+
+```text
+std.ml.ttest_ind(a: Tensor[f64, N], b: Tensor[f64, M]) -> (Float, Float)
+```
+
+Welch two-sample t-test returning `(t_statistic, two_sided_p_value)` over two rank-1 samples.
 
 #### `std.ml.cfa_loadings`
 
@@ -4889,6 +4921,14 @@ std.rate.limit_global(name: Text, max: Int, window_seconds: Int | Float) -> Rate
 
 Returns the process-wide named sliding-window limiter `name`, creating it with `max` calls per `window_seconds` if needed. Shared across all `@endpoint` calls and `std.task.spawn` tasks, including worker interpreters in `TELVAX_THREADS`.
 
+#### `std.gcp.vertex_generate`
+
+```text
+std.gcp.vertex_generate(project: Text, location: Text, model: Text, prompt: Text, token?: Text) -> Result[Text, Text]
+```
+
+Calls Vertex AI `generateContent` for a Gemini model using ADC by default; returns the first candidate text. Override the endpoint with `TELVAX_VERTEX_ENDPOINT` for local emulation.
+
 #### `std.gcp.pubsub_publish`
 
 ```text
@@ -4896,6 +4936,150 @@ std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> 
 ```
 
 Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.
+
+#### `std.oidc.verify`
+
+```text
+std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]
+```
+
+Verifies an RS256 OIDC JWT against a JWKS document, checks `iss`, `aud` and `exp`, and returns the claim object as JSON `Text`. Intended for validating `x-user-token` in `@endpoint` handlers.
+
+#### `std.docker.ping`
+
+```text
+std.docker.ping() -> Result[Text, Text]
+```
+
+Native Docker Engine API client (Unix socket or `TELVAX_DOCKER_HOST`), no CLI or Python SDK (#710).
+
+#### `std.docker.version`
+
+```text
+std.docker.version() -> Result[Text, Text]
+```
+
+Returns the Engine version JSON as Text.
+
+#### `std.docker.images_list`
+
+```text
+std.docker.images_list() -> Result[Text, Text]
+```
+
+Lists local images as JSON Text.
+
+#### `std.docker.containers_list`
+
+```text
+std.docker.containers_list(all?: Bool) -> Result[Text, Text]
+```
+
+Lists containers as JSON Text.
+
+#### `std.docker.container_create`
+
+```text
+std.docker.container_create(image: Text, cmd: List[Text], env?: List[Text]) -> Result[Text, Text]
+```
+
+Creates a container over the Engine API, returning its JSON with the id.
+
+#### `std.docker.container_start`
+
+```text
+std.docker.container_start(id: Text) -> Result[Text, Text]
+```
+
+Starts a container.
+
+#### `std.docker.container_wait`
+
+```text
+std.docker.container_wait(id: Text) -> Result[Text, Text]
+```
+
+Waits for a container and returns its exit status JSON.
+
+#### `std.docker.container_remove`
+
+```text
+std.docker.container_remove(id: Text) -> Result[Text, Text]
+```
+
+Force-removes a container.
+
+#### `std.docker.container_logs`
+
+```text
+std.docker.container_logs(id: Text) -> Result[Text, Text]
+```
+
+Reads container stdout/stderr logs.
+
+#### `std.terraform.version`
+
+```text
+std.terraform.version() -> Result[Text, Text]
+```
+
+Runs `terraform version -json` natively, no Python wrapper (#710).
+
+#### `std.terraform.init`
+
+```text
+std.terraform.init(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform init` in `dir`.
+
+#### `std.terraform.plan`
+
+```text
+std.terraform.plan(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform plan -json` and returns the machine-readable plan as Text.
+
+#### `std.terraform.apply`
+
+```text
+std.terraform.apply(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform apply -json -auto-approve`.
+
+#### `std.terraform.destroy`
+
+```text
+std.terraform.destroy(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform destroy -json -auto-approve`.
+
+#### `std.terraform.output`
+
+```text
+std.terraform.output(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform output -json`.
+
+#### `std.terraform.state`
+
+```text
+std.terraform.state(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform state pull`.
+
+#### `std.terraform.plan_summary`
+
+```text
+std.terraform.plan_summary(plan_json: Text) -> Result[Text, Text]
+```
+
+Summarizes a `terraform plan -json` into `{"add":n,"change":n,"remove":n}` as Text.
 
 ## Types
 
@@ -5281,6 +5465,16 @@ Made by `std.time.duration(seconds)`. A length of time stored as a number of sec
 | `add(other: Duration) -> Duration` | The two lengths added, as a new duration. |
 | `sub(other: Duration) -> Duration` | The other length taken away from this one, as a new duration. |
 | `compare(other: Duration) -> Int` | -1, 0 or 1 when this duration is shorter, equal to or longer than the other. |
+
+### `std.task.TaskHandle`
+
+Handle to a background task started by `std.task.spawn`; check `is_done()`, request `cancel()` or bound the wait with `wait(timeout_seconds?)`.
+
+| Method | What it does |
+|---|---|
+| `is_done() -> Bool` | Whether the background task has finished. |
+| `cancel() -> Bool` | Requests cooperative cancellation of the task, checked between statements; returns whether it was still running. |
+| `wait(timeout_seconds?: Float) -> Result[None, Text]` | Waits for the background task to finish, up to `timeout_seconds`; returns `Err` when the timeout expires. |
 
 ### `std.rate.RateLimiter`
 

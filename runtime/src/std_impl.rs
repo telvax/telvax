@@ -1196,8 +1196,20 @@ pub(crate) fn call_function(
         return crate::image::call(path, &args);
     }
     #[cfg(feature = "live")]
+    if path.starts_with("std::docker::") {
+        return crate::docker::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::terraform::") {
+        return crate::terraform::call(path, &args);
+    }
+    #[cfg(feature = "live")]
     if path.starts_with("std::gcp::") {
         return crate::gcp::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::oidc::") {
+        return crate::oidc::call(path, &args);
     }
     #[cfg(feature = "live")]
     if path.starts_with("std::db::sqlite::") {
@@ -1206,6 +1218,10 @@ pub(crate) fn call_function(
     #[cfg(not(feature = "live"))]
     if path.starts_with("std::gcp::") {
         return err("std.gcp needs a build with the `live` feature");
+    }
+    #[cfg(not(feature = "live"))]
+    if path.starts_with("std::oidc::") {
+        return err("std.oidc needs a build with the `live` feature");
     }
     if path.starts_with("std::ml::GBDT::") {
         return crate::gbdt::call(path, &args, result);
@@ -4706,6 +4722,40 @@ pub(crate) fn call_method(
                 Ok(Value::vec(items))
             }
             _ => err(format!("Generator has no method `{name}`")),
+        },
+        Value::Native(Native::TaskHandle(h)) => match name {
+            "is_done" => Ok(Value::Bool(h.is_done())),
+            "cancel" => {
+                let was_running = !h.is_done();
+                h.request_cancel();
+                Ok(Value::Bool(was_running))
+            }
+            "wait" => {
+                let secs = match args.first() {
+                    None => f64::INFINITY,
+                    Some(Value::Int(n)) => *n as f64,
+                    Some(Value::Float(x)) => *x,
+                    Some(other) => {
+                        return err(format!(
+                            "TaskHandle.wait: timeout must be a number, found {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_secs_f64(secs.max(0.0).min(86_400.0));
+                while !h.is_done() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                if h.is_done() {
+                    Ok(Value::Ok(Box::new(Value::Unit)))
+                } else {
+                    Ok(Value::Err(Box::new(Value::str(
+                        "TaskHandle.wait timed out",
+                    ))))
+                }
+            }
+            _ => err(format!("TaskHandle has no method `{name}`")),
         },
         Value::Native(Native::RateLimiter(l)) => match name {
             "acquire" => {

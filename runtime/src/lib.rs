@@ -18,6 +18,8 @@ pub mod data;
 pub mod debug;
 #[cfg(any(feature = "gpu", feature = "cuda"))]
 pub mod device_tensor;
+#[cfg(feature = "live")]
+mod docker;
 pub mod eval;
 mod f64_expr;
 #[cfg(feature = "tables")]
@@ -41,6 +43,8 @@ mod native_stats;
 pub mod native_std;
 pub mod native_table;
 mod nn;
+#[cfg(feature = "live")]
+mod oidc;
 mod onnx;
 pub mod optim;
 mod optim_v2;
@@ -62,6 +66,8 @@ mod sqlite;
 mod std_impl;
 mod table;
 mod tensor;
+#[cfg(feature = "live")]
+mod terraform;
 pub mod trace;
 pub mod transformer;
 mod value;

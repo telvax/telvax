@@ -3560,15 +3560,27 @@ impl Checker {
                 format!("`{sname}` has no fields, so it cannot be a table schema"),
             );
         }
+        let scalar_ok = |ty: &Ty| {
+            let base = match ty {
+                Ty::Option(inner) => &**inner,
+                other => other,
+            };
+            matches!(base, Ty::Prim(_) | Ty::Unknown)
+        };
         for (name, ty) in fields {
             let base = match &ty {
                 Ty::Option(inner) => &**inner,
                 other => other,
             };
-            if !matches!(base, Ty::Prim(_) | Ty::Unknown) {
+            let ok = match base {
+                Ty::Vec(inner) => scalar_ok(inner),
+                Ty::Prim(_) | Ty::Unknown => true,
+                _ => false,
+            };
+            if !ok {
                 self.err(
                     span.clone(),
-                    format!("column `{name}` of `{sname}` has type `{ty}`; table columns must be numbers, bools or strings, optionally followed by `?`"),
+                    format!("column `{name}` of `{sname}` has type `{ty}`; table columns must be numbers, bools, strings or List[T] of them, optionally followed by `?`"),
                 );
             }
         }
