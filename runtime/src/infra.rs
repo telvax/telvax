@@ -153,8 +153,9 @@ fn get(kind: &str, r: &J, spec: &J, tok: &str) -> Result<Option<J>, RuntimeError
 
 fn write(kind: &str, r: &J, spec: &J, tok: &str, method: &str) -> Result<(), RuntimeError> {
     let (path, body) = resource(kind, r, spec).map_err(RuntimeError::new)?;
+    let project = spec["project"].as_str().unwrap_or("");
     let url = if method == "POST" && kind == "gcs_bucket" {
-        format!("{}/storage/v1/b", base(kind, spec))
+        format!("{}/storage/v1/b?project={project}", base(kind, spec))
     } else {
         format!("{}{path}", base(kind, spec))
     };
@@ -184,8 +185,10 @@ fn write(kind: &str, r: &J, spec: &J, tok: &str, method: &str) -> Result<(), Run
     .map_err(|e| RuntimeError::new(format!("std.infra {method} {url} failed: {e}")))?;
     let status = res.status().as_u16();
     if !(200..300).contains(&status) {
+        let reply = res.into_body().read_json().unwrap_or(json!({}));
         return Err(RuntimeError::new(format!(
-            "std.infra {method} {url} returned HTTP {status}"
+            "std.infra {method} {url} returned HTTP {status}: {}",
+            reply["error"]["message"].as_str().unwrap_or("")
         )));
     }
     Ok(())
@@ -390,10 +393,11 @@ mod infra_tests {
                     }
                     _ => {
                         let v: J = serde_json::from_slice(&body_bytes).unwrap_or(json!({}));
-                        let key = if method == "POST" && path == "/storage/v1/b" {
+                        let clean_path = path.split('?').next().unwrap_or(&path);
+                        let key = if method == "POST" && clean_path == "/storage/v1/b" {
                             format!("/storage/v1/b/{}", v["name"].as_str().unwrap_or(""))
                         } else {
-                            path.clone()
+                            clean_path.to_string()
                         };
                         map.insert(key, v.clone());
                         ("200 OK", v)
@@ -411,6 +415,14 @@ mod infra_tests {
         (format!("http://{addr}"), store, handle)
     }
 
+    fn as_json(v: Value) -> J {
+        match v {
+            Value::Ok(inner) => as_json(*inner),
+            Value::Str(s) => serde_json::from_str(&s).unwrap(),
+            other => panic!("expected Ok(Text), got {other:?}"),
+        }
+    }
+
     #[test]
     fn plan_apply_state_and_destroy_round_trip() {
         let (url, store, handle) = mock();
@@ -425,45 +437,17 @@ mod infra_tests {
         })
         .to_string();
         let args = [Value::str(&*spec)];
-        let p = plan(&args).unwrap();
-        let Value::Str(p) = p else {
-            panic!("expected Text")
-        };
-        assert_eq!(
-            serde_json::from_str::<J>(&p).unwrap()["add"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(
-            apply(&args)
-                .unwrap()
-                .to_string()
-                .contains("\"action\":\"create\""),
-            true
-        );
-        let Value::Ok(inner2) = plan(&args).unwrap() else {
-            panic!("expected Ok")
-        };
-        let Value::Str(p2) = *inner2 else {
-            panic!("expected Text")
-        };
-        assert_eq!(
-            serde_json::from_str::<J>(&p2).unwrap()["unchanged"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert!(format!("{:?}", state(&args).unwrap()).contains("gcs_bucket/data"));
-        assert_eq!(
-            store.lock().unwrap().len(),
-            2,
-            "keys={:?}",
-            store.lock().unwrap().keys().collect::<Vec<_>>()
-        );
-        assert!(format!("{:?}", destroy(&args).unwrap()).contains("removed"));
+        let p = as_json(plan(&args).unwrap());
+        assert_eq!(p["add"].as_array().unwrap().len(), 2);
+        let ap = as_json(apply(&args).unwrap());
+        assert_eq!(ap["applied"].as_array().unwrap().len(), 2);
+        let p2 = as_json(plan(&args).unwrap());
+        assert_eq!(p2["unchanged"].as_array().unwrap().len(), 2);
+        let st = as_json(state(&args).unwrap());
+        assert!(st["resources"].get("gcs_bucket/data").is_some());
+        assert_eq!(store.lock().unwrap().len(), 2);
+        let d = as_json(destroy(&args).unwrap());
+        assert_eq!(d["removed"].as_array().unwrap().len(), 2);
         assert_eq!(store.lock().unwrap().len(), 0);
         unsafe { std::env::remove_var("TELVAX_INFRA_ENDPOINT") };
         unsafe { std::env::remove_var("TELVAX_GCP_ACCESS_TOKEN") };
