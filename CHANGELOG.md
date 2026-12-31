@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-rc.26
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.25. Review before publishing. -->
+
+* **Fixes:** Windows and lite release builds (#771) ([#778](https://github.com/telvax/telvax/pull/778))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
