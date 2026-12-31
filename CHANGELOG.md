@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0-rc.17
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.18. Review before publishing. -->
+
+* **Fixes (release):** alternative macOS runner on dispatch (#765) ([#767](https://github.com/telvax/telvax/pull/767))
+
+* **Build (deps):** bump @isaacs/nonrecursive-glob-match from 1.1.0 to 1.1.14 in /editors/vscode ([#768](https://github.com/telvax/telvax/pull/768))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
