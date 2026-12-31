@@ -3814,6 +3814,35 @@ fn ml_mmr(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(Ty::Prim(Prim::I64)))
 }
 
+fn ml_hdbscan(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    want_int(args, 1)?;
+    if let Some(m) = args.get(2) {
+        want(args, 2, &s())?;
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::I64)),
+        shape: vec![Dim::Named("N".into())],
+    })
+}
+
+fn ml_umap(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    for i in 1..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::F64)),
+        shape: vec![Dim::Named("N".into()), Dim::Named("C".into())],
+    })
+}
+
 fn ml_ttest_ind(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_tensor(args, 0)?;
@@ -7261,6 +7290,8 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::silhouette_precomputed", sig(ml_silhouette)),
     ("std::ml::kmeans_probabilities", sig(ml_kmeans_probs)),
     ("std::ml::mmr", sig(ml_mmr)),
+    ("std::ml::hdbscan", sig(ml_hdbscan)),
+    ("std::ml::umap", sig(ml_umap)),
     ("std::ml::ttest_ind", sig(ml_ttest_ind)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
     ("std::image::load", sig(image_load)),

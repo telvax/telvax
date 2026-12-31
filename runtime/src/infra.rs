@@ -17,16 +17,12 @@ use serde_json::{Value as J, json};
 use crate::RuntimeError;
 use crate::value::Value;
 
-fn err(msg: impl Into<String>) -> Result<Value, RuntimeError> {
-    Err(RuntimeError::new(msg))
-}
-
 fn ok(v: J) -> Result<Value, RuntimeError> {
     Ok(Value::str(v.to_string()))
 }
 
 fn fail(msg: impl Into<String>) -> Result<Value, RuntimeError> {
-    Ok(Value::Err(Box::new(Value::str(msg))))
+    Ok(Value::Err(Box::new(Value::str(msg.into()))))
 }
 
 fn endpoint() -> String {
@@ -38,10 +34,8 @@ fn endpoint() -> String {
 }
 
 fn token() -> Result<String, RuntimeError> {
-    crate::gcp::access_token(vec![
-        "https://www.googleapis.com/auth/cloud-platform".into(),
-    ])
-    .map_err(RuntimeError::new)
+    crate::gcp::access_token("https://www.googleapis.com/auth/cloud-platform")
+        .map_err(RuntimeError::new)
 }
 
 fn base(kind: &str, spec: &J) -> String {
@@ -65,7 +59,7 @@ fn base(kind: &str, spec: &J) -> String {
 }
 
 /// REST path and body for one resource. `body` is the desired payload for create/update.
-fn resource(kind: &str, r: &J, spec: &J) -> Result<(String, String, J), String> {
+fn resource(kind: &str, r: &J, spec: &J) -> Result<(String, J), String> {
     let project = spec["project"].as_str().unwrap_or("");
     let location = spec["location"].as_str().unwrap_or("us-central1");
     let name = r["name"].as_str().ok_or("resource needs a `name`")?;
@@ -164,12 +158,30 @@ fn write(kind: &str, r: &J, spec: &J, tok: &str, method: &str) -> Result<(), Run
     } else {
         format!("{}{path}", base(kind, spec))
     };
-    let res = crate::services::shared_http_agent()
-        .request(method.to_uppercase().as_str(), &url)
-        .header("Authorization", format!("Bearer {tok}"))
-        .header("Content-Type", "application/json")
-        .send_json(body)
-        .map_err(|e| RuntimeError::new(format!("std.infra {method} {url} failed: {e}")))?;
+    let agent = crate::services::shared_http_agent();
+    let res = match method {
+        "POST" => agent
+            .post(&url)
+            .header("Authorization", format!("Bearer {tok}"))
+            .header("Content-Type", "application/json")
+            .send_json(body),
+        "PUT" => agent
+            .put(&url)
+            .header("Authorization", format!("Bearer {tok}"))
+            .header("Content-Type", "application/json")
+            .send_json(body),
+        "PATCH" => agent
+            .patch(&url)
+            .header("Authorization", format!("Bearer {tok}"))
+            .header("Content-Type", "application/json")
+            .send_json(body),
+        other => {
+            return Err(RuntimeError::new(format!(
+                "std.infra: unsupported method {other}"
+            )));
+        }
+    }
+    .map_err(|e| RuntimeError::new(format!("std.infra {method} {url} failed: {e}")))?;
     let status = res.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(RuntimeError::new(format!(
@@ -192,10 +204,10 @@ fn delete(kind: &str, r: &J, spec: &J, tok: &str) -> Result<bool, RuntimeError> 
 
 fn parse(args: &[Value]) -> Result<J, RuntimeError> {
     if args.len() != 1 {
-        return err("std.infra: expected a spec as JSON Text");
+        return Err(RuntimeError::new("std.infra: expected a spec as JSON Text"));
     }
     let Value::Str(s) = &args[0] else {
-        return err("std.infra: spec must be JSON Text");
+        return Err(RuntimeError::new("std.infra: spec must be JSON Text"));
     };
     serde_json::from_str(s).map_err(|e| RuntimeError::new(format!("std.infra: invalid spec: {e}")))
 }
@@ -327,36 +339,63 @@ mod infra_tests {
         let handle = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let mut lines = req.lines();
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = stream.read(&mut buf) else {
+                        break None;
+                    };
+                    if n == 0 {
+                        break None;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos + 4);
+                    }
+                };
+                let Some(head_len) = header_end else { continue };
+                let head = String::from_utf8_lossy(&raw[..head_len]).to_string();
+                let mut lines = head.lines();
                 let first = lines.next().unwrap_or("");
                 let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or("GET");
-                let path = parts.next().unwrap_or("/");
-                let mut body = String::new();
+                let method = parts.next().unwrap_or("GET").to_string();
+                let path = parts.next().unwrap_or("/").to_string();
+                let mut len = 0usize;
                 for line in lines {
-                    if line.trim().is_empty() {
-                        let mut content = [0u8; 8192];
-                        let m = stream.read(&mut content).unwrap_or(0);
-                        body = String::from_utf8_lossy(&content[..m]).to_string();
-                        break;
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        len = v.trim().parse().unwrap_or(0);
                     }
                 }
+                let mut body_bytes = raw[head_len..].to_vec();
+                while body_bytes.len() < len {
+                    let Ok(n) = stream.read(&mut buf) else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    body_bytes.extend_from_slice(&buf[..n]);
+                }
                 let mut map = s.lock().unwrap();
-                let (status, reply) = match method {
-                    "GET" => match map.get(path) {
+                let (status, reply) = match method.as_str() {
+                    "GET" => match map.get(&path) {
                         Some(v) => ("200 OK", v.clone()),
                         None => ("404 Not Found", json!({"error": {"message": "missing"}})),
                     },
                     "DELETE" => {
-                        map.remove(path);
+                        map.remove(&path);
                         ("204 No Content", json!({}))
                     }
                     _ => {
-                        let v: J = serde_json::from_str(&body).unwrap_or(json!({}));
-                        map.insert(path.to_string(), v.clone());
+                        let v: J = serde_json::from_slice(&body_bytes).unwrap_or(json!({}));
+                        let key = if method == "POST" && path == "/storage/v1/b" {
+                            format!("/storage/v1/b/{}", v["name"].as_str().unwrap_or(""))
+                        } else {
+                            path.clone()
+                        };
+                        map.insert(key, v.clone());
                         ("200 OK", v)
                     }
                 };
@@ -366,6 +405,7 @@ mod infra_tests {
                     payload.len()
                 );
                 let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
             }
         });
         (format!("http://{addr}"), store, handle)
@@ -374,8 +414,8 @@ mod infra_tests {
     #[test]
     fn plan_apply_state_and_destroy_round_trip() {
         let (url, store, handle) = mock();
-        std::env::set_var("TELVAX_INFRA_ENDPOINT", &url);
-        std::env::set_var("TELVAX_GCP_ACCESS_TOKEN", "test-token");
+        unsafe { std::env::set_var("TELVAX_INFRA_ENDPOINT", &url) };
+        unsafe { std::env::set_var("TELVAX_GCP_ACCESS_TOKEN", "test-token") };
         let spec = json!({
             "project": "p", "location": "us-central1",
             "resources": [
@@ -384,7 +424,7 @@ mod infra_tests {
             ]
         })
         .to_string();
-        let args = [Value::str(&spec)];
+        let args = [Value::str(&*spec)];
         let p = plan(&args).unwrap();
         let Value::Str(p) = p else {
             panic!("expected Text")
@@ -419,11 +459,16 @@ mod infra_tests {
                 .to_string()
                 .contains("gcs_bucket/data")
         );
-        assert_eq!(store.lock().unwrap().len(), 2);
+        assert_eq!(
+            store.lock().unwrap().len(),
+            2,
+            "keys={:?}",
+            store.lock().unwrap().keys().collect::<Vec<_>>()
+        );
         assert!(destroy(&args).unwrap().to_string().contains("\"removed\""));
         assert_eq!(store.lock().unwrap().len(), 0);
-        std::env::remove_var("TELVAX_INFRA_ENDPOINT");
-        std::env::remove_var("TELVAX_GCP_ACCESS_TOKEN");
-        handle.join().unwrap();
+        unsafe { std::env::remove_var("TELVAX_INFRA_ENDPOINT") };
+        unsafe { std::env::remove_var("TELVAX_GCP_ACCESS_TOKEN") };
+        drop(handle);
     }
 }

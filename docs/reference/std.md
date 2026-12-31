@@ -2940,6 +2940,22 @@ std.ml.mmr(docs: Tensor[f64, N, D], query: Tensor[f64, D], lambda: Float, top_k:
 
 Maximum Marginal Relevance over cosine similarities: greedily selects `top_k` document indices balancing relevance to `query` against redundancy with documents already selected (`lambda` in `[0, 1]`).
 
+#### `std.ml.hdbscan`
+
+```text
+std.ml.hdbscan(x: Tensor[f64, N, D], min_cluster_size: Int, metric?: Text) -> Tensor[i64, N]
+```
+
+Density-based clustering via mutual-reachability MST and an excess-of-mass cluster selection; returns cluster ids with `-1` for noise. `metric` is `"euclidean"` (default) or `"cosine"`.
+
+#### `std.ml.umap`
+
+```text
+std.ml.umap(x: Tensor[f64, N, D], n_components: Int, n_neighbors?: Int, seed?: Int) -> Tensor[f64, N, n_components]
+```
+
+Dimensionality reduction via a fuzzy simplicial set and deterministic SGD optimisation, matching the UMAP parameters used by BERTopic (cosine distance, `min_dist=0.1`).
+
 #### `std.ml.ttest_ind`
 
 ```text
@@ -4936,6 +4952,38 @@ std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> 
 ```
 
 Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.
+
+#### `std.infra.plan`
+
+```text
+std.infra.plan(spec: Text) -> Result[Text, Text]
+```
+
+Compares a JSON infrastructure spec with the current GCP REST state and returns a plan with `add`, `change` and `unchanged` resources. Uses ADC and `TELVAX_INFRA_ENDPOINT` for local emulation.
+
+#### `std.infra.apply`
+
+```text
+std.infra.apply(spec: Text) -> Result[Text, Text]
+```
+
+Creates or updates the resources of a JSON infrastructure spec directly through GCP REST APIs and returns an apply report.
+
+#### `std.infra.destroy`
+
+```text
+std.infra.destroy(spec: Text) -> Result[Text, Text]
+```
+
+Deletes the resources declared in a JSON infrastructure spec through GCP REST APIs.
+
+#### `std.infra.state`
+
+```text
+std.infra.state(spec: Text) -> Result[Text, Text]
+```
+
+Reads the current GCP REST state of the resources declared in a JSON infrastructure spec.
 
 #### `std.oidc.verify`
 
