@@ -3296,7 +3296,25 @@ fn explode_call(args: &[Value], outer: bool) -> Res {
         };
         cols.push(combined);
     }
-    let out = RecordBatch::try_new(batch.schema(), cols)
+    let item_type = list.value_type().clone();
+    let fields = batch
+        .schema()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if i == idx {
+                Arc::new(arrow::datatypes::Field::new(
+                    f.name(),
+                    item_type.clone(),
+                    true,
+                ))
+            } else {
+                f.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    let out = RecordBatch::try_new(Arc::new(arrow::datatypes::Schema::new(fields)), cols)
         .map_err(|e| RuntimeError::new(format!("std.table.explode: {e}")))?;
     Ok(Value::Table(Arc::new(TableVal::new(t.schema.clone(), out))))
 }
