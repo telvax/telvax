@@ -12,6 +12,7 @@ mod caps;
 #[cfg(feature = "tables")]
 mod cfa;
 pub mod checkpoint;
+mod clustering;
 #[cfg(feature = "cuda")]
 pub mod cuda;
 pub mod data;

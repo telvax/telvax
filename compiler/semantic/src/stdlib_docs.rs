@@ -2986,6 +2986,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Maximum Marginal Relevance over cosine similarities: greedily selects `top_k` document indices balancing relevance to `query` against redundancy with documents already selected (`lambda` in `[0, 1]`).",
     ),
     f(
+        "std::ml::hdbscan",
+        "std.ml.hdbscan(x: Tensor[f64, N, D], min_cluster_size: Int, metric?: Text) -> Tensor[i64, N]",
+        "Density-based clustering via mutual-reachability MST and an excess-of-mass cluster selection; returns cluster ids with `-1` for noise. `metric` is `\"euclidean\"` (default) or `\"cosine\"`.",
+    ),
+    f(
+        "std::ml::umap",
+        "std.ml.umap(x: Tensor[f64, N, D], n_components: Int, n_neighbors?: Int, seed?: Int) -> Tensor[f64, N, n_components]",
+        "Dimensionality reduction via a fuzzy simplicial set and deterministic SGD optimisation, matching the UMAP parameters used by BERTopic (cosine distance, `min_dist=0.1`).",
+    ),
+    f(
         "std::ml::ttest_ind",
         "std.ml.ttest_ind(a: Tensor[f64, N], b: Tensor[f64, M]) -> (Float, Float)",
         "Welch two-sample t-test returning `(t_statistic, two_sided_p_value)` over two rank-1 samples.",
@@ -3171,22 +3181,22 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Short alias of `std.http.client.post` for module-prefix syntax without `std.` or imports.",
     ),
     f(
-        "std.infra.plan",
+        "std::infra::plan",
         "std.infra.plan(spec: Text) -> Result[Text, Text]",
         "Compares a JSON infrastructure spec with the current GCP REST state and returns a plan with `add`, `change` and `unchanged` resources. Uses ADC and `TELVAX_INFRA_ENDPOINT` for local emulation.",
     ),
     f(
-        "std.infra.apply",
+        "std::infra::apply",
         "std.infra.apply(spec: Text) -> Result[Text, Text]",
         "Creates or updates the resources of a JSON infrastructure spec directly through GCP REST APIs and returns an apply report.",
     ),
     f(
-        "std.infra.destroy",
+        "std::infra::destroy",
         "std.infra.destroy(spec: Text) -> Result[Text, Text]",
         "Deletes the resources declared in a JSON infrastructure spec through GCP REST APIs.",
     ),
     f(
-        "std.infra.state",
+        "std::infra::state",
         "std.infra.state(spec: Text) -> Result[Text, Text]",
         "Reads the current GCP REST state of the resources declared in a JSON infrastructure spec.",
     ),
