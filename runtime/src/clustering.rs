@@ -140,9 +140,14 @@ fn hdbscan(args: &[Value]) -> Result<Value, RuntimeError> {
         }
     }
     edges.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // Select the largest gap between consecutive MST merge distances among cuts that keep at
-    // least one component of size >= min_cluster_size (a single-linkage/EOM style cut on the
-    // mutual-reachability hierarchy).
+    // Condensed cluster tree with excess-of-mass (EOM) selection (HDBSCAN).
+    // Each component tracks its birth level, death level and the child roots merged into it.
+    let mut uf: Vec<usize> = (0..n).collect();
+    let mut size = vec![1usize; n];
+    let mut birth = vec![0.0_f64; n];
+    let mut death = vec![f64::INFINITY; n];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut up = vec![usize::MAX; n];
     fn find(uf: &mut [usize], a: usize) -> usize {
         let mut r = a;
         while uf[r] != r {
@@ -156,82 +161,88 @@ fn hdbscan(args: &[Value]) -> Result<Value, RuntimeError> {
         }
         r
     }
-    let components_at = |level: f64, uf: &mut Vec<usize>, size: &mut Vec<usize>| -> Vec<usize> {
-        for i in 0..n {
-            uf[i] = i;
-            size[i] = 1;
-        }
-        for &(w, a, b) in &edges {
-            if w > level {
-                break;
-            }
-            let (ra, rb) = (find(uf, a), find(uf, b));
-            if ra != rb {
-                let (lo, hi) = if size[ra] >= size[rb] {
-                    (rb, ra)
-                } else {
-                    (ra, rb)
-                };
-                uf[lo] = hi;
-                size[hi] += size[lo];
-            }
-        }
-        let mut counts = std::collections::HashMap::new();
-        for i in 0..n {
-            let r = find(uf, i);
-            *counts.entry(r).or_insert(0usize) += 1;
-        }
-        counts.into_keys().collect()
-    };
-    let mut uf: Vec<usize> = (0..n).collect();
-    let mut size = vec![1usize; n];
-    let mut best_level = 0.0_f64;
-    let mut best_gap = -1.0_f64;
-    for idx in 0..edges.len().saturating_sub(1) {
-        let level = edges[idx].0;
-        let gap = edges[idx + 1].0 - level;
-        if gap <= best_gap {
+    let max_level = edges.last().map_or(0.0, |e| e.0) + 1.0;
+    for &(w, a, b) in &edges {
+        let (ra, rb) = (find(&mut uf, a), find(&mut uf, b));
+        if ra == rb {
             continue;
         }
-        let comps = components_at(level, &mut uf, &mut size);
-        if comps.iter().any(|&r| size[r] >= mcs) {
-            best_gap = gap;
-            best_level = level;
+        let (lo, hi) = if size[ra] >= size[rb] {
+            (rb, ra)
+        } else {
+            (ra, rb)
+        };
+        death[lo] = w;
+        birth[hi] = w;
+        size[hi] += size[lo];
+        children[hi].push(lo);
+        uf[lo] = hi;
+        up[lo] = hi;
+    }
+    let final_root = find(&mut uf, 0);
+    death[final_root] = max_level;
+    // Bottom-up EOM: a cluster is selected when its own stability (size * lifetime) exceeds
+    // the sum of its selected descendants' stabilities.
+    let mut selected: Vec<usize> = Vec::new();
+    fn select(
+        r: usize,
+        mcs: usize,
+        size: &[usize],
+        birth: &[f64],
+        death: &[f64],
+        children: &[Vec<usize>],
+        selected: &mut Vec<usize>,
+    ) -> f64 {
+        let kids: Vec<usize> = children[r].clone();
+        let kids_stab: f64 = kids
+            .iter()
+            .map(|&c| select(c, mcs, size, birth, death, children, selected))
+            .sum();
+        if size[r] < mcs {
+            return kids_stab;
+        }
+        let own = size[r] as f64 * (death[r] - birth[r]).max(0.0);
+        if own >= kids_stab {
+            selected.push(r);
+            own
+        } else {
+            kids_stab
         }
     }
-    if edges.len() == 1 {
-        best_level = edges[0].0;
-    }
-    // Label connected components at `best_level`, discarding components smaller than mcs.
-    for i in 0..n {
-        uf[i] = i;
-        size[i] = 1;
-    }
-    for &(w, a, b) in &edges {
-        if w > best_level {
-            break;
-        }
-        let (ra, rb) = (find(&mut uf, a), find(&mut uf, b));
-        if ra != rb {
-            let (lo, hi) = if size[ra] >= size[rb] {
-                (rb, ra)
-            } else {
-                (ra, rb)
-            };
-            uf[lo] = hi;
-            size[hi] += size[lo];
-        }
-    }
+    select(
+        final_root,
+        mcs,
+        &size,
+        &birth,
+        &death,
+        &children,
+        &mut selected,
+    );
+    let chosen: std::collections::HashSet<usize> = selected.into_iter().collect();
+
     let mut ids = std::collections::HashMap::new();
     let mut labels = Vec::with_capacity(n);
     for i in 0..n {
-        let root = find(&mut uf, i);
-        if size[root] < mcs {
-            labels.push(-1);
-        } else {
-            let next = ids.len() as i64;
-            let id = *ids.entry(root).or_insert(next);
-            labels.push(id);
+        let mut cur = i;
+        let mut picked = None;
+        loop {
+            if chosen.contains(&cur) {
+                picked = Some(cur);
+                break;
+            }
+            let parent = up[cur];
+            if parent == usize::MAX || parent == cur {
+                break;
+            }
+            cur = parent;
+        }
+        match picked {
+            Some(root) => {
+                let next = ids.len() as i64;
+                let id = *ids.entry(root).or_insert(next);
+                labels.push(id);
+            }
+            None => labels.push(-1),
         }
     }
     Ok(Value::Tensor(Arc::new(TensorVal::from_i64(
