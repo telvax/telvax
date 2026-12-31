@@ -2002,6 +2002,7 @@ fn write_parquet(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
 /// Spark-style `partitionBy` output: writes one `part-0.parquet` per distinct combination of
 /// the `partition_by` columns under `<path>/<col>=<value>/...`. With no partition columns,
 /// writes a single Parquet file at `path` as before.
+#[cfg(feature = "tables")]
 fn write_parquet_partitioned(
     t: &TableVal,
     path: &str,
