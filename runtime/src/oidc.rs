@@ -214,3 +214,35 @@ pub(crate) fn call(path: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         other => err(format!("std.oidc has no function `{other}`")),
     }
 }
+
+#[cfg(test)]
+mod oidc_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_malformed_tokens_with_named_error() {
+        let args = [
+            Value::str("not-a-jwt"),
+            Value::str("https://example.test/jwks"),
+            Value::str("https://issuer.test"),
+            Value::str("api"),
+        ];
+        let Value::Err(msg) = verify(&args).unwrap() else {
+            panic!("expected Err")
+        };
+        assert!(msg.to_string().contains("three dot-separated segments"));
+    }
+
+    #[test]
+    fn rsa_spki_produces_der_sequence() {
+        let modulus = vec![0xcd; 256];
+        let exponent = vec![0x01, 0x00, 0x01];
+        let spki = rsa_spki(&modulus, &exponent).unwrap();
+        assert_eq!(spki[0], 0x30); // SEQUENCE
+        assert!(spki.windows(15).any(|w| w
+            == [
+                0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
+                0x00
+            ]));
+    }
+}
