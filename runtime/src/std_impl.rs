@@ -1208,6 +1208,10 @@ pub(crate) fn call_function(
         return crate::gcp::call(path, &args);
     }
     #[cfg(feature = "live")]
+    if path.starts_with("std::infra::") {
+        return crate::infra::call(path, &args);
+    }
+    #[cfg(feature = "live")]
     if path.starts_with("std::oidc::") {
         return crate::oidc::call(path, &args);
     }
@@ -1221,6 +1225,10 @@ pub(crate) fn call_function(
     }
     #[cfg(not(feature = "live"))]
     if path.starts_with("std::oidc::") {
+        #[cfg(not(feature = "live"))]
+        if path.starts_with("std::infra::") {
+            return err("std.infra needs a build with the `live` feature");
+        }
         return err("std.oidc needs a build with the `live` feature");
     }
     if path.starts_with("std::ml::GBDT::") {
