@@ -75,7 +75,10 @@ fn pairs(v: &Value) -> Vec<(i64, Option<i64>)> {
                 other => panic!("expected Int, got {other:?}"),
             };
             let tag = match &s.fields[1].1 {
-                Value::Int(n) => Some(*n),
+                Value::Enum(e) if e.variant == "Some" => match e.fields.first() {
+                    Some(Value::Int(n)) => Some(*n),
+                    other => panic!("expected Int in Some, got {other:?}"),
+                },
                 Value::Enum(e) if e.variant == "None" => None,
                 other => panic!("expected Int or None, got {other:?}"),
             };
@@ -115,7 +118,10 @@ fn sql_lag_window_over_ordered_rows() {
                 other => panic!("{other:?}"),
             };
             let prev = match &s.fields[1].1 {
-                Value::Int(n) => Some(*n),
+                Value::Enum(e) if e.variant == "Some" => match e.fields.first() {
+                    Some(Value::Int(n)) => Some(*n),
+                    other => panic!("expected Int in Some, got {other:?}"),
+                },
                 Value::Enum(e) if e.variant == "None" => None,
                 other => panic!("{other:?}"),
             };
