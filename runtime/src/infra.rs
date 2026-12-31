@@ -18,7 +18,7 @@ use crate::RuntimeError;
 use crate::value::Value;
 
 fn ok(v: J) -> Result<Value, RuntimeError> {
-    Ok(Value::str(v.to_string()))
+    Ok(Value::Ok(Box::new(Value::str(v.to_string()))))
 }
 
 fn fail(msg: impl Into<String>) -> Result<Value, RuntimeError> {
@@ -443,7 +443,10 @@ mod infra_tests {
                 .contains("\"action\":\"create\""),
             true
         );
-        let Value::Str(p2) = plan(&args).unwrap() else {
+        let Value::Ok(inner2) = plan(&args).unwrap() else {
+            panic!("expected Ok")
+        };
+        let Value::Str(p2) = *inner2 else {
             panic!("expected Text")
         };
         assert_eq!(
@@ -453,19 +456,14 @@ mod infra_tests {
                 .len(),
             2
         );
-        assert!(
-            state(&args)
-                .unwrap()
-                .to_string()
-                .contains("gcs_bucket/data")
-        );
+        assert!(format!("{:?}", state(&args).unwrap()).contains("gcs_bucket/data"));
         assert_eq!(
             store.lock().unwrap().len(),
             2,
             "keys={:?}",
             store.lock().unwrap().keys().collect::<Vec<_>>()
         );
-        assert!(destroy(&args).unwrap().to_string().contains("\"removed\""));
+        assert!(format!("{:?}", destroy(&args).unwrap()).contains("removed"));
         assert_eq!(store.lock().unwrap().len(), 0);
         unsafe { std::env::remove_var("TELVAX_INFRA_ENDPOINT") };
         unsafe { std::env::remove_var("TELVAX_GCP_ACCESS_TOKEN") };
