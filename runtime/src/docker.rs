@@ -30,6 +30,7 @@ fn want_str(v: &Value) -> Result<String, crate::RuntimeError> {
 }
 
 enum Transport {
+    #[cfg(unix)]
     Unix(UnixStream),
     Tcp(TcpStream),
 }
@@ -37,12 +38,14 @@ enum Transport {
 impl Write for Transport {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
+            #[cfg(unix)]
             Self::Unix(s) => s.write(buf),
             Self::Tcp(s) => s.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
+            #[cfg(unix)]
             Self::Unix(s) => s.flush(),
             Self::Tcp(s) => s.flush(),
         }
@@ -52,6 +55,7 @@ impl Write for Transport {
 impl Read for Transport {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
+            #[cfg(unix)]
             Self::Unix(s) => s.read(buf),
             Self::Tcp(s) => s.read(buf),
         }
@@ -78,9 +82,18 @@ fn host() -> String {
 fn connect() -> Result<Transport, String> {
     let h = host();
     if let Some(path) = h.strip_prefix("unix://") {
-        UnixStream::connect(path)
-            .map(Transport::Unix)
-            .map_err(|e| format!("cannot connect to Docker socket `{path}`: {e}"))
+        #[cfg(unix)]
+        {
+            UnixStream::connect(path)
+                .map(Transport::Unix)
+                .map_err(|e| format!("cannot connect to Docker socket `{path}`: {e}"))
+        }
+        #[cfg(not(unix))]
+        {
+            Err(format!(
+                "Unix Docker sockets are unavailable on this platform: `{path}`"
+            ))
+        }
     } else if let Some(addr) = h
         .strip_prefix("tcp://")
         .or_else(|| h.strip_prefix("http://"))
