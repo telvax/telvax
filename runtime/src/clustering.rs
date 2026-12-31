@@ -187,6 +187,7 @@ fn hdbscan(args: &[Value]) -> Result<Value, RuntimeError> {
     fn select(
         r: usize,
         mcs: usize,
+        max_level: f64,
         size: &[usize],
         birth: &[f64],
         death: &[f64],
@@ -196,12 +197,12 @@ fn hdbscan(args: &[Value]) -> Result<Value, RuntimeError> {
         let kids: Vec<usize> = children[r].clone();
         let kids_stab: f64 = kids
             .iter()
-            .map(|&c| select(c, mcs, size, birth, death, children, selected))
+            .map(|&c| select(c, mcs, max_level, size, birth, death, children, selected))
             .sum();
         if size[r] < mcs {
             return kids_stab;
         }
-        let own = size[r] as f64 * (death[r] - birth[r]).max(0.0);
+        let own = size[r] as f64 * (death[r] - birth[r]).max(0.0).max(max_level - birth[r]);
         if own >= kids_stab {
             selected.push(r);
             own
@@ -212,6 +213,7 @@ fn hdbscan(args: &[Value]) -> Result<Value, RuntimeError> {
     select(
         final_root,
         mcs,
+        max_level,
         &size,
         &birth,
         &death,
