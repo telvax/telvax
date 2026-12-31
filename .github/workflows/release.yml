@@ -525,6 +525,8 @@ jobs:
   # not the release notes, and it never publishes anything. Deliberately not a dependency of `timing` or
   # `notify-failure`: it runs after the release and does not decide whether the release succeeded.
   changelog-draft:
+    # A cosmetic draft PR; repo policy may forbid GITHUB_TOKEN from creating PRs.
+    continue-on-error: true
     needs: [plan, publish]
     if: always() && needs.publish.result == 'success' && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
