@@ -418,6 +418,25 @@ fn declare_support<'c>(cx: &Cx<'c, '_>, module: &Module<'c>) {
             ("tv_nt_clone", vec![ptr], vec![ptr]),
             ("tv_nt_drop", vec![ptr], vec![]),
             ("tv_nt_error", vec![ptr, usz], vec![usz]),
+            // Ponte C-ABI de std.text / std.db.sqlite para o backend nativo (#706/#709).
+            (
+                "tv_std_text",
+                vec![i32t, ptr, i64t, ptr, i64t, ptr, i64t, ptr, ptr],
+                vec![i32t],
+            ),
+            ("tv_std_matches", vec![ptr, i64t, ptr, i64t], vec![i32t]),
+            ("tv_std_to_int", vec![ptr, i64t], vec![i64t]),
+            ("tv_sqlite_open", vec![ptr, i64t], vec![i64t]),
+            (
+                "tv_sqlite_exec",
+                vec![i64t, ptr, i64t, ptr, i64t],
+                vec![i64t],
+            ),
+            (
+                "tv_sqlite_query",
+                vec![i64t, ptr, i64t, ptr, i64t, ptr, ptr],
+                vec![i64t],
+            ),
         ];
         for (name, params, results) in abi {
             module.body().append_operation(func::func(

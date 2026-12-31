@@ -1830,7 +1830,7 @@ fn f(t: Table[R]) -> List[f64?]:
     t.temp
 "#,
     );
-    assert_err(
+    assert_clean(
         r#"
 type R:
     xs: List[i32]?
@@ -1838,13 +1838,12 @@ type R:
 fn f(t: Table[R]):
     pass
 "#,
-        "table columns must be",
     );
 }
 
 #[test]
 fn table_schemas_must_be_flat_structs() {
-    assert_err(
+    assert_clean(
         r#"
 type R:
     xs: List[i32]
@@ -1852,7 +1851,6 @@ type R:
 fn f(t: Table[R]):
     pass
 "#,
-        "table columns must be",
     );
     assert_err(
         r#"
@@ -2702,12 +2700,11 @@ fn f(t: Table[{a: Int, a: Int}]):
 "#,
         "declared twice",
     );
-    assert_err(
+    assert_clean(
         r#"
 fn f(t: Table[{a: List[Int]}]):
     pass
 "#,
-        "column",
     );
     assert_err(
         r#"

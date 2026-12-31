@@ -1308,7 +1308,7 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::table::write_parquet",
-        "std.table.write_parquet(t: Table[Row], path: Text)",
+        "std.table.write_parquet(t: Table[Row], path: Text, partition_by?: List[Text]) -> ()",
         "Writes a Parquet file. Not in `telvax-lite`. Needs `fs.write`.",
     ),
     f(
@@ -1424,8 +1424,8 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     ),
     f(
         "std::task::spawn",
-        "std.task.spawn(task: Task[T], on_error: (Text) -> () = ...)",
-        "Starts a task and returns at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. Its value is dropped. If it fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.",
+        "std.task.spawn(task: Task[T], on_error: (Text) -> () = ...) -> TaskHandle",
+        "Starts a task and returns a `TaskHandle` at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. The handle offers `is_done()`, `cancel()` and `wait(timeout_seconds?)`. If the task fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.",
     ),
     f(
         "std::task::sleep",
@@ -2981,6 +2981,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Mean silhouette coefficient over an already computed `[N, N]` distance matrix, so selecting `k` reuses the distances.",
     ),
     f(
+        "std::ml::mmr",
+        "std.ml.mmr(docs: Tensor[f64, N, D], query: Tensor[f64, D], lambda: Float, top_k: Int) -> List[Int]",
+        "Maximum Marginal Relevance over cosine similarities: greedily selects `top_k` document indices balancing relevance to `query` against redundancy with documents already selected (`lambda` in `[0, 1]`).",
+    ),
+    f(
+        "std::ml::ttest_ind",
+        "std.ml.ttest_ind(a: Tensor[f64, N], b: Tensor[f64, M]) -> (Float, Float)",
+        "Welch two-sample t-test returning `(t_statistic, two_sided_p_value)` over two rank-1 samples.",
+    ),
+    f(
         "std::tokenize::encode_batch",
         "std.tokenize.encode_batch(tokenizer: Tokenizer, texts: List[Text], max_length: Int, pad_to_max?: Bool) -> (Tensor[i64, N, L], Tensor[i64, N, L])",
         "Batch tokenization with truncation and right padding that gives `(input_ids, attention_mask)` as dynamic `Tensor[i64, N, L]` ready for `std.onnx.from_tensor`.",
@@ -3004,6 +3014,16 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::gcp::bigquery_query",
         "std.gcp.bigquery_query(project: Text, query: Text, token?: Text) -> Result[Text, Text]",
         "Runs a Standard SQL query through the BigQuery REST API and returns the JSON reply as `Text` (parse it with `std.json.parse`); `token` defaults to ADC.",
+    ),
+    f(
+        "std::table::explode",
+        "std.table.explode(t: Table[Row], column: Text) -> Table[Row]",
+        "Expands one row per element of a `List[T]` column, repeating all other columns. Empty and null lists emit no row; use `explode_outer` to emit one row with `None`.",
+    ),
+    f(
+        "std::table::explode_outer",
+        "std.table.explode_outer(t: Table[Row], column: Text) -> Table[Row]",
+        "Like `explode`, but preserves rows whose list column is empty or `None`.",
     ),
     f(
         "std::table::read_json",
@@ -3081,6 +3101,11 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "Sleeps until the given Unix timestamp in seconds; returns immediately if it has passed. Useful for quota-aware scheduling instead of fixed sleeps.",
     ),
     f(
+        "std::gcp::vertex_generate",
+        "std.gcp.vertex_generate(project: Text, location: Text, model: Text, prompt: Text, token?: Text) -> Result[Text, Text]",
+        "Calls Vertex AI `generateContent` for a Gemini model using ADC by default; returns the first candidate text. Override the endpoint with `TELVAX_VERTEX_ENDPOINT` for local emulation.",
+    ),
+    f(
         "std::gcp::pubsub_publish",
         "std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> Result[Text, Text]",
         "Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.",
@@ -3144,6 +3169,96 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         "std::http::post",
         "std.http.post(url: Text, body: Text | Bytes, headers?: Map[Text, Text]) -> Result[HttpResponse, Text]",
         "Short alias of `std.http.client.post` for module-prefix syntax without `std.` or imports.",
+    ),
+    f(
+        "std::oidc::verify",
+        "std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]",
+        "Verifies an RS256 OIDC JWT against a JWKS document, checks `iss`, `aud` and `exp`, and returns the claim object as JSON `Text`. Intended for validating `x-user-token` in `@endpoint` handlers.",
+    ),
+    f(
+        "std::docker::ping",
+        "std.docker.ping() -> Result[Text, Text]",
+        "Native Docker Engine API client (Unix socket or `TELVAX_DOCKER_HOST`), no CLI or Python SDK (#710).",
+    ),
+    f(
+        "std::docker::version",
+        "std.docker.version() -> Result[Text, Text]",
+        "Returns the Engine version JSON as Text.",
+    ),
+    f(
+        "std::docker::images_list",
+        "std.docker.images_list() -> Result[Text, Text]",
+        "Lists local images as JSON Text.",
+    ),
+    f(
+        "std::docker::containers_list",
+        "std.docker.containers_list(all?: Bool) -> Result[Text, Text]",
+        "Lists containers as JSON Text.",
+    ),
+    f(
+        "std::docker::container_create",
+        "std.docker.container_create(image: Text, cmd: List[Text], env?: List[Text]) -> Result[Text, Text]",
+        "Creates a container over the Engine API, returning its JSON with the id.",
+    ),
+    f(
+        "std::docker::container_start",
+        "std.docker.container_start(id: Text) -> Result[Text, Text]",
+        "Starts a container.",
+    ),
+    f(
+        "std::docker::container_wait",
+        "std.docker.container_wait(id: Text) -> Result[Text, Text]",
+        "Waits for a container and returns its exit status JSON.",
+    ),
+    f(
+        "std::docker::container_remove",
+        "std.docker.container_remove(id: Text) -> Result[Text, Text]",
+        "Force-removes a container.",
+    ),
+    f(
+        "std::docker::container_logs",
+        "std.docker.container_logs(id: Text) -> Result[Text, Text]",
+        "Reads container stdout/stderr logs.",
+    ),
+    f(
+        "std::terraform::version",
+        "std.terraform.version() -> Result[Text, Text]",
+        "Runs `terraform version -json` natively, no Python wrapper (#710).",
+    ),
+    f(
+        "std::terraform::init",
+        "std.terraform.init(dir: Text) -> Result[Text, Text]",
+        "Runs `terraform init` in `dir`.",
+    ),
+    f(
+        "std::terraform::plan",
+        "std.terraform.plan(dir: Text, vars_json?: Text) -> Result[Text, Text]",
+        "Runs `terraform plan -json` and returns the machine-readable plan as Text.",
+    ),
+    f(
+        "std::terraform::apply",
+        "std.terraform.apply(dir: Text, vars_json?: Text) -> Result[Text, Text]",
+        "Runs `terraform apply -json -auto-approve`.",
+    ),
+    f(
+        "std::terraform::destroy",
+        "std.terraform.destroy(dir: Text, vars_json?: Text) -> Result[Text, Text]",
+        "Runs `terraform destroy -json -auto-approve`.",
+    ),
+    f(
+        "std::terraform::output",
+        "std.terraform.output(dir: Text) -> Result[Text, Text]",
+        "Runs `terraform output -json`.",
+    ),
+    f(
+        "std::terraform::state",
+        "std.terraform.state(dir: Text) -> Result[Text, Text]",
+        "Runs `terraform state pull`.",
+    ),
+    f(
+        "std::terraform::plan_summary",
+        "std.terraform.plan_summary(plan_json: Text) -> Result[Text, Text]",
+        "Summarizes a `terraform plan -json` into `{\"add\":n,\"change\":n,\"remove\":n}` as Text.",
     ),
 ];
 
@@ -3276,6 +3391,10 @@ pub const TYPES: &[(&str, &str)] = &[
     (
         "std::time::Duration",
         "Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. Two durations also add, subtract, compare and test equal as values; a `Timestamp` plus or minus a duration keeps its type and `date + 1` adds whole days (RFC 0040).",
+    ),
+    (
+        "std::task::TaskHandle",
+        "Handle to a background task started by `std.task.spawn`; check `is_done()`, request `cancel()` or bound the wait with `wait(timeout_seconds?)`.",
     ),
     (
         "std::rate::RateLimiter",
@@ -4584,6 +4703,24 @@ pub const STD_TYPE_METHODS: &[(&str, &str, &str, &str)] = &[
         "compare",
         "(other: Duration) -> Int",
         "-1, 0 or 1 when this duration is shorter, equal to or longer than the other.",
+    ),
+    (
+        "TaskHandle",
+        "is_done",
+        "() -> Bool",
+        "Whether the background task has finished.",
+    ),
+    (
+        "TaskHandle",
+        "cancel",
+        "() -> Bool",
+        "Requests cooperative cancellation of the task, checked between statements; returns whether it was still running.",
+    ),
+    (
+        "TaskHandle",
+        "wait",
+        "(timeout_seconds?: Float) -> Result[None, Text]",
+        "Waits for the background task to finish, up to `timeout_seconds`; returns `Err` when the timeout expires.",
     ),
     (
         "RateLimiter",

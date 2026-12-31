@@ -36,3 +36,11 @@ terms = t.sql("""
 Resultados medidos (paridade canônica + processo completo, 1 warm-up + mediana de 7):
 `pipeline de referência (relatório de vídeos)` 188,87× (10k) / 8,50× (1M) vs PySpark 4.3;
 `pipeline de referência (categorias)` 709,43× (2.000 JSONs reais, SHA-256 idêntico).
+
+## Janelas SQL e colunas aninhadas (#704)
+
+`std.table.sql` usa o DataFusion 55 e aceita diretamente `LAG(...) OVER (PARTITION BY ... ORDER BY ...)`,
+`ROW_NUMBER() OVER (...)`, `WITH`, `string_agg(... ORDER BY ...)` e `array_agg(named_struct(...))`
+sem ponte Python↔JVM. Colunas `List[T]` são suportadas em `Table[Row]`; `std.table.explode` e
+`std.table.explode_outer` expandem uma linha por elemento da lista, repetindo as demais colunas
+(`explode` descarta listas vazias/nulas; `explode_outer` preserva a linha com `None`).

@@ -2,6 +2,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
+thread_local! {
+    static CANCEL_CURRENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::Value as Json;
@@ -1104,6 +1109,12 @@ impl Interp {
                 (other, _) => other.map(|_| Value::Unit),
             };
         };
+        let handle = Arc::new(crate::value::TaskHandleVal::new());
+        let cancel = handle.cancel_flag();
+        let handle_thread = handle.clone();
+        if handle.cancelled() {
+            return Ok(Value::Native(crate::value::Native::TaskHandle(handle)));
+        }
         use std::sync::atomic::Ordering::SeqCst;
         if self.background.fetch_add(1, SeqCst) >= MAX_BACKGROUND {
             self.background.fetch_sub(1, SeqCst);
@@ -1116,6 +1127,7 @@ impl Interp {
         let spawned = std::thread::Builder::new()
             .name("telvax-task".into())
             .spawn(move || {
+                CANCEL_CURRENT.with(|c| *c.borrow_mut() = Some(cancel.clone()));
                 if let Err(e) = shared.run_task_value(&task) {
                     match &on_error {
                         Some(handler) => {
@@ -1131,10 +1143,14 @@ impl Interp {
                         None => eprintln!("background task failed: {e}"),
                     }
                 }
+                handle_thread.set_done();
                 shared.background.fetch_sub(1, SeqCst);
             });
         match spawned {
-            Ok(_) => Ok(Value::Unit),
+            Ok(join) => {
+                handle.set_join(join);
+                Ok(Value::Native(crate::value::Native::TaskHandle(handle)))
+            }
             Err(e) => {
                 self.background.fetch_sub(1, SeqCst);
                 Err(RuntimeError::new(format!("cannot start a task: {e}")))
@@ -1487,6 +1503,13 @@ impl Interp {
     fn block(&self, b: &hir::Block, ctx: &mut Ctx) -> Eval {
         for s in &b.stmts {
             self.point(telvax_hir::coverage::stmt_start(s), ctx);
+            if CANCEL_CURRENT.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+            }) {
+                return fail("task cancelled");
+            }
             match s {
                 hir::Stmt::Let { local, init } => {
                     let v = self.eval(init, ctx)?;
