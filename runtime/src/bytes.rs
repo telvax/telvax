@@ -292,8 +292,10 @@ fn sha256_floats_impl(
     let bytes = from_floats(v)?;
     if scale.is_some() || prog.is_some() {
         let xs: Vec<f64> = bytes
-            .chunks_exact(8)
-            .map(|c| f64::from_le_bytes(c.try_into().expect("8 bytes")))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| f64::from_le_bytes(*c))
             .collect();
         push_f64(&mut out, &xs, scale, prog)?;
         Ok(sha256(&out))
@@ -305,7 +307,7 @@ fn sha256_floats_impl(
 /// Round a float to `decimals` decimal places with ties to even (NumPy's `np.round`).
 /// Non-finite values and `-0.0` keep their sign and bit pattern.
 pub fn round_decimals(x: f64, decimals: i64) -> f64 {
-    if !x.is_finite() || decimals < 0 || decimals > 15 {
+    if !x.is_finite() || !(0..=15).contains(&decimals) {
         return x;
     }
     let scale = 10f64.powi(decimals as i32);
@@ -495,7 +497,7 @@ mod tests {
 
     #[test]
     fn from_floats_matches_ieee_754_little_endian_bytes() {
-        let vals = vec![
+        let vals = [
             0.0f64,
             -0.0,
             1.5,

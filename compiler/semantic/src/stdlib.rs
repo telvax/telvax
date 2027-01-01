@@ -1861,7 +1861,7 @@ fn sqlite_method(args: &[Ty]) -> Result<Ty, String> {
         return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
     }
     want(args, 0, &s())?;
-    if let Some(_) = args.get(1) {
+    if args.get(1).is_some() {
         sqlite_params_ty(args, 1)?;
     }
     Ok(result_of(s(), s()))
@@ -1880,7 +1880,7 @@ fn sqlite_call(args: &[Ty]) -> Result<Ty, String> {
     }
     want(args, 0, &s())?;
     want(args, 1, &s())?;
-    if let Some(_) = args.get(2) {
+    if args.get(2).is_some() {
         sqlite_params_ty(args, 2)?;
     }
     Ok(Ty::Unknown)
@@ -2039,6 +2039,7 @@ fn gcp_gcs_list(args: &[Ty]) -> Result<Ty, String> {
 fn gcp_pubsub_publish(args: &[Ty]) -> Result<Ty, String> {
     gcp_args_text(args, 3, 4, "std.gcp.pubsub_publish")
 }
+#[allow(clippy::collapsible_if)]
 fn gcp_vertex_generate(args: &[Ty]) -> Result<Ty, String> {
     if !(4..=5).contains(&args.len()) {
         return Err(format!("expected 4 to 5 argument(s), found {}", args.len()));
@@ -2128,7 +2129,7 @@ fn gcp_secret_access(args: &[Ty]) -> Result<Ty, String> {
             "std.gcp.secret_access: version must be Text or Int, found `{a}`"
         ));
     }
-    if let Some(_) = args.get(3) {
+    if args.get(3).is_some() {
         want(args, 3, &s())?;
     }
     Ok(result_of(s(), s()))
@@ -4035,6 +4036,7 @@ fn tensor_scale(args: &[Ty]) -> Result<Ty, String> {
     Ok(args[0].clone())
 }
 
+#[allow(clippy::needless_question_mark)]
 fn tensor_dot(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let (Some((e1, s1)), Some((e2, s2))) = (want_tensor(args, 0)?, want_tensor(args, 1)?) else {
@@ -4975,13 +4977,13 @@ fn au_backward_common(args: &[Ty], offset: usize) -> Result<Ty, String> {
     au_tape(args, offset)?;
     au_loss_value(args, offset + 1)?;
     if let Some(a) = args.get(offset + 2) {
-        au_opt_bool(&[a.clone()], 0)?;
+        au_opt_bool(std::slice::from_ref(a), 0)?;
     }
     if let Some(a) = args.get(offset + 3) {
-        au_opt_bool(&[a.clone()], 0)?;
+        au_opt_bool(std::slice::from_ref(a), 0)?;
     }
     if let Some(a) = args.get(offset + 4) {
-        au_opt_number(&[a.clone()], 0)?;
+        au_opt_number(std::slice::from_ref(a), 0)?;
     }
     Ok(named("Grads"))
 }
@@ -5001,7 +5003,7 @@ fn au_method_backward(args: &[Ty]) -> Result<Ty, String> {
                 other => return Err(format!("argument {} must be Bool, found `{other}`", i + 1)),
             }
         } else {
-            au_opt_number(&[a.clone()], 0)
+            au_opt_number(std::slice::from_ref(a), 0)
                 .map_err(|e| e.replace("argument 1", &format!("argument {}", i + 1)))?;
         }
     }
@@ -5065,7 +5067,7 @@ fn au_opt_args(args: &[Ty], low: usize, high: usize, numbers: bool) -> Result<Ty
     au_args_range(args, low, high)?;
     if numbers {
         for a in args {
-            au_opt_number(&[a.clone()], 0)?;
+            au_opt_number(std::slice::from_ref(a), 0)?;
         }
     }
     Ok(named("Optimizer"))
@@ -5075,9 +5077,9 @@ fn au_adamw(args: &[Ty]) -> Result<Ty, String> {
     au_args_range(args, 1, 7)?;
     for (i, a) in args.iter().enumerate() {
         if i == 6 {
-            au_opt_bool(&[a.clone()], 0)?;
+            au_opt_bool(std::slice::from_ref(a), 0)?;
         } else {
-            au_opt_number(&[a.clone()], 0)?;
+            au_opt_number(std::slice::from_ref(a), 0)?;
         }
     }
     Ok(named("AdamW"))
@@ -5127,7 +5129,7 @@ fn au_clip_norm(args: &[Ty]) -> Result<Ty, String> {
     au_tape(args, 0)?;
     au_opt_number(args, 1)?;
     if let Some(a) = args.get(2) {
-        au_opt_number(&[a.clone()], 0)?;
+        au_opt_number(std::slice::from_ref(a), 0)?;
     }
     Ok(Ty::Prim(Prim::F64))
 }
@@ -5259,7 +5261,7 @@ fn au_cross_entropy(args: &[Ty]) -> Result<Ty, String> {
     au_float_tensor(args, 0)?;
     au_float_tensor(args, 1)?;
     if let Some(a) = args.get(2) {
-        au_opt_number(&[a.clone()], 0)?;
+        au_opt_number(std::slice::from_ref(a), 0)?;
     }
     Ok(f32_tensor(vec![Dim::Lit(1)]))
 }

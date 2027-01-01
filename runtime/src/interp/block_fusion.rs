@@ -299,10 +299,7 @@ pub(super) fn run(plan: &Plan, it: &Interp, ctx: &mut Ctx) -> Option<Result<(), 
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
-            let data = match with_compact_f64(&v, |xs| xs.to_vec()) {
-                Some(data) => data,
-                None => return None,
-            };
+            let data = with_compact_f64(&v, |xs| xs.to_vec())?;
             let mut args = Args::new();
             args.push(Value::f64_vec(data));
             let out = match std_impl::call_function(it, "std::tensor::from_vec", args, result) {

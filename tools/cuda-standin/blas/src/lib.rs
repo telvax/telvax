@@ -1,3 +1,4 @@
+#![allow(clippy::missing_safety_doc)]
 //! `libtelvax_fake_cublasLt.so`: stand-in for the cuBLASLt C ABI on a GPU-less server.
 //! Records descriptor attributes, heuristic results and matmul arguments; executes the row-major
 //! to column-major mapped GEMM on the shared host mirror.
@@ -110,6 +111,7 @@ pub unsafe extern "C" fn cublasLtMatmulDescDestroy(matmulDesc: *mut c_void) -> c
     }
 }
 
+#[allow(clippy::field_reassign_with_default)]
 fn attr_json(bytes: &[u8], attr: c_int) -> serde_json::Value {
     match bytes.len() {
         4 => {
@@ -257,10 +259,12 @@ pub unsafe extern "C" fn cublasLtMatmulAlgoGetHeuristic(
 ) -> c_int {
     unsafe {
         let rc = ok();
-        let mut h = HeuristicResult::default();
-        h.state = rc;
-        h.workspace_size = 4096;
-        h.waves_count = 1.0;
+        let mut h = HeuristicResult {
+            state: rc,
+            workspace_size: 4096,
+            waves_count: 1.0,
+            ..Default::default()
+        };
         h.algo.data[0] = 0x4c54_5648_0000_0001;
         if !results.is_null() && requestedAlgoCount > 0 {
             *results = h;

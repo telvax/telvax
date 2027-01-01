@@ -95,6 +95,7 @@ fn want_x<'a>(v: &'a Value, what: &str) -> Result<(usize, usize, &'a [f64]), Run
     Ok((*n, *d, xs))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_args(
     what: &str,
     epochs: i64,
@@ -126,6 +127,8 @@ fn check_args(
 }
 
 /// One shared update loop for tensors and Arrow column batches.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_range_loop)]
 fn fit_sgd(
     n: usize,
     d: usize,
@@ -178,6 +181,8 @@ fn fit_sgd(
 }
 
 /// Dense row-major specialization of the same update loop, avoiding per-element closures.
+#[allow(clippy::needless_range_loop)]
+#[allow(clippy::too_many_arguments)]
 fn fit_sgd_dense(
     n: usize,
     d: usize,
@@ -437,9 +442,7 @@ pub(crate) fn method(receiver: &Value, name: &str, args: &[Value]) -> Result<Val
     match name {
         "weights" => {
             if !args.is_empty() {
-                return err(format!(
-                    "std.ml.LogisticSGDModel.weights: expected 0 arguments"
-                ));
+                return err("std.ml.LogisticSGDModel.weights: expected 0 arguments".to_string());
             }
             Ok(Value::vec(
                 model.weights.iter().copied().map(Value::Float).collect(),
@@ -447,9 +450,7 @@ pub(crate) fn method(receiver: &Value, name: &str, args: &[Value]) -> Result<Val
         }
         "bias" => {
             if !args.is_empty() {
-                return err(format!(
-                    "std.ml.LogisticSGDModel.bias: expected 0 arguments"
-                ));
+                return err("std.ml.LogisticSGDModel.bias: expected 0 arguments".to_string());
             }
             Ok(Value::Float(model.bias))
         }

@@ -153,32 +153,42 @@ fn tensor_from_bytes(
     let arr: ArrayRef = match dtype {
         HfDtype::F32 => Arc::new(arrow::array::Float32Array::from(
             bytes
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().expect("4 bytes")))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
                 .collect::<Vec<_>>(),
         )),
         HfDtype::F64 => Arc::new(arrow::array::Float64Array::from(
             bytes
-                .chunks_exact(8)
-                .map(|c| f64::from_le_bytes(c.try_into().expect("8 bytes")))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| f64::from_le_bytes(*c))
                 .collect::<Vec<_>>(),
         )),
         HfDtype::I64 => Arc::new(arrow::array::Int64Array::from(
             bytes
-                .chunks_exact(8)
-                .map(|c| i64::from_le_bytes(c.try_into().expect("8 bytes")))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| i64::from_le_bytes(*c))
                 .collect::<Vec<_>>(),
         )),
         HfDtype::I32 => Arc::new(arrow::array::Int32Array::from(
             bytes
-                .chunks_exact(4)
-                .map(|c| i32::from_le_bytes(c.try_into().expect("4 bytes")))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| i32::from_le_bytes(*c))
                 .collect::<Vec<_>>(),
         )),
         HfDtype::F16 | HfDtype::BF16 => {
             let bits: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes(c.try_into().expect("2 bytes")))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             Arc::new(UInt16Array::from(bits))
         }
@@ -327,6 +337,7 @@ pub(crate) fn dtype_of(t: &TensorVal) -> HfDtype {
 }
 
 /// Resolve one alias against the tensors of `shard`, sharing its buffer.
+#[allow(clippy::collapsible_if)]
 fn resolve_alias(
     name: &str,
     alias: &Alias,
@@ -461,6 +472,7 @@ fn weight_map_object(text: &str) -> Option<&str> {
 }
 
 /// Parse `model.safetensors.index.json` while detecting duplicate `weight_map` keys.
+#[allow(clippy::type_complexity)]
 fn index_entries(text: &str) -> Result<(Vec<(String, Json)>, Option<u64>), String> {
     let entries = unique_object(text, "model.safetensors.index.json")
         .map_err(|e| format!("{SHARDED}: {e}"))?;

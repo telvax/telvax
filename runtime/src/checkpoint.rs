@@ -68,6 +68,7 @@ fn tensor_bytes(t: &TensorVal) -> usize {
     }
 }
 
+#[allow(clippy::match_ref_pats)]
 fn dtype_name(t: &TensorVal) -> &'static str {
     match t.half {
         Some(HalfKind::BF16) => "BF16",
@@ -97,6 +98,7 @@ fn dominant_dtype(params: &BTreeMap<String, Arc<TensorVal>>) -> String {
 
 impl State {
     /// Pure snapshot: later mutations of the optimizer or RNG do not change this value.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         params: BTreeMap<String, Arc<TensorVal>>,
         optimizer: Option<&AdamW>,
@@ -476,6 +478,7 @@ fn read_shards(
 }
 
 /// `std.checkpoint.load(dir) -> State`.
+#[allow(clippy::collapsible_if)]
 pub fn load(dir: &str) -> Result<State, String> {
     let path = Path::new(dir).join("checkpoint.json");
     let text = fs::read_to_string(&path)

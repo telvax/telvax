@@ -128,6 +128,7 @@ enum OptKind {
 }
 
 #[derive(Debug)]
+#[allow(clippy::type_complexity)]
 pub struct NnOptimizer {
     kind: OptKind,
     lr: f64,
@@ -434,7 +435,7 @@ fn unbroadcast(g: &[f64], target: &[usize], source: &[usize]) -> Vec<f64> {
     let sdim = |i: usize| *source.get(i).unwrap_or(&1);
     let mut strides = vec![1usize; rank];
     for i in (0..rank).rev() {
-        strides[i] = (i + 1..rank).map(|j| tdim(j)).product::<usize>().max(1);
+        strides[i] = (i + 1..rank).map(&tdim).product::<usize>().max(1);
     }
     for (flat, value) in g.iter().enumerate() {
         let mut rest = flat;

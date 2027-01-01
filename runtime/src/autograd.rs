@@ -615,6 +615,7 @@ pub struct Grads {
 // ---- recording -------------------------------------------------------------------------------------
 
 /// Build the [`Op`] of a `std.tensor` call, or `None` when the op has no adjoint.
+#[allow(clippy::type_complexity)]
 fn op_of(path: &str, args: &[Value]) -> Result<Option<(Op, Vec<Arc<TensorVal>>)>, RuntimeError> {
     use BinOp::{Add, Div, Mul, Sub};
     use UnOp::{
@@ -971,6 +972,7 @@ fn expand(g: &[f64], from: &[usize], to: &[usize]) -> Res<Vec<f64>> {
 }
 
 /// Sum `g` (shape `from`) back to the smaller right-aligned shape `to`, pairwise-128 per axis.
+#[allow(clippy::needless_range_loop)]
 pub(crate) fn unbroadcast(g: &[f64], from: &[usize], to: &[usize]) -> Res<Vec<f64>> {
     if from == to {
         return Ok(g.to_vec());
@@ -1140,6 +1142,7 @@ fn add_grad(g: &mut [Option<Vec<f64>>], id: usize, delta: Vec<f64>) {
 }
 
 /// Compute one node's input gradients in `f64`, given its upstream gradient `gi`.
+#[allow(clippy::needless_range_loop)]
 fn adjoint(node: &Node, gi: &[f64]) -> Res<Vec<Vec<f64>>> {
     let vals: Vec<Vec<f64>> = node.values.iter().map(|v| f64s(v)).collect();
     let shapes: Vec<Vec<usize>> = node.values.iter().map(|v| v.shape.clone()).collect();
@@ -1607,6 +1610,7 @@ fn local_output_node(local: &Arc<Tape>, out: &Value, state: &AutogradState) -> R
     }
 }
 
+#[allow(clippy::collapsible_if)]
 fn checkpoint_adjoint(
     interp: &Interp,
     captures: &[(usize, Arc<TensorVal>)],
@@ -1757,7 +1761,7 @@ pub(crate) fn backward(
             .active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|scope| !matches!(scope, Scope::Tape(t) if Arc::ptr_eq(&t, tape)));
+            .retain(|scope| !matches!(scope, Scope::Tape(t) if Arc::ptr_eq(t, tape)));
     }
     Ok(Value::Native(Native::AutoGrad(Arc::new(result))))
 }
@@ -2057,7 +2061,7 @@ pub(crate) fn method(interp: &Interp, receiver: &Value, name: &str, args: &[Valu
             "clear" => call(
                 interp,
                 "std::autograd::clear",
-                &[receiver.clone()],
+                std::slice::from_ref(receiver),
                 &Ty::Unit,
             ),
             "checkpoint" => call(

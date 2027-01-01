@@ -1001,6 +1001,7 @@ fn reduce_argmax(path: &str, args: &[Value], result: &Ty) -> Res {
 }
 
 /// Abramowitz & Stegun 7.1.26 error function, accurate to ~1.5e-7 (well within f32 tolerances).
+#[allow(clippy::needless_range_loop)]
 pub(crate) fn call(
     path: &str,
     args: &mut crate::value::Args,
@@ -2289,7 +2290,7 @@ pub(crate) fn call(
                     a.len()
                 ));
             }
-            if a.shape.len() != 1 || a.len() == 0 {
+            if a.shape.len() != 1 || a.is_empty() {
                 return err(format!("{path}: logits must be a non-empty rank-1 tensor"));
             }
             sample_from(path, a, g, temperature, top_p, top_k as usize)
@@ -2690,7 +2691,7 @@ fn load_npy(path: &str) -> Res {
                 let end = rest[start + 1..].find('\'')?;
                 Some(&rest[start + 1..start + 1 + end])
             } else {
-                Some(rest.split(|c: char| c == ',' || c == '}').next()?.trim())
+                Some(rest.split([',', '}']).next()?.trim())
             }
         } else {
             let open = rest.find('(')?;
@@ -2723,32 +2724,32 @@ fn load_npy(path: &str) -> Res {
             if bytes.len() < n * 8 {
                 return err(format!("{path}: truncated .npy data"));
             }
-            for chunk in bytes[..n * 8].chunks_exact(8) {
-                data.push(f64::from_le_bytes(chunk.try_into().unwrap()));
+            for chunk in bytes[..n * 8].as_chunks::<8>().0 {
+                data.push(f64::from_le_bytes(*chunk));
             }
         }
         "<f4" | "=f4" | "f4" => {
             if bytes.len() < n * 4 {
                 return err(format!("{path}: truncated .npy data"));
             }
-            for chunk in bytes[..n * 4].chunks_exact(4) {
-                data.push(f64::from(f32::from_le_bytes(chunk.try_into().unwrap())));
+            for chunk in bytes[..n * 4].as_chunks::<4>().0 {
+                data.push(f64::from(f32::from_le_bytes(*chunk)));
             }
         }
         "<i8" | "=i8" | "i8" => {
             if bytes.len() < n * 8 {
                 return err(format!("{path}: truncated .npy data"));
             }
-            for chunk in bytes[..n * 8].chunks_exact(8) {
-                data.push(i64::from_le_bytes(chunk.try_into().unwrap()) as f64);
+            for chunk in bytes[..n * 8].as_chunks::<8>().0 {
+                data.push(i64::from_le_bytes(*chunk) as f64);
             }
         }
         "<i4" | "=i4" | "i4" => {
             if bytes.len() < n * 4 {
                 return err(format!("{path}: truncated .npy data"));
             }
-            for chunk in bytes[..n * 4].chunks_exact(4) {
-                data.push(i32::from_le_bytes(chunk.try_into().unwrap()) as f64);
+            for chunk in bytes[..n * 4].as_chunks::<4>().0 {
+                data.push(i32::from_le_bytes(*chunk) as f64);
             }
         }
         other => return err(format!("{path}: unsupported .npy dtype `{other}`")),

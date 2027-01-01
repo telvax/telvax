@@ -76,7 +76,7 @@ fn tool_version(tool: &Path) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Some(text.trim().split_whitespace().nth(1)?.to_string())
+    Some(text.split_whitespace().nth(1)?.to_string())
 }
 
 fn in_path(dir: &Path) -> bool {

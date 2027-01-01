@@ -1,3 +1,15 @@
+#![allow(clippy::duplicated_attributes)]
+#![allow(clippy::duplicated_attributes)]
+#![allow(clippy::duplicated_attributes)]
+#![allow(clippy::duplicated_attributes)]
+#![allow(clippy::duplicated_attributes)]
+#![allow(clippy::empty_line_after_doc_comments)]
+#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::missing_safety_doc)]
 //! Ponte C-ABI para o backend nativo (MLIR/LLVM) de `std.text` e `std.db.sqlite`.
 //!
 //! O compilador nativo baixa chamadas a essas funções diretamente para símbolos `tv_std_*`,

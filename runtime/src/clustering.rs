@@ -184,6 +184,7 @@ fn hdbscan(args: &[Value]) -> Result<Value, RuntimeError> {
     // Bottom-up EOM: a cluster is selected when its own stability (size * lifetime) exceeds
     // the sum of its selected descendants' stabilities.
     let mut selected: Vec<usize> = Vec::new();
+    #[allow(clippy::too_many_arguments)]
     fn select(
         r: usize,
         mcs: usize,

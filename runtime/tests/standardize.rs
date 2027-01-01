@@ -148,9 +148,7 @@ fn f(x: Tensor[f64, 3, 2]) -> (Tensor[f64, 3, 2], Tensor[f64, 2], Tensor[f64, 2]
 fn g(x: Tensor[f64, 2, 2], mu: Tensor[f64, 3], sd: Tensor[f64, 3]) -> (Tensor[f64, 2, 2], Tensor[f64, 3], Tensor[f64, 3]):
     return std.tensor.standardize(x, mu, sd)
 "#;
-    let diags = load(bad_shape)
-        .err()
-        .expect("shape mismatch should be a compile error");
+    let diags = load(bad_shape).expect_err("shape mismatch should be a compile error");
     assert!(
         diags
             .iter()

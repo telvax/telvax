@@ -774,7 +774,7 @@ fn lda_e_step(args: &[Value]) -> Result<Value, RuntimeError> {
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     let mut s = 0.0;
     for (i, &v) in a.iter().enumerate() {
-        s = s + v * b[i];
+        s += v * b[i];
     }
     s
 }
@@ -1249,6 +1249,7 @@ pub(crate) fn pairwise_euclidean(p: &[f64], n: usize, d: usize) -> Vec<f64> {
 }
 
 /// Lloyd's k-means with k-means++ seeding (`n_init` restarts, deterministic `seed`).
+#[allow(clippy::needless_range_loop)]
 fn kmeans(args: &[Value]) -> Result<Value, RuntimeError> {
     if !(2..=4).contains(&args.len()) {
         return err("std.ml.kmeans: expected 2 to 4 argument(s)");
@@ -1627,14 +1628,14 @@ fn betainc(a: f64, b: f64, x: f64) -> f64 {
     let ln = |v: f64| -> f64 {
         const G: f64 = 7.0;
         const C: [f64; 9] = [
-            0.99999999999980993,
+            0.999_999_999_999_809_9,
             676.5203681218851,
             -1259.1392167224028,
-            771.32342877765313,
-            -176.61502916214059,
+            771.323_428_777_653_1,
+            -176.615_029_162_140_6,
             12.507343278686905,
             -0.13857109526572012,
-            9.9843695780195716e-6,
+            9.984_369_578_019_572e-6,
             1.5056327351493116e-7,
         ];
         let z = v - 1.0;
@@ -1805,6 +1806,7 @@ fn medoid(args: &[Value]) -> Result<Value, RuntimeError> {
     Ok(Value::f64_vec(p[best * d..(best + 1) * d].to_vec()))
 }
 
+#[allow(clippy::needless_return)]
 pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     let f = name.strip_prefix("std::ml::").unwrap_or(name);
     match f {

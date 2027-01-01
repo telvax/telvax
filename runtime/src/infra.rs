@@ -330,6 +330,7 @@ mod infra_tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
+    #[allow(clippy::type_complexity)]
     fn mock() -> (
         String,
         Arc<Mutex<BTreeMap<String, J>>>,

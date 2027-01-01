@@ -939,7 +939,7 @@ fn kv_cache_incremental_and_methods() {
         )
         .unwrap(),
     );
-    let kdata = vec![1.0f32; 1 * HKV * 2 * D];
+    let kdata = vec![1.0f32; HKV * 2 * D];
     i.call(
         "cache_append",
         vec![

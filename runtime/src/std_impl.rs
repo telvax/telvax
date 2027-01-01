@@ -859,7 +859,7 @@ pub(crate) fn llm_method(
             let schemas = want_vec(&args[0])?
                 .iter()
                 .map(|w| {
-                    let json = want_str(&w)?;
+                    let json = want_str(w)?;
                     serde_json::from_str::<serde_json::Value>(&json)
                         .map_err(|e| RuntimeError::new(format!("invalid tool schema: {e}")))
                 })
@@ -1185,6 +1185,7 @@ pub(crate) fn model_save_value(value: &Value, path: &str) -> Value {
     }
 }
 
+#[allow(clippy::collapsible_if)]
 pub(crate) fn call_function(
     interp: &Interp,
     path: &str,
@@ -2124,8 +2125,8 @@ pub(crate) fn call_function(
                     ));
                 }
             };
-            let batch = want_usize(&args[1])? as usize;
-            let max_len = want_usize(&args[2])? as usize;
+            let batch = want_usize(&args[1])?;
+            let max_len = want_usize(&args[2])?;
             let dtype = want_str(&args[3])?;
             Ok(
                 match crate::transformer::KVCache::new((*config).clone(), batch, max_len, &dtype) {
@@ -4251,6 +4252,7 @@ fn want_set(v: &Value) -> Result<&Arc<crate::value::SetVal>, RuntimeError> {
 }
 
 /// `receiver.name(args)`. For vector-store query builders the piped query is `args[0]`.
+#[allow(clippy::needless_return)]
 pub(crate) fn call_method(
     receiver: &Value,
     name: &str,
@@ -4684,7 +4686,7 @@ pub(crate) fn call_method(
         | Value::Native(Native::Schedule(_))
         | Value::Native(Native::Accumulator(_))
         | Value::Native(Native::StepReport(_)) => crate::optim::method(receiver, name, &args),
-        Value::Native(Native::Gbdt(_)) => return crate::gbdt::method(receiver, name, &args),
+        Value::Native(Native::Gbdt(_)) => crate::gbdt::method(receiver, name, &args),
         Value::Native(Native::LogisticSGDModel(_)) => {
             return crate::sgd::method(receiver, name, &args);
         }
@@ -4751,7 +4753,7 @@ pub(crate) fn call_method(
                     }
                 };
                 let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_secs_f64(secs.max(0.0).min(86_400.0));
+                    + std::time::Duration::from_secs_f64(secs.clamp(0.0, 86_400.0));
                 while !h.is_done() && std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
