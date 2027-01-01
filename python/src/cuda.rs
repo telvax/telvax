@@ -347,7 +347,7 @@ pub fn to_device(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> 
             .map_err(|_| TelvaxError::new_err("to_device needs a host tensor"))?;
         telvax_runtime::Value::Tensor(t.get().inner.clone())
     };
-    let result = py.detach(move || telvax_runtime::device_tensor::call("std.tensor::to_device", &[value]));
+    let result = py.detach(move || telvax_runtime::device_tensor::call("std.tensor::to_device", &[value], telvax_runtime::Device::Gpu));
     let value = result
         .ok_or_else(|| TelvaxError::new_err("to_device needs a host tensor"))?
         .map_err(crate::runtime_err)?;
@@ -365,7 +365,7 @@ pub fn to_host(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         .native()
         .ok_or_else(|| TelvaxError::new_err("the DeviceTensor has no native buffer"))?;
     let value = telvax_runtime::Value::Native(telvax_runtime::Native::DeviceTensor(native));
-    let result = py.detach(move || telvax_runtime::device_tensor::call("std.tensor::to_host", &[value]));
+    let result = py.detach(move || telvax_runtime::device_tensor::call("std.tensor::to_host", &[value], telvax_runtime::Device::Gpu));
     let value = result
         .ok_or_else(|| TelvaxError::new_err("to_host needs a DeviceTensor"))?
         .map_err(crate::runtime_err)?;

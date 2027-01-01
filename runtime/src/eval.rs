@@ -1,6 +1,7 @@
 //! Deterministic evaluation APIs: perplexity, exact match and latency (RFC 0054 §3).
 
 use std::sync::Arc;
+#[allow(unused_imports)]
 use std::time::Instant;
 
 use serde_json::Value as Json;

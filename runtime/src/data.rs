@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+#[allow(unused_imports)]
 use arrow::array::{Array, Int64Array, StringArray};
 use arrow::datatypes::DataType;
 use serde_json::Value as Json;
