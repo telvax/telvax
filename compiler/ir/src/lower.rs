@@ -1655,6 +1655,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
     }
 
     /// Build the condition of one pattern and the values it binds.
+    #[allow(clippy::type_complexity)]
     fn pattern_test(
         &self,
         pat: &hir::Pat,
@@ -1981,7 +1982,7 @@ impl<'c, 'b, 'p> Emitter<'c, 'b, 'p> {
         let ptr = self.cx.ptr();
         let zero64 = self.int_const(blk, i64t, 0);
         let zero32 = self.int_const(blk, i32t, 0);
-        let one32 = self.int_const(blk, i32t, 1);
+        let _one32 = self.int_const(blk, i32t, 1);
         let empty = self.str_const(blk, "");
 
         let text_op = match name.as_str() {
