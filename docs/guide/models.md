@@ -80,14 +80,14 @@ This is done once, in Python, to make the files; nothing of Python runs afterwar
 
 ## `std.onnx` and `std.tokenize`
 
-```telvax
-from std.onnx import OnnxModel
+```telvax ignore
+from onnx import OnnxModel
 
-fn main() -> Result[Text, Text]:
-    let model = std.onnx.load("models/classifier.onnx")?
-    std.io.println(std.json.stringify(model.inputs()))    # [["input", "float32", [1, 16, 96]]]
-    let x = std.onnx.floats(values, [1, 16, 96])
-    let out = model.run({"input": x})?
+fn main():
+    model = onnx.load("models/classifier.onnx")?
+    io.println(json.stringify(model.inputs()))    # [["input", "float32", [1, 16, 96]]]
+    x = onnx.floats(values, [1, 16, 96])
+    out = model.run({"input": x})?
     Ok(f"{out["scores"].floats()}")
 ```
 

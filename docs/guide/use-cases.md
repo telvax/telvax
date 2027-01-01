@@ -15,21 +15,19 @@ Every program below is in [`examples/`](../../examples) and is run by the comman
 
 ## 1. Data analysis on tables
 
-A `Table[Row]` is an Arrow table whose columns are the fields of the type `Row`. The column names
-and types are checked before the program runs, and a column is read as a tensor without copying it.
+A table is an Arrow table whose column names and types are worked out from the file or from a
+structural record constructor, and checked before the program runs. `read_csv` infers nullable
+columns (`T?`); to require non-nullable numeric columns, write a row type (e.g. `type Sale`) and
+annotate the read. A column is read as a tensor without copying it.
 
 ```telvax
-type Sale:
-    id: Int
-    region: Text
-    units: Int
-    price: Float
-
 fn main():
-    let sales: Table[Sale] = read_csv("examples/dataframe/sales.csv")
-    print(f"mean price: {sales.price.mean()}")
+    sales = read_csv("examples/dataframe/sales.csv")
+    mean = sales.sql("SELECT AVG(price) AS mean_price FROM t")
+    for row in mean:
+        print(f"mean price: {row.mean_price}")
 
-    let by_region: Table[{region: Text, revenue: Float}] = sales.sql("SELECT region, SUM(units * price) AS revenue FROM t GROUP BY region ORDER BY revenue DESC")
+    by_region = sales.sql("SELECT region, SUM(units * price) AS revenue FROM t GROUP BY region ORDER BY revenue DESC")
     for row in by_region:
         print(f"{row.region}: {row.revenue}")
 ```
@@ -38,17 +36,20 @@ fn main():
 telvax run examples/dataframe/sales.tvx main
 ```
 
-Use it for reports, feature preparation and quick checks of a data file. A misspelled column
-(`sales.prise`) is a compile error (`no column prise on type Table[Sale]`) instead of a failure
-halfway through a run. SQL (and Parquet) need the full build; `telvax-lite` keeps tables in memory and reads CSV.
+Use it for reports, feature preparation and quick checks of a data file. A misspelled column is a compile error instead of a failure halfway through a run. SQL (and Parquet) need the full build; `telvax-lite` keeps tables in memory and reads CSV.
 
 ## 2. Models whose shapes are checked
 
 Tensor shapes are part of the type, so a matrix product of mismatched shapes does not compile:
 
 ```telvax
-fn layer1(x: Tensor[f32, 2, 3], w: Tensor[f32, 3, 4]) -> Tensor[f32, 2, 4]:
+fn layer1(x, w):
     x.matmul(w).relu()
+
+fn main():
+    x = tensor.from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    w = tensor.from_rows([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    print(layer1(x, w))
 ```
 
 ```sh
@@ -57,8 +58,8 @@ telvax run examples/ml/forward.tvx main --device gpu      # needs a build with -
 telvax run examples/ml/forward.tvx main --quantize int8   # int8 matrix products
 ```
 
-Change the weights in `layer1` to `Tensor[f32, 4, 4]` and `telvax check` reports
-``matmul inner dimensions differ: 3 and 4`` at the call. Use symbolic dimensions (`Tensor[f32, N, 3]`) when a size is only known at run time.
+Change the second row of `w` in `main` to `[7.0, 8.0]` (a `[4, 2]` tensor) and `telvax check` reports
+``matmul inner dimensions differ: 3 and 4`` at the call. Shape checking works on inferred types too.
 Weights come from `std.tensor.from_vec` here; a real model would load them from a file or a table.
 
 ## 3. Serving a function over HTTP
@@ -68,7 +69,7 @@ for you; `Err(Status.BadRequest(...))` becomes a 400.
 
 ```telvax ignore
 @endpoint(POST, "/v1/sentiment")
-fn sentiment(input: Input) -> Result[Output, Status]:
+fn sentiment(input):
     if input.text.is_empty():
         return Err(Status.BadRequest("empty text"))
 ```
@@ -91,7 +92,7 @@ store, builds a prompt from the hits and asks a model, as one `@endpoint`. Stage
 `|>`:
 
 ```telvax ignore
-let answer = prompt |> llm.complete() |> std.text.trim()
+answer = prompt |> llm.complete() |> text.trim()
 ```
 
 ```sh
@@ -108,12 +109,15 @@ talks to the real ones.
 `filter`, `fold`, `sum`, `enumerate`, `zip`, ...):
 
 ```telvax
-fn count_words(text: Text) -> Map[Text, Int]:
-    let counts: Map[Text, Int] = std.map.new()
+fn count_words(text):
+    counts = map.new()
     for word in text.to_lowercase().split(" "):
-        let seen = counts.get(word).unwrap_or(0)
+        seen = counts.get(word).unwrap_or(0)
         counts.insert(word, seen + 1)
     counts
+
+fn main():
+    print(count_words("a b a"))
 ```
 
 ```sh
@@ -126,8 +130,8 @@ There are no exceptions. A function that can fail returns `Result[T, E]` or `T?`
 must cover every case, and `?` passes an error up to the caller.
 
 ```telvax ignore
-fn port_of(line: Text) -> Result[Int, Text]:
-    let key, value = split_pair(line)?
+fn port_of(line):
+    key, value = split_pair(line)?
 ```
 
 ```sh
@@ -178,9 +182,9 @@ a row type; `Table[Row]` and struct payloads remain available when you want stat
 
 ## When Telvax is not the right tool yet
 
-It is an alpha. The native backend covers a small subset, PTX and StableHLO output has not been run
-on NVIDIA GPUs or TPUs, and syntax can still change. [`docs/design/status.md`](../design/status.md)
-lists what was verified and how.
+The 1.x core and the edition 2026 syntax are stable. The native backend still covers a small subset,
+and PTX and StableHLO output has not been run on NVIDIA GPUs or TPUs.
+[`docs/design/status.md`](../design/status.md) lists what was verified and how.
 
 ## 11. Kaggle competitions
 

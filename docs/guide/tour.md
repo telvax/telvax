@@ -1,9 +1,12 @@
 # A tour of Telvax
 
 Telvax is easy to read for anyone who knows Python: blocks are made by indentation, a block opens
-with `:`, and there are no braces or semicolons. It keeps its own words (`fn`, `let` / `var`,
-`type`, `x => x + 1`, `Int?`) and it checks before the program runs what Python finds out
-halfway through: every name has a type, written or inferred.
+with `:`, and there are no braces or semicolons. Bindings are written `x = ...` (`var x = ...`
+when they change), records are inferred from their constructors, and function parameters and
+returns need no annotations when their types can be worked out from the module. Telvax checks
+before the program runs what Python finds out halfway through: every name has a type, inferred
+by default and written down only when you want to pin it. `let`, `type` and annotations from
+edition 2026 still work unchanged ([stability](stability.md)).
 
 The code in this guide is tested: each block that is not marked `ignore` is checked, formatted and,
 when it has `fn main`, run. Run them from the root of the repository.
@@ -11,15 +14,11 @@ when it has `fn main`, run. Run them from the root of the repository.
 ## Functions, types and inference
 
 ```telvax
-type Point:
-    x: Float
-    y: Float
-
-fn norm(p: Point) -> Float:
+fn norm(p):
     p.x * p.x + p.y * p.y
 
-fn main() -> i32:
-    let p = Point(x: 3.0, y: 4.0)
+fn main():
+    p = Point(x: 3.0, y: 4.0)
     var total = 0  # an untyped literal: its type comes from the uses
     for i in range(10):
         total += i
@@ -27,11 +26,10 @@ fn main() -> i32:
     total
 ```
 
-* A `let` outside a function may be written in capitals (`MAX_TEXTS`), and its methods and fields work as for any name.
-* `let x = 1` makes a name that cannot change; `var x = 1` makes one that can (`x += 1`).
-  `x = 1` declares a new binding and `var x = 1` one that changes later; `let x: Int = 1` writes
-  the type down. The last expression of a function is its value, so
-  `return` is only needed to leave early.
+* A binding outside a function may be written in capitals (`MAX_TEXTS`), and its methods and fields work as for any name.
+* `x = 1` declares a name that cannot change; `var x = 1` declares one that can (`x += 1`). Both infer
+  their type from the value and its uses; `x: Int = 1` writes the type down when you want to pin it.
+  The last expression of a function is its value, so `return` is only needed to leave early.
 * Types start with a capital, like the types you write yourself: `Int` (64 bits), `Float`
   (64 bits), `Bool`, `Text`, `List[T]`, `Map[K, V]`, `Set[T]`, `T?` (a value or `None`), `Result[T, E]`,
   `Tensor[T, dims]` and `Table[Row]` (a table's columns may also be `Date` and `Timestamp`). When the size matters: `i8`, `i16`, `i32`, `u8` to `u64`,
@@ -61,7 +59,9 @@ fn main() -> i32:
 
 ## Script mode (RFC 0034)
 
-A data program can read like a script: no `let`, no `var`, no `?` and no `type` declarations.
+A data program reads like a script: no `let`, no `var`, no `?`, no `type` declarations and no parameter
+or return annotations. The checker resolves them from defaults, call sites, constructors and file schemas
+([RFC 0056](https://github.com/telvax/rfcs/blob/main/text/0056-full-light-inference.md)).
 A bare assignment declares a new binding; inside a function that returns `Result`, a `Result`
 used where its `Ok` type is wanted propagates the error automatically, with the span of the
 call that produced it. An explicit `?` still works and is useful when the propagation should
@@ -94,10 +94,10 @@ left), `>>` (shift right) and the unary `~` (complement). A shift must be from 0
 is an error.
 
 ```telvax
-fn main() -> Int:
-    let read = 1 << 0
-    let write = 1 << 1
-    let both = read | write
+fn main():
+    read = 1 << 0
+    write = 1 << 1
+    both = read | write
     print(f"{both} {both & read} {both ^ write} {~read}")
     both
 ```
@@ -122,15 +122,12 @@ A call can name its arguments, and a parameter or a field can have a default, so
 reads like a sentence and the call that needs only the common case stays short:
 
 ```telvax
-type Query:
-    text: Text
-    top_k: Int = 5
-
-fn search(q: Query, limit: Int = 10, rerank: Bool = False) -> List[Text]:
+fn search(q, limit = 10, rerank = False):
     []
 
-let q = Query(text: "tensor shapes")  # top_k is 5
-let hits = search(q, rerank: True)  # limit is 10
+fn main():
+    q = Query(text: "tensor shapes")  # top_k is 5
+    hits = search(q, rerank: True)  # limit is 10
 ```
 
 Names are checked against the function: a misspelled or repeated name is a compile error.
@@ -141,9 +138,9 @@ Names are checked against the function: a misspelled or repeated name is a compi
 the line before it:
 
 ```telvax ignore
-let answer = prompt |> llm.complete() |> std.text.trim()
+answer = prompt |> llm.complete() |> text.trim()
 
-let docs = query
+docs = query
     |> embed()
     |> store.search(3)
 ```
@@ -163,18 +160,22 @@ like any other.
 ## Tensors and tables
 
 ```telvax
-fn forward(x: Tensor[f32, 2, 3], w: Tensor[f32, 3, 2]) -> Tensor[f32, 2, 2]:
-    x |> std.tensor.matmul(w) |> std.tensor.relu()  # [2,3] x [3,2] -> [2,2], checked
+fn forward(x, w):
+    x |> tensor.matmul(w) |> tensor.relu()  # [2,3] x [3,2] -> [2,2], checked
 
-type Row:
-    id: Int
-    score: f32
+fn best(t):
+    t |> table.sql("SELECT * FROM t WHERE score > 0.5 ORDER BY score DESC")
 
-fn best(t: Table[Row]) -> Table[Row]:
-    t |> std.table.sql("SELECT * FROM t WHERE score > 0.5 ORDER BY score DESC")
+fn mean_score(t):
+    tensor.mean(t.score)  # a zero-copy column
 
-fn mean_score(t: Table[Row]) -> f32:
-    std.tensor.mean(t.score)  # a zero-copy column
+fn main():
+    x = tensor.from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    w = tensor.from_rows([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    print(forward(x, w))
+    t = table.from_rows([Row(id: 1, score: 0.9), Row(id: 2, score: 0.4)])
+    print(best(t))
+    print(mean_score(t))
 ```
 
 From Python these tensors cross the boundary without a copy. `telvax.tensor(x)` accepts a NumPy,
@@ -201,7 +202,7 @@ For a quick, pandas-like profile there is a dynamic `Frame`: `describe()` on a t
 
 ```telvax ignore
 fn main():
-    let df = read_csv("data.csv")
+    df = read_csv("data.csv")
     df.describe().to_json("profile.json")
 ```
 
@@ -215,15 +216,16 @@ permission.
 A table has methods that keep its rows' type. They do not need SQL, so they also work in `telvax-lite`:
 
 ```telvax
-type Row:
-    id: Int
-    score: f32
-
-fn top_two(t: Table[Row]) -> Table[Row]:
+fn top_two(t):
     t.sort_by_desc("score").head(2)
 
-fn passed(t: Table[Row]) -> Table[Row]:
+fn passed(t):
     t.filter(r => r.score > 0.5)
+
+fn main():
+    t = table.from_rows([Row(id: 1, score: 0.9), Row(id: 2, score: 0.4)])
+    print(top_two(t))
+    print(passed(t))
 ```
 
 `head(n)` and `tail(n)` take the first or last `n` rows, `sort_by(column)` and `sort_by_desc(column)` order by one
@@ -234,16 +236,15 @@ column, `filter(keep)` keeps the rows for which `keep` is true, and `a.concat(b)
 checked, and the row type of the result is worked out from them, so no annotation is needed:
 
 ```telvax
-type Person:
-    id: Int
-    name: Text
-    age: Int
-
-fn names(t: Table[Person]) -> List[Text]:
-    var out: List[Text] = []
+fn names(t):
+    var out = []
     for r in t.select(["name", "id"]):
         out.push(f"{r.id}: {r.name}")
     out
+
+fn main():
+    t = table.from_rows([Row(id: 1, name: "Ada"), Row(id: 2, name: "Alan")])
+    print(names(t))
 ```
 
 The names must be written as text in a list in place (not variables), and a column that does not exist, or is
@@ -253,16 +254,15 @@ named twice, is a compile error.
 Each aggregation is written `column:function` and becomes a column named `<column>_<function>`:
 
 ```telvax
-type Sale:
-    region: Text
-    units: Int
-    price: f64
-
-fn report(t: Table[Sale]) -> List[Text]:
-    var out: List[Text] = []
+fn report(t):
+    var out = []
     for r in t.group_by(["region"], ["units:sum", "price:mean"]).sort_by_desc("units_sum"):
         out.push(f"{r.region}: {r.units_sum} units, {r.price_mean} on average")
     out
+
+fn main():
+    t = table.from_rows([Row(region: "north", units: 3, price: 2.5), Row(region: "south", units: 5, price: 1.0)])
+    print(report(t))
 ```
 
 The functions are `sum` (an `Int` for an integer column, a `Float` for a decimal one), `mean` (a `Float`), `min` and
@@ -280,20 +280,17 @@ of the second table is `T?` after a left join, and a column of the first one is 
 join, because a row may have no match. A null key never matches, as in SQL.
 
 ```telvax
-type Order:
-    id: Int
-    region: Text
-    units: Int
-
-type Region:
-    region: Text
-    manager: Text
-
-fn with_manager(t: Table[Order], u: Table[Region]) -> Table[{id: Int, region: Text, units: Int, manager: Text?}]:
+fn with_manager(t, u):
     t.left_join(u, on: ["region"])
 
-fn only_matched(t: Table[Order], u: Table[Region]) -> u64:
+fn only_matched(t, u):
     t.inner_join(u, on: ["region"]).len()
+
+fn main():
+    t = table.from_rows([Left(region: "north", units: 3)])
+    u = table.from_rows([Right(region: "north", manager: "Ada")])
+    print(with_manager(t, u))
+    print(only_matched(t, u))
 ```
 
 When a name other than the key is in both tables, pass a suffix (a text written in place) or
@@ -308,21 +305,17 @@ does the opposite, one row per input row and value column. Every name is written
 result row needs no annotation beyond the one shown here:
 
 ```telvax
-type Sale:
-    quarter: Text
-    region: Text
-    units: Int
-
-type Wide:
-    quarter: Text
-    north: Int?
-    south: Int?
-
-fn wide(t: Table[Sale]) -> Table[{quarter: Text, north_units: Int?, south_units: Int?}]:
+fn wide(t):
     t.pivot("quarter", "region", ["units"], ["north", "south"])
 
-fn long(t: Table[Wide]) -> Table[{quarter: Text, region: Text, units: Int?}]:
+fn long(t):
     t.melt(["quarter"], ["north", "south"], "region", "units")
+
+fn main():
+    s = table.from_rows([Sale(quarter: "Q1", region: "north", units: 3), Sale(quarter: "Q1", region: "south", units: 5)])
+    print(wide(s))
+    w = table.from_rows([Wide(quarter: "Q1", north: 3, south: 5)])
+    print(long(w))
 ```
 
 Two rows with the same index and category, an unknown category, mixed value types and a result
@@ -333,15 +326,17 @@ and put its result in a named column. The column's type is worked out from the r
 window is null, so the result column is `V?`:
 
 ```telvax
-type Reading:
-    at: Timestamp
-    temp: f64?
-
-fn rolling_total(t: Table[Reading]) -> Table[{at: Timestamp, temp: f64?, total: f64?}]:
+fn rolling_total(t):
     t.rolling("total", 7, ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
 
-fn daily(t: Table[Reading]) -> Table[{at: Timestamp, total: f64}]:
+fn daily(t):
     t.resample_in_zone("at", "1d", "total", "America/New_York", ws => ws.map(r => r.temp.unwrap_or(0.0)).sum())
+
+fn main():
+    t = table.from_rows([Reading(at: time.datetime(2026, 10, 17, 16, 53, 3), temp: None),
+        Reading(at: time.datetime(2026, 10, 18, 16, 53, 3), temp: 21.5)])
+    print(rolling_total(t))
+    print(daily(t))
 ```
 
 `rolling_by("total", "at", std.time.duration(86400.0), f)` instead takes the rows in `(t - duration, t]`. `resample`
@@ -362,12 +357,12 @@ A column typed `T?` may hold empty values: `temp: f64?` reads CSV cells that are
 that finds an empty value is an error that names the column and says to write `?`.
 
 ```telvax
-type Reading:
-    id: Int
-    temp: f64?
-
-fn warm(t: Table[Reading]) -> Table[Reading]:
+fn warm(t):
     t.filter(r => r.temp.unwrap_or(0.0) > 20.0)
+
+fn main():
+    t = table.from_rows([Reading(id: 0, temp: None), Reading(id: 1, temp: 18.0), Reading(id: 2, temp: 25.0)])
+    print(warm(t))
 ```
 
 `Date` and `Timestamp` are column types for dates and times. In the table they are Arrow `Date32` and
@@ -379,13 +374,19 @@ build those texts, the parts (`year`, `month`, `day`, `hour`, `minute`, `second`
 IANA zones with daylight-saving rules. The text still compares and sorts as before, and SQL works on the columns.
 
 ```telvax
-type Event:
-    id: Int
-    day: Date
-    at: Timestamp?
-
-fn latest(t: Table[Event]) -> Table[Event]:
+fn latest(t):
     t.sort_by_desc("day").head(1)
+
+fn next_day(day):
+    time.add_days(day, 1)
+
+fn later(at: Timestamp, wait: time.Duration) -> Timestamp:
+    at + wait
+
+fn main():
+    e = table.from_rows([Event(id: 1, day: time.date(2026, 10, 17), at: time.datetime(2026, 10, 17, 16, 53, 3))])
+    print(latest(e))
+    print(next_day(time.date(2026, 10, 17)))
 ```
 
 `std.table.read_ipc(path)` and `write_ipc(table, path)` read and write an Arrow IPC file (Feather v2), which PyArrow,
@@ -400,12 +401,8 @@ file is built), and need the result type written down: `let parts: List[Table[Ro
 memory at once; a reader that hands them out one at a time does not exist yet.
 
 ```telvax
-type Row:
-    id: Int
-    score: f32
-
-fn total_score(path: Text) -> f32:
-    let parts: List[Table[Row]] = std.table.read_parquet_batches(path, 100000)
+fn total_score(path):
+    let parts: List[Table[{id: Int, score: Float}]] = table.read_parquet_batches(path, 100000)
     var sum = 0.0
     for part in parts:
         sum += part.score.sum()
@@ -426,15 +423,11 @@ that. There is a client only, no Flight server.
 pass the vector from `OllamaEmbedder.embed` instead.
 
 ```telvax
-type Doc:
-    title: Text
-    topic: Text
-
-fn retrieve(question: Text) -> List[(f32, Doc)]:
-    let store: VecStore[768, Doc] = std.vecstore.new(768, "cosine")
-    store.insert(std.vecstore.embed("Telvax types tensor shapes"), Doc(title: "types", topic: "lang"))
-    store.insert(std.vecstore.embed("A vector store keeps embeddings"), Doc(title: "rag", topic: "rag"))
-    let q: Tensor[f32, 768] = std.vecstore.embed(question)
+fn retrieve(question):
+    store = vecstore.new(768, "cosine")
+    store.insert(vecstore.embed("Telvax types tensor shapes"), Doc(title: "types", topic: "lang"))
+    store.insert(vecstore.embed("A vector store keeps embeddings"), Doc(title: "rag", topic: "rag"))
+    q = vecstore.embed(question)
     store.search(q, 2, d => d.topic == "rag")
 ```
 
@@ -448,7 +441,7 @@ repeatable. `store.remove(id)` removes the id that `insert` gave; `store.len()`,
 
 ```telvax ignore
 @endpoint(POST, "/v1/score")
-fn score(input: In) -> Result[Out, Status]:
+fn score(input):
     ...
 ```
 
@@ -462,11 +455,11 @@ A `{name}` segment in the path is read from the URL into the parameter with that
 
 ```telvax ignore
 @endpoint(GET, "/v1/results/{job_id}")
-fn result(job_id: Text) -> Result[Job, Status]:
+fn result(job_id):
     ...
 
 @endpoint(PUT, "/v1/jobs/{id}/steps/{step}")
-fn update(id: Int, step: Text, input: Patch) -> Result[Job, Status]:
+fn update(id, step, input):
     ...
 ```
 
@@ -477,10 +470,10 @@ payload, and there is at most one. `/a/{x}` and `/a/{y}` are the same route.
 A parameter of type `Request` receives the request. It is not part of the payload, and there is at most one:
 
 ```telvax ignore
-import std.http.Request
+import http.Request
 
 @endpoint(DELETE, "/v1/cache")
-fn clear(req: Request) -> Result[Cleared, Status]:
+fn clear(req):
     if req.header("x-admin-token") != Some(token):
         return Err(Status.Unauthorized("invalid token"))
     ...
@@ -489,18 +482,18 @@ fn clear(req: Request) -> Result[Cleared, Status]:
 `req.header(name)` is the first value of the header, or `None`; the name is not case sensitive.
 `req.method()` and `req.path()` are `Text`.
 
-Values that live outside a function are shared by every request. A top-level `let` that holds a `List` or a
+Values that live outside a function are shared by every request. A top-level binding that holds a `List` or a
 `Map` can be changed from the endpoints, and each `push`, `insert` or `remove` is atomic, so a cache or a table of
 jobs needs nothing else:
 
 ```telvax ignore
-let cache: Map[Text, Scores] = {}
-let stored_at: Map[Text, Float] = {}
+cache = {}
+stored_at = {}
 
-fn lookup(text: Text) -> Scores?:
+fn lookup(text):
     match stored_at.get(text):
         case Some(t):
-            if std.time.now() - t < 300.0:
+            if time.now() - t < 300.0:
                 cache.get(text)
             else:
                 None
@@ -517,12 +510,12 @@ full, forgets an entry `ttl_seconds` after it was set, and is shared by all requ
 `stored_at` and the removal by hand are not needed:
 
 ```telvax ignore
-let cache: Cache[Text, Scores] = std.cache.new(10000, 300.0)
+cache = cache.new(10000, 300.0)
 
-fn lookup(text: Text) -> Scores?:
+fn lookup(text):
     cache.get(text)
 
-fn remember(text: Text, scores: Scores):
+fn remember(text, scores):
     cache.set(text, scores)
 ```
 
@@ -534,11 +527,11 @@ entry goes is the least recently used of its shard.
 An endpoint answers `200` with the value as JSON. To choose the status or add headers, return a `Response`:
 
 ```telvax ignore
-import std.http.Response
+import http.Response
 
 @endpoint(POST, "/v1/analyze_batch")
-fn submit(input: Batch) -> Result[Response, Status]:
-    let job = start(input)
+fn submit(input):
+    job = start(input)
     Ok(Response.new(Accepted(job_id: job.id))
         .status(202)
         .header("location", "/v1/results/" + job.id))
@@ -554,17 +547,17 @@ fn submit(input: Batch) -> Result[Response, Status]:
 a service can reply `202` and finish later while the client polls:
 
 ```telvax ignore
-let jobs: Map[Text, Text] = {}
+jobs = {}
 
 async fn work(id: Text, texts: List[Text]):
     # ... the slow part ...
     jobs.insert(id, "done")
 
 @endpoint(POST, "/v1/jobs")
-fn start(input: Batch) -> Result[Response, Status]:
-    let id = new_id()
+fn start(input):
+    id = new_id()
     jobs.insert(id, "running")
-    std.task.spawn(work(id, input.texts))
+    task.spawn(work(id, input.texts))
     Ok(Response.new(Accepted(job_id: id)).status(202))
 ```
 
@@ -583,12 +576,12 @@ fn start(input: Batch) -> Result[Response, Status]:
 client reads, and each `sink.send(...)` is one event, sent at once:
 
 ```telvax ignore
-import std.http.Response
-import std.http.Sink
+import http.Response
+import http.Sink
 
 @endpoint(POST, "/v1/analyze_stream")
-fn stream(input: Batch) -> Result[Response, Status]:
-    fn produce(sink: Sink):
+fn stream(input):
+    fn produce(sink):
         for text in input.texts:
             sink.send(score(text))
         sink.event("done", "{}")
@@ -605,24 +598,18 @@ fn stream(input: Batch) -> Result[Response, Status]:
 ## SQL on PostgreSQL
 
 `std.db.postgres.PostgresClient` runs SQL on a PostgreSQL server. `execute` gives the number of rows a statement
-changed, and `query` gives the rows as a list of a `type` you write:
+changed, and `query` gives the rows as a list of structural records (or a `type` you write):
 
 ```telvax ignore
-import std.db.postgres.PostgresClient
+import db.postgres.PostgresClient
 
-type Job:
-    id: Text
-    status: Text
-    attempts: Int
-    result: Text?
+db = PostgresClient.connect(env.get("DATABASE_URL").unwrap())
 
-let db = PostgresClient.connect(std.env.get("DATABASE_URL").unwrap())
-
-fn finish(id: Text, result: Text) -> Result[Int, Text]:
+fn finish(id, result):
     db.execute("UPDATE jobs SET status = $1, result = $2 WHERE id = $3", ("done", result, id))
 
-fn queued() -> Result[List[Job], Text]:
-    let rows: List[Job] = db.query("SELECT id, status, attempts, result FROM jobs WHERE status = $1", ["queued"])?
+fn queued():
+    rows = db.query("SELECT id, status, attempts, result FROM jobs WHERE status = $1", ["queued"])?
     Ok(rows)
 ```
 
@@ -643,13 +630,13 @@ JSON line per request with a request id. A program counts what only it knows wit
 server lists under its own name, `cache_hit`:
 
 ```telvax ignore
-fn lookup(key: Text) -> Text?:
+fn lookup(key):
     match cache.get(key):
         case Some(v):
-            std.metrics.count("cache_hit")
+            metrics.count("cache_hit")
             Some(v)
         case None:
-            std.metrics.count("cache_miss")
+            metrics.count("cache_miss")
             None
 ```
 
@@ -696,16 +683,16 @@ Your own middleware wraps every request. A function marked `@middleware` takes t
 chain, and gives a `Response`; the `middleware:` line of the block lists them, outermost first:
 
 ```telvax ignore
-import std.http.Next
-import std.http.Request
-import std.http.Response
+import http.Next
+import http.Request
+import http.Response
 
 @middleware
-fn version_header(req: Request, next: Next) -> Response:
+fn version_header(req, next):
     next(req).header("x-api-version", "1")
 
 @middleware
-fn admin_only(req: Request, next: Next) -> Response:
+fn admin_only(req, next):
     if req.path() == "/admin" and req.header("x-admin-token") != Some(admin_token):
         return Response.new(Denied(detail: "Invalid admin token")).status(401)
     next(req)
@@ -752,7 +739,7 @@ from util import clamp  # ./util.tvx
 from mathx.vec import dot  # dependency `mathx`, file vec.tvx
 ```
 
-A top-level `let` is imported the same way (`from settings import LIMIT`); it is one value for the whole program, so a
+A top-level binding is imported the same way (`from settings import LIMIT`); it is one value for the whole program, so a
 `List` or `Map` changed in one module is changed in all. `import util.clamp` brings in the same name. A name can be renamed with `as`:
 `from util import clamp as limit`, `import util.clamp as limit`, `from std.text import trim as strip`.
 Names from `std` need no import: `std.text.trim(s)`. A module is not a name: `import util` is an error
@@ -769,11 +756,11 @@ tvpm update                               # newest versions that fit; `tvpm upda
 ## Distribution
 
 ```telvax ignore
-fn work(item: Job) -> Done:
+fn work(item):
     ...
 
-fn run_all(jobs: List[Job]) -> List[Done]:
-    std.dist.map(jobs, work)
+fn run_all(jobs):
+    dist.map(jobs, work)
 ```
 
 `std.dist.map` takes the *name* of a top-level function. It runs on local threads by default;
@@ -807,7 +794,7 @@ enum Shape:
     Rect(Float, Float)
     Empty
 
-fn area(s: Shape) -> Float:
+fn area(s):
     match s:
         case Shape.Circle(r):
             r * r * 3.14159
@@ -816,13 +803,17 @@ fn area(s: Shape) -> Float:
         case Shape.Empty:
             0.0
 
-fn first_over(limit: i32) -> i32:
+fn first_over(limit):
     var found = -1
     for i in range(1, 1000):
         if i * i > limit:
             found = i
             break
     found
+
+fn main():
+    print(area(Shape.Circle(2.0)))
+    print(first_over(20))
 ```
 
 `match` must cover every case (the compiler names the missing variants) and also works on
@@ -861,7 +852,7 @@ The path is a text literal, relative to the directory of the main file, so `telv
 that needs no data files next to it:
 
 ```telvax
-let lexicon = std.fs.embed("lexicons/vader.txt")
+lexicon = fs.embed("lexicons/vader.txt")
 ```
 
 It needs no capability, because the file is read at build time, not by the running program. A file that does not
@@ -873,7 +864,7 @@ A function called `test_...` is a test. `assert(cond)` and `assert_eq(a, b)` sto
 it with a message when they fail:
 
 ```telvax
-fn double(x: Int) -> Int:
+fn double(x):
     x * 2
 
 fn test_double():
@@ -895,10 +886,10 @@ gets new values. A `teardown_order(order: Order)` function, if there is one, run
 whether it passed or not.
 
 ```telvax
-fn fixture_base() -> Int:
+fn fixture_base():
     10
 
-fn fixture_total(base: Int) -> Int:
+fn fixture_total(base: Int):
     base * 2
 
 fn teardown_total(total: Int):
@@ -918,7 +909,7 @@ To run one test on several values, write a `cases_...` function with the name of
 the test, and the parameters left over are still fixtures.
 
 ```telvax ignore
-fn cases_double() -> List[(Int, Int)]:
+fn cases_double():
     [(1, 2), (2, 4), (3, 6)]
 
 fn test_double(x: Int, want: Int):
@@ -937,23 +928,23 @@ target must have the same type as its replacement; a std target is checked when 
 the test ends.
 
 ```telvax
-fn price(item: Text) -> Int:
+fn price(item):
     100
 
-fn total(item: Text) -> Int:
+fn total(item):
     price(item) * 2
 
-fn fake_read(path: Text) -> Result[Text, Text]:
+fn fake_read(path: Text):
     Ok("from the test")
 
 fn test_total():
-    std.test.mock(price, item => 7)
+    test.mock(price, item => 7)
     assert_eq(total("a"), 14)
-    assert_eq(std.test.calls(price), 1)
+    assert_eq(test.calls(price), 1)
 
 fn test_read():
-    std.test.mock("std.fs.read", fake_read)
-    assert_eq(std.fs.read("any.txt"), Ok("from the test"))
+    test.mock("fs.read", fake_read)
+    assert_eq(fs.read("any.txt"), Ok("from the test"))
 ```
 
 A replacement cannot call the function it replaces. Calls through methods (`x.len()`) cannot be
@@ -996,14 +987,14 @@ rewritten into a call of a `std` function before the program is checked.
 | `panic!("message")` | stops with the message |
 
 ```telvax
-fn pick(n: Int) -> Int:
+fn pick(n):
     if n > 0:
         n
     else:
         todo!()
 
 fn test_pick():
-    let x = dbg!(pick(4))  # stderr: pick(4) = 4
+    x = dbg!(pick(4))  # stderr: pick(4) = 4
     assert!(x == 4)
 ```
 
@@ -1035,9 +1026,9 @@ telvax repl app.tvx            # start with the definitions and variables of a f
 List[Int]
 ```
 
-You can type a definition (`fn`, `type`, `enum`, `trait`, `extend`, `import`), a variable (`let`, `var`), a
+You can type a definition (`fn`, `type`, `enum`, `trait`, `extend`, `import`), a binding (`x = ...`, `var`), a
 statement or an expression; the value of an expression is shown. A block ends with an empty line. Names last
-until `:reset`: a name can be defined again (`let x = x + 1`, or a new `fn` of the same name), and a `let`
+until `:reset`: a name can be defined again (`x = x + 1`, or a new `fn` of the same name), and a binding
 cannot be assigned to, as in a file. Each input is checked with everything defined before it, so a type error
 shows the line and leaves the session as it was. A number written alone (`let n = 4`) is an `Int`, so that
 functions that take an `Int` accept it. A closure needs the type of its parameters to be kept
@@ -1087,7 +1078,8 @@ several threads a function also counts what the other threads allocate meanwhile
 
 ## Documentation
 
-`telvax schema data.csv` prints the `type` for the columns of a CSV, Parquet or Arrow file, so you do not
+`telvax schema data.csv` prints the `type` for the columns of a CSV, Parquet or Arrow file, which you can paste
+when you want non-nullable columns or an explicit row type; otherwise `read_csv` infers nullable columns
 write it by hand: a column with an empty value comes out as `T?`, and `--name Row` picks the type's name.
 
 `telvax doc` writes a Markdown reference from the code: each function with its signature, each `type` with
@@ -1145,12 +1137,15 @@ error, or when the name belongs to a dependency). They follow imports into the o
 ## Strings and lists
 
 ```telvax
-fn demo(s: Text) -> u64:
-    let words = s.split(" ")  # List[Text]
+fn demo(s):
+    words = s.split(" ")  # List[Text]
     words.push("extra")
     if s.contains("telvax") and not s.starts_with("#"):
         return words.len()
     0
+
+fn main():
+    print(demo("hello telvax"))
 ```
 
 `Text`: `len`, `is_empty`, `trim`, `to_lowercase`, `to_uppercase`, `contains`, `starts_with`,
@@ -1168,8 +1163,10 @@ When a program has to give the same numbers every time (a sample, a split into t
 seed: the same seed gives the same numbers, on every machine and in every release.
 
 ```telvax
+import random.Generator
+
 fn main():
-    let g = std.random.Generator.new(42)
+    g = Generator.new(42)
     print(f"{g.int(1, 6)}")
     print(f"{g.float()}")
     print(f"{g.shuffle([1, 2, 3, 4])}")
@@ -1184,16 +1181,21 @@ ones that NumPy gives for the same seed. A generator is not made for secrets: ke
 ## Optional values, maps and small functions
 
 ```telvax
-fn demo(text: Text) -> Int:
-    let counts: Map[Text, Int] = std.map.new()
+fn demo(text):
+    counts = map.new()
     for word in text.split(" "):
-        let seen = counts.get(word).unwrap_or(0)  # Int?
+        seen = counts.get(word).unwrap_or(0)  # Int?
         counts.insert(word, seen + 1)
     match counts.get("telvax"):
         case Some(n):
             n
         case None:
             0
+        case _:
+            0
+
+fn main():
+    print(demo("hello telvax"))
 ```
 
 * `T?` is `Some(value)` or `None`; `match` must cover both. Methods: `is_some`, `is_none`,
@@ -1225,17 +1227,13 @@ fn demo(text: Text) -> Int:
 ## Tables and tensors, the short way
 
 ```telvax
-type Sale:
-    id: Int
-    region: Text
-    units: Int
-    price: Float
-
 fn main():
-    let sales: Table[Sale] = read_csv("examples/dataframe/sales.csv")
-    print(f"mean price: {sales.price.mean()}")
+    sales = read_csv("examples/dataframe/sales.csv")
+    mean = sales.sql("SELECT AVG(price) AS mean_price FROM t")
+    for row in mean:
+        print(f"mean price: {row.mean_price}")
 
-    let by_region: Table[{region: Text, revenue: Float}] = sales.sql("SELECT region, SUM(units * price) AS revenue FROM t GROUP BY region")
+    by_region = sales.sql("SELECT region, SUM(units * price) AS revenue FROM t GROUP BY region")
     for row in by_region:
         print(f"{row.region}: {row.revenue}")
 ```
@@ -1258,14 +1256,14 @@ Telvax one checks the column names and types before it runs.
 ## Errors, tuples and iterators
 
 ```telvax
-fn split_pair(line: Text) -> Result[(Text, Text), Text]:
-    let parts = line.split("=")
+fn split_pair(line):
+    parts = line.split("=")
     if parts.len() != 2:
         return Err(f"bad line: {line}")
     Ok((parts[0].trim(), parts[1].trim()))
 
-fn port_of(line: Text) -> Result[Int, Text]:
-    let key, value = split_pair(line)?  # `?` returns the Err early
+fn port_of(line):
+    key, value = split_pair(line)?  # `?` returns the Err early
     match value.to_int():
         case Some(n):
             Ok(n)
@@ -1273,15 +1271,16 @@ fn port_of(line: Text) -> Result[Int, Text]:
             Err(f"not a number: {value}")
 
 fn main():
-    let xs = [3, 1, 4, 1, 5]
-    let big = xs.filter(x => x > 2).map(x => x * 10)  # [30, 40, 50]
+    xs = [3, 1, 4, 1, 5]
+    big = xs.filter(x => x > 2).map(x => x * 10)  # [30, 40, 50]
     for i, x in xs.enumerate():
         print(f"{i}: {x}")
-    let stack = [1, 2, 3]
+    stack = [1, 2, 3]
     while stack.pop() is Some(top):
         print(f"{top}")
     if xs.first() is Some(first):
         print(f"first = {first}")
+    print(port_of("port=8080"))
 ```
 
 * `Result[T, E]` has `is_ok`, `is_err`, `unwrap` and `expect("message")` (both stop the program
@@ -1304,19 +1303,19 @@ fn main():
 trait Shape:
     fn area(self) -> Float: ...
 
-    fn describe(self) -> Text:
+    fn describe(self):
         f"area {self.area()}"
 
 type Circle(Shape):
     r: Float
 
-    fn area(self) -> Float:
+    fn area(self):
         self.r * self.r * 3.14159
 
 type Stack[T]:
     items: List[T]
 
-    fn push(self, x: T):
+    fn push(self, x):
         self.items.push(x)
 ```
 
