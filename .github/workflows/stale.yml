@@ -1,0 +1,27 @@
+name: Stale triage
+
+# Labels inactive issues and pull requests after 90 days without closing them, so they stay
+# searchable and a maintainer can still pick them up. Security and roadmap items are exempt.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@v11
+        with:
+          days-before-stale: 90
+          days-before-close: -1
+          stale-issue-label: stale
+          stale-pr-label: stale
+          exempt-issue-labels: security,pinned,roadmap
+          exempt-pr-labels: security,pinned,roadmap
+          stale-issue-message: "Marked stale after 90 days without activity. It is not closed; comment or remove the label to keep it active."
+          stale-pr-message: "Marked stale after 90 days without activity. It is not closed; comment or remove the label to keep it active."
