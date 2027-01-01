@@ -153,6 +153,55 @@ fn f() -> Result:
     assert!(err.contains("a, b"), "{err}");
 }
 
+// #587: a CSV whose first line is data, not a header, is rejected at read time with the
+// expected columns and the row that was mistaken for a header.
+#[test]
+fn dynamic_csv_missing_header_names_the_expected_columns() {
+    let path = scratch("no-header.csv");
+    std::fs::write(
+        &path,
+        "data/train/apple_00.png,apple\ndata/train/pear_00.png,pear\n",
+    )
+    .unwrap();
+    let path_lit = tvx_path(&path);
+    let src = format!(
+        r#"
+fn f() -> Result[Text, Text]:
+    fr = frame.read_csv("{path_lit}", ["file", "label"])
+    Ok(fr.rows()[0].get("file").unwrap().as_text().unwrap())
+"#
+    );
+    let v = load(&src).call("f", vec![]).unwrap();
+    let Value::Err(err) = v else {
+        panic!("expected the read to fail with an Err, got {v:?}")
+    };
+    let Value::Str(err) = *err else {
+        panic!("expected a text error, got {err:?}")
+    };
+    let err = err.to_string();
+    assert!(
+        err.contains("expected a header row with columns file,label"),
+        "{err}"
+    );
+    assert!(err.contains("data/train/apple_00.png,apple"), "{err}");
+    assert!(!err.contains("unwrap"), "{err}");
+}
+
+#[test]
+fn dynamic_csv_with_expected_columns_reads_normally() {
+    let path = scratch("with-header.csv");
+    std::fs::write(&path, "file,label\na.png,apple\nb.png,pear\n").unwrap();
+    let path_lit = tvx_path(&path);
+    let src = format!(
+        r#"
+fn f() -> Result[Text, Text]:
+    fr = frame.read_csv("{path_lit}", ["file", "label"])
+    Ok(fr.column("label")[1].as_text().unwrap())
+"#
+    );
+    assert_eq!(run(&src, "f").to_json(), json!("pear"));
+}
+
 #[test]
 fn dynamic_endpoint_payload_reads_a_field() {
     let i = load(

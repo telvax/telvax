@@ -1,6 +1,9 @@
 mod bundle;
 mod check;
 mod doctor;
+mod eval;
+mod finetune;
+mod infer;
 mod migrate;
 mod native;
 mod profile;
@@ -8,6 +11,7 @@ mod repl;
 mod selfcmd;
 mod serve;
 mod watch;
+mod workspace;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -30,6 +34,24 @@ usage:
   telvax run <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--quantize int8|int8-channel|int4-channel] [--device gpu]
   telvax profile <file.tvx> [function] [args...] [--allow list] [--max-depth N] [--top N] [--json f] [--collapsed f] [--speedscope f]
                                                             time per function, line and std operation, and memory
+  telvax infer <dir> --prompt <text> [--max-new-tokens N] [--temperature F] [--top-p F] [--top-k K] [--seed N]
+                                                            local HF Qwen2/Llama decoding (CPU)
+  telvax chat <dir> [--max-new-tokens N] [--temperature F] [--top-p F] [--top-k K] [--seed N]
+                                                            interactive local decoding over `infer`
+  telvax finetune --base <dir> --data <jsonl> [--lora r=16,alpha=32,dropout=0.05]
+                  [--quantize nf4] [--targets q_proj,v_proj] [--epochs 2] [--lr 2e-4]
+                  [--batch-size 4] [--grad-accum 4] [--max-seq-len 512] [--seed 0]
+                  [--resume <checkpoint-dir>] [--out <dir>]
+                                                            native LoRA/QLoRA SFT on CPU
+  telvax eval --base <dir> [--adapter <dir>] --data <eval.jsonl> [--batch-size 4]
+              [--seed 0] [--warmup 1] [--runs 3] [--quantize nf4] [--out <report.json>]
+                                                            deterministic LLM evaluation
+  telvax new <name> [--lib | --template lib|job|service]    create a project (delegates to `tvpm new`)
+  telvax init                                               initialize a project here (`tvpm init`)
+  telvax add <name>[@req] [--path DIR]                      add a dependency (`tvpm add`)
+  telvax publish                                            publish this package (`tvpm publish`)
+  telvax upgrade [version]                                  update the compiler (`telvaxup` or `telvax self`)
+  telvax env [list|use|install|uninstall|active] [version]  manage installed compiler versions (`telvaxup`)
   telvax doctor                                             what this build can do and how it is set up
   telvax self update [version] | self uninstall             update or remove what the install script installed
   telvax repl [file.tvx...] [--allow list] [--max-depth N]  type definitions, variables and expressions and see the result
@@ -74,6 +96,7 @@ fn real_main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Exit(code)) => ExitCode::from(code as u8),
         Err(CliError::Unknown(word)) => {
             eprint!("error: unknown command `{word}`");
             if let Some(near) = doctor::closest_command(&word) {
@@ -120,6 +143,31 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         ["--help" | "-h" | "help"] => {
             println!("{USAGE}");
             Ok(())
+        }
+        ["infer", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            infer::infer(&args).map_err(CliError::Failed)
+        }
+        ["chat", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            infer::chat(&args).map_err(CliError::Failed)
+        }
+        ["finetune", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            finetune::run(&args).map_err(CliError::Failed)
+        }
+        ["eval", rest @ ..] => {
+            let args: Vec<&str> = rest.iter().copied().collect();
+            eval::run(&args).map_err(CliError::Failed)
+        }
+        [
+            "new" | "init" | "add" | "publish" | "upgrade" | "env",
+            rest @ ..,
+        ] => {
+            let all: Vec<&str> = std::iter::once(args[0].as_str())
+                .chain(rest.iter().copied())
+                .collect();
+            workspace::run(&all)
         }
         ["doctor"] => {
             print!("{}", doctor::report());
@@ -323,11 +371,27 @@ pub fn attach_cluster(
     Ok(())
 }
 
-/// Splits `--device cpu|gpu` out of `args`.
+#[cfg(feature = "cuda")]
+fn cuda_device() -> Result<telvax_runtime::Device, CliError> {
+    Ok(telvax_runtime::Device::Cuda)
+}
+
+#[cfg(not(feature = "cuda"))]
+fn cuda_device() -> Result<telvax_runtime::Device, CliError> {
+    failed(
+        "CUDA (--device cuda) is not enabled in this build; rebuild with `cargo build --features cuda`",
+    )
+}
+
+/// Splits `--device cpu|gpu|cuda` out of `args`.
 pub fn take_device<'a>(
     args: &[&'a str],
 ) -> Result<(telvax_runtime::Device, Vec<&'a str>), CliError> {
-    let mut device = telvax_runtime::Device::Cpu;
+    let mut device = match std::env::var("TELVAX_DEVICE").as_deref() {
+        Ok("cuda") => cuda_device()?,
+        Ok("gpu") => telvax_runtime::Device::Gpu,
+        _ => telvax_runtime::Device::Cpu,
+    };
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -335,9 +399,10 @@ pub fn take_device<'a>(
             device = match it.next().copied() {
                 Some("gpu") => telvax_runtime::Device::Gpu,
                 Some("cpu") => telvax_runtime::Device::Cpu,
+                Some("cuda") => cuda_device()?,
                 other => {
                     return failed(format!(
-                        "--device takes `cpu` or `gpu`, not {}",
+                        "--device takes `cpu`, `gpu` or `cuda`, not {}",
                         other.unwrap_or("nothing")
                     ));
                 }
@@ -450,6 +515,8 @@ pub enum CliError {
     /// The first word is not a command.
     Unknown(String),
     Failed(String),
+    /// A companion tool (`tvpm`, `telvaxup`) exited with this status.
+    Exit(i32),
 }
 
 pub fn failed<T>(msg: impl Into<String>) -> Result<T, CliError> {
@@ -501,7 +568,9 @@ fn lower_loaded(
 
 /// Loads `file` with its modules and the dependencies of its project (if it has a `telvax.toml`),
 /// then type-checks everything. Errors from any file are printed against that file.
-pub fn check_project(file: &str) -> Result<Checked, CliError> {
+fn check_source(
+    file: &str,
+) -> Result<(telvax_hir::hir::Program, telvax_modules::Loaded), CliError> {
     let path = Path::new(file);
     let project = telvax_pkg::Project::discover(path).or_else(failed)?;
     let deps = match &project {
@@ -511,6 +580,18 @@ pub fn check_project(file: &str) -> Result<Checked, CliError> {
     let edition = edition_of(project.as_ref());
     let loaded = telvax_modules::load(path, &deps).or_else(failed)?;
     let (hir, _) = lower_loaded(&loaded, edition)?;
+    Ok((hir, loaded))
+}
+
+pub fn check_project(file: &str) -> Result<Checked, CliError> {
+    let (hir, loaded) = check_source(file)?;
+    let path = Path::new(file);
+    let project = telvax_pkg::Project::discover(path).or_else(failed)?;
+    let deps = match &project {
+        Some(project) => project.dependency_packages().or_else(failed)?,
+        None => Vec::new(),
+    };
+    let edition = edition_of(project.as_ref());
     let mut bundle = bundle::Bundle::new(file, &loaded, &deps);
     bundle.edition = Some(edition.name().to_string());
     bundle.data = embed_files(path, &loaded)?;
@@ -1227,9 +1308,18 @@ fn fixture(
 }
 
 fn run(file: &str, func: &str, args: &[&str]) -> Result<(), CliError> {
-    let checked = check_project(file)?;
     let usage = RunUsage::of_file(file, func);
-    run_program(checked.hir, &usage, func, args, Some(&checked.bundle))
+    // A plain `telvax run` never needs a deployable image: skip serialising the source bundle
+    // and reading embedded files on the startup path. `--workers` does ship the image.
+    let wants_image = args.iter().any(|a| *a == "--workers")
+        || std::env::var_os("TELVAX_WORKERS").is_some_and(|v| !v.is_empty());
+    if wants_image {
+        let checked = check_project(file)?;
+        run_program(checked.hir, &usage, func, args, Some(&checked.bundle))
+    } else {
+        let (hir, _) = check_source(file)?;
+        run_program(hir, &usage, func, args, None)
+    }
 }
 
 /// What `telvax run` does once the program is checked, and what a binary of `telvax build --bundle` does when it
@@ -1247,11 +1337,12 @@ fn run_program(
     let (quant, args) = take_quantize(&args)?;
     let (device, args) = take_device(&args)?;
     let (workers, args) = take_workers(&args);
-    let mut names: Vec<String> = hir.fns.iter().map(|f| f.name.clone()).collect();
-    names.sort();
-    let interp = Interp::with_caps(hir, false, caps).or_else(|e| failed(e.to_string()))?;
+    let live = std::env::var("TELVAX_LIVE").is_ok_and(|v| v == "1");
+    let interp = Interp::with_caps(hir, live, caps).or_else(|e| failed(e.to_string()))?;
     interp.set_max_depth(max_depth);
     if interp.signature(func).is_none() {
+        let mut names: Vec<&str> = interp.fn_names().collect();
+        names.sort_unstable();
         return failed(format!(
             "`{}` has no function `{func}`; it has: {}",
             usage.program,

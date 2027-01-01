@@ -56,14 +56,31 @@ def telvax_run(telvax: str) -> float:
     return float(out.stdout.strip().splitlines()[-1])
 
 
-def median_of(fn, runs: int) -> float:
+def measure(fn, runs: int) -> tuple[float, float, float]:
+    """One discarded warm-up, then `runs` timed calls (median, min, max).
+
+    The same pattern as benchmarks/fruit-classification/benchmark.py: a single
+    measurement is too noisy for a small margin, so both the table and the
+    report say what the spread was.
+    """
     fn()  # discarded warm-up
     times = []
-    for _ in range(runs):
+    for i in range(runs):
         start = time.perf_counter()
         fn()
-        times.append(time.perf_counter() - start)
-    return statistics.median(times)
+        elapsed = time.perf_counter() - start
+        times.append(elapsed)
+        print(f"  run {i + 1}/{runs}: {elapsed * 1000:.1f} ms", flush=True)
+    return statistics.median(times), min(times), max(times)
+
+
+def report(name: str, stats: tuple[float, float, float], runs: int) -> None:
+    median, low, high = stats
+    print(
+        f"{name}: median {median * 1000:.1f} ms, "
+        f"min {low * 1000:.1f} ms, max {high * 1000:.1f} ms "
+        f"({runs} runs after one discarded warm-up)"
+    )
 
 
 def main() -> None:
@@ -75,19 +92,23 @@ def main() -> None:
     args = ap.parse_args()
 
     generate(args.rows, args.seed)
-    py = median_of(lambda: python_baseline(), args.runs)
-    tv = median_of(lambda: telvax_run(args.telvax), args.runs)
+    print(f"Rows: {args.rows:,} (one discarded warm-up, {args.runs} measured runs per side)")
+    py = measure(python_baseline, args.runs)
+    report("Python (stdlib)", py, args.runs)
+    tv = measure(lambda: telvax_run(args.telvax), args.runs)
+    report("Telvax", tv, args.runs)
     print("| Rows | Python (stdlib) | Telvax | Speedup |")
     print("|---:|---:|---:|---:|")
-    print(f"| {args.rows} | {py*1000:.1f} ms | {tv*1000:.1f} ms | {py/tv:.2f}x |")
+    print(f"| {args.rows} | {py[0]*1000:.1f} ms | {tv[0]*1000:.1f} ms | {py[0]/tv[0]:.2f}x |")
 
     try:
         import pandas  # noqa: F401
     except ImportError:
         pass
     else:
-        pd = median_of(pandas_baseline, args.runs)
-        print(f"| {args.rows} | {pd*1000:.1f} ms (pandas) | {tv*1000:.1f} ms | {pd/tv:.2f}x |")
+        pd = measure(pandas_baseline, args.runs)
+        report("pandas", pd, args.runs)
+        print(f"| {args.rows} | {pd[0]*1000:.1f} ms (pandas) | {tv[0]*1000:.1f} ms | {pd[0]/tv[0]:.2f}x |")
 
     print(f"\nmean income: python={python_baseline():.4f} telvax={telvax_run(args.telvax):.4f}")
 

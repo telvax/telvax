@@ -30,6 +30,7 @@
 
 ```telvax ignore
 from ai.embeddings import OllamaEmbedder
+import http.Status
 
 embedder = OllamaEmbedder.new("nomic-embed-text")
 
@@ -40,7 +41,7 @@ fn embed(text):
         |> embedder.embed()
 
 @endpoint(POST, "/v1/rag/query")
-fn handle(q):
+fn handle(q) -> Result[Reply, Status]:
     if q.text.is_empty():
         return Err(Status.BadRequest("empty query"))
     docs = db.search(embed(q.text), limit: q.top_k)

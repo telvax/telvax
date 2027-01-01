@@ -19,7 +19,7 @@ type Res = Result<Value, RuntimeError>;
 thread_local! {
     /// The patterns compiled so far on this thread, by source text: an endpoint compiles the same few
     /// on every request. One list per thread, so requests on every core do not queue on a lock.
-    static PATTERNS: std::cell::RefCell<Vec<(String, std::rc::Rc<regex::Regex>)>> =
+    static PATTERNS: std::cell::RefCell<Vec<(String, std::rc::Rc<CompiledRegex>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 
     // `std.env.set` changes what `std.env.get` sees in this program, not the environment of the
@@ -31,26 +31,211 @@ thread_local! {
 /// How many patterns are kept per thread; the oldest goes first.
 const PATTERN_CACHE: usize = 64;
 
-fn pattern(source: &str) -> Result<std::rc::Rc<regex::Regex>, RuntimeError> {
+/// O engine rápido `regex` cobre padrões comuns; `fancy-regex` entra só quando o
+/// padrão usa backreferences ou lookaround (#698), sem penalizar os demais (#706).
+#[derive(Clone)]
+pub(crate) enum CompiledRegex {
+    Fast(regex::Regex),
+    Fancy(fancy_regex::Regex),
+}
+
+impl CompiledRegex {
+    pub(crate) fn is_match(&self, text: &str) -> Result<bool, String> {
+        match self {
+            Self::Fast(re) => Ok(re.is_match(text)),
+            Self::Fancy(re) => re.is_match(text).map_err(|e| e.to_string()),
+        }
+    }
+    fn find<'a>(&'a self, text: &'a str) -> Result<Option<&'a str>, String> {
+        match self {
+            Self::Fast(re) => Ok(re.find(text).map(|m| m.as_str())),
+            Self::Fancy(re) => re
+                .find(text)
+                .map(|m| m.map(|m| m.as_str()))
+                .map_err(|e| e.to_string()),
+        }
+    }
+    fn find_all<'a>(&'a self, text: &'a str) -> Result<Vec<&'a str>, String> {
+        match self {
+            Self::Fast(re) => Ok(re.find_iter(text).map(|m| m.as_str()).collect()),
+            Self::Fancy(re) => {
+                let mut out = Vec::new();
+                for m in re.find_iter(text) {
+                    out.push(m.map_err(|e| e.to_string())?.as_str());
+                }
+                Ok(out)
+            }
+        }
+    }
+    pub(crate) fn replace_all(&self, text: &str, repl: &str) -> Result<String, String> {
+        match self {
+            Self::Fast(re) => Ok(re.replace_all(text, repl).into_owned()),
+            Self::Fancy(re) => Ok(re.replace_all(text, repl).into_owned()),
+        }
+    }
+}
+
+pub(crate) fn pattern(source: &str) -> Result<std::rc::Rc<CompiledRegex>, RuntimeError> {
     PATTERNS.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some((_, re)) = cache.iter().find(|(s, _)| s == source) {
             return Ok(re.clone());
         }
-        // Kept behind an `Rc`: cloning a `Regex` makes a new pool of search caches, and building
-        // a cache costs more than the search it serves.
-        let re = std::rc::Rc::new(
-            regex::RegexBuilder::new(source)
-                .size_limit(1 << 20)
-                .build()
-                .map_err(|e| RuntimeError::new(format!("invalid pattern `{source}`: {e}")))?,
-        );
+        let compiled = match regex::RegexBuilder::new(source).size_limit(1 << 20).build() {
+            Ok(re) => CompiledRegex::Fast(re),
+            Err(_) => CompiledRegex::Fancy(
+                fancy_regex::RegexBuilder::new(source)
+                    .delegate_size_limit(1 << 20)
+                    .build()
+                    .map_err(|e| RuntimeError::new(format!("invalid pattern `{source}`: {e}")))?,
+            ),
+        };
+        let re = std::rc::Rc::new(compiled);
         if cache.len() >= PATTERN_CACHE {
             cache.remove(0);
         }
         cache.push((source.to_string(), re.clone()));
         Ok(re)
     })
+}
+
+/// Translate Python-style `\\1` replacement backreferences to Rust `$1`/`${1}`.
+pub(crate) fn replacement_py_to_rust(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            out.push_str("${");
+            out.push_str(&src[i + 1..j]);
+            out.push('}');
+            i = j;
+        } else if bytes[i] == b'$'
+            && !(i + 1 < bytes.len() && (bytes[i + 1].is_ascii_digit() || bytes[i + 1] == b'{'))
+        {
+            out.push_str("$$");
+            i += 1;
+        } else {
+            out.push(src[i..].chars().next().unwrap());
+            i += src[i..].chars().next().unwrap().len_utf8();
+        }
+    }
+    out
+}
+
+const HTML_ENTITIES: &[(&str, &str)] = &[
+    ("amp", "&"),
+    ("lt", "<"),
+    ("gt", ">"),
+    ("quot", "\""),
+    ("apos", "'"),
+    ("nbsp", " "),
+    ("aacute", "á"),
+    ("Aacute", "Á"),
+    ("eacute", "é"),
+    ("Eacute", "É"),
+    ("iacute", "í"),
+    ("Iacute", "Í"),
+    ("oacute", "ó"),
+    ("Oacute", "Ó"),
+    ("uacute", "ú"),
+    ("Uacute", "Ú"),
+    ("atilde", "ã"),
+    ("Atilde", "Ã"),
+    ("otilde", "õ"),
+    ("Otilde", "Õ"),
+    ("ccedil", "ç"),
+    ("Ccedil", "Ç"),
+    ("agrave", "à"),
+    ("egrave", "è"),
+    ("igrave", "ì"),
+    ("ograve", "ò"),
+    ("ugrave", "ù"),
+    ("acirc", "â"),
+    ("ecirc", "ê"),
+    ("ocirc", "ô"),
+    ("atilde", "ã"),
+    ("mdash", "—"),
+    ("ndash", "–"),
+    ("hellip", "…"),
+    ("copy", "©"),
+    ("reg", "®"),
+    ("laquo", "«"),
+    ("raquo", "»"),
+    ("lsquo", "‘"),
+    ("rsquo", "’"),
+    ("ldquo", "“"),
+    ("rdquo", "”"),
+    ("bull", "•"),
+    ("deg", "°"),
+];
+
+pub(crate) fn unescape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && let Some(semi) = input[i + 1..].find(';')
+        {
+            let entity = &input[i + 1..i + 1 + semi];
+            let decoded = if let Some(num) = entity.strip_prefix('#') {
+                let (radix, digits) =
+                    if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                        (16, hex)
+                    } else {
+                        (10, num)
+                    };
+                u32::from_str_radix(digits, radix)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string())
+            } else {
+                HTML_ENTITIES
+                    .iter()
+                    .find(|(name, _)| *name == entity)
+                    .map(|(_, val)| (*val).to_string())
+            };
+            if let Some(text) = decoded {
+                out.push_str(&text);
+                i += semi + 2;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Remove emoji codepoints and their ZWJ/variation/keycap/flag extensions.
+pub(crate) fn remove_emoji(input: &str) -> String {
+    fn is_emoji(c: char) -> bool {
+        let cp = c as u32;
+        matches!(cp,
+            0x1F000..=0x1FAFF
+            | 0x2600..=0x27BF
+            | 0x231A..=0x231B
+            | 0x23E9..=0x23F3
+            | 0x23F8..=0x23FA
+            | 0x25AA..=0x25AB
+            | 0x25B6 | 0x25C0
+            | 0x25FB..=0x25FE
+            | 0x2934..=0x2935
+            | 0x2B05..=0x2B07
+            | 0x2B1B..=0x2B1C
+            | 0x2B50 | 0x2B55
+            | 0x3030 | 0x303D
+            | 0x3297 | 0x3299
+            | 0xFE0F | 0x20E3
+        )
+    }
+    input.chars().filter(|c| !is_emoji(*c)).collect()
 }
 
 /// The counters a program makes with `std.metrics.count`, in several tables: a thread uses the one
@@ -316,18 +501,38 @@ pub(crate) fn want_vec(v: &Value) -> Result<Vec<Value>, RuntimeError> {
     }
 }
 
-/// The order of the values a `Map` key or a `sort_by_key` can hold. Other kinds cannot be compared.
+/// Float key order: `-0.0 == 0.0`, NaN sorts last, all other pairs by IEEE total order.
+fn float_key_cmp(a: f64, b: f64) -> std::cmp::Ordering {
+    if a == 0.0 && b == 0.0 {
+        return std::cmp::Ordering::Equal;
+    }
+    a.total_cmp(&b)
+}
+
+/// The order of the values a `sort_by_key` or `min_by`/`max_by` can hold. Nulls (`Option::None`)
+/// sort last; other kinds cannot be compared.
 fn value_cmp(a: &Value, b: &Value) -> Result<std::cmp::Ordering, RuntimeError> {
+    use std::cmp::Ordering;
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
-        (Value::Float(x), Value::Float(y)) => Ok(x.total_cmp(y)),
-        (Value::Int(x), Value::Float(y)) => Ok((*x as f64).total_cmp(y)),
-        (Value::Float(x), Value::Int(y)) => Ok(x.total_cmp(&(*y as f64))),
+        (Value::Float(x), Value::Float(y)) => Ok(float_key_cmp(*x, *y)),
+        (Value::Int(x), Value::Float(y)) => Ok(float_key_cmp(*x as f64, *y)),
+        (Value::Float(x), Value::Int(y)) => Ok(float_key_cmp(*x, *y as f64)),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        (Value::Enum(a), Value::Enum(b)) if a.name == "Option" && b.name == "Option" => {
+            match (a.fields.first(), b.fields.first()) {
+                (None, None) => Ok(Ordering::Equal),
+                (None, Some(_)) => Ok(Ordering::Greater),
+                (Some(_), None) => Ok(Ordering::Less),
+                (Some(x), Some(y)) => value_cmp(x, y),
+            }
+        }
+        (Value::Enum(a), _) if a.name == "Option" && a.variant == "None" => Ok(Ordering::Greater),
+        (_, Value::Enum(b)) if b.name == "Option" && b.variant == "None" => Ok(Ordering::Less),
         (Value::Enum(x), Value::Enum(y)) if x.name == y.name => Ok(x.index.cmp(&y.index)),
         _ => err(format!(
-            "cannot compare {} against {}: the key must be a number, text, bool or enum",
+            "cannot compare {} against {}: the key must be a number, text, bool, option or enum",
             a.type_name(),
             b.type_name()
         )),
@@ -342,6 +547,22 @@ fn list_index(v: &Value) -> Result<usize, RuntimeError> {
 /// `std.process.run`: the status and the two streams of another program. The child is polled so a
 /// timeout can kill it; without one this waits as long as the child runs.
 fn run_process(cmd: &str, args: &[Value], input: Option<&str>, timeout: Option<f64>) -> Res {
+    // Allowlist de ferramentas para `telvax serve` (#708): `TELVAX_TOOL_ALLOWLIST` lista
+    // os executáveis autorizados, separados por vírgula. Sem a variável, o comportamento
+    // anterior (capability `process`) permanece inalterado.
+    if let Ok(list) = std::env::var("TELVAX_TOOL_ALLOWLIST") {
+        let allowed: Vec<&str> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !allowed.contains(&cmd) {
+            return err(format!(
+                "tool `{cmd}` is not in TELVAX_TOOL_ALLOWLIST ({})",
+                allowed.join(", ")
+            ));
+        }
+    }
     let mut command = std::process::Command::new(cmd);
     for a in args {
         command.arg(&*want_str(a)?);
@@ -395,6 +616,89 @@ fn run_process(cmd: &str, args: &[Value], input: Option<&str>, timeout: Option<f
 /// `std.http.client.get(url, headers)`, `head`, `delete`, and `post(url, body, headers)`, `put`: the request goes out
 /// and the answer is an `HttpResponse`, whatever its status; only a request that did not get an answer (no
 /// connection, a timeout, a bad URL) is an `Err`.
+/// `std.http.client.get_batch(urls, headers?)`: bounded parallel GETs with an optional process-wide
+/// rate limit (`TELVAX_HTTP_RATE_LIMIT=max/window_seconds`, e.g. `60/60`). Returns one
+/// `Result[Text, Text]` per URL, in order.
+#[cfg(not(feature = "live"))]
+fn http_get_batch(_args: &[Value]) -> Res {
+    err("std.http.client is not available in this build (compiled without the `live` feature)")
+}
+
+#[cfg(feature = "live")]
+fn http_get_batch(args: &[Value]) -> Res {
+    let urls: Vec<String> = match &args[0] {
+        Value::Vec(v) => v
+            .snapshot()
+            .iter()
+            .map(|x| want_str(x).map(|s| s.to_string()))
+            .collect::<Result<_, _>>()?,
+        other => return err(format!("expected List[Text], found {}", other.type_name())),
+    };
+    let mut headers: Vec<(String, String)> = Vec::new();
+    if let Some(Value::Map(m)) = args.get(1) {
+        for (k, v) in m.entries() {
+            headers.push((k.json_key(), want_str(&v)?.to_string()));
+        }
+    }
+    let limiter = std::env::var("TELVAX_HTTP_RATE_LIMIT")
+        .ok()
+        .and_then(|spec| {
+            let (max, win) = spec.split_once('/')?;
+            Some(crate::value::rate_limiter_named(
+                "std.http.client",
+                max.trim().parse::<usize>().ok()?,
+                std::time::Duration::from_secs_f64(win.trim().parse::<f64>().ok()?),
+            ))
+        });
+    let concurrency = std::env::var("TELVAX_HTTP_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(16)
+        .clamp(1, 64);
+    let out = Arc::new(std::sync::Mutex::new(vec![
+        Value::Err(Box::new(Value::str(
+            "not run"
+        )));
+        urls.len()
+    ]));
+    std::thread::scope(|scope| {
+        let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (urls, headers, limiter, out) = (&urls, &headers, &limiter, &out);
+        for _ in 0..concurrency.min(urls.len()) {
+            let next = next.clone();
+            let out = out.clone();
+            scope.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(url) = urls.get(i) else { break };
+                    if let Some(l) = limiter {
+                        l.acquire();
+                    }
+                    let v = match crate::services::http_request("GET", url, headers, None) {
+                        Ok(reply) => {
+                            let resp = crate::value::HttpResponseVal {
+                                status: reply.status,
+                                headers: reply.headers,
+                                body: std::sync::Arc::new(reply.body),
+                            };
+                            Value::Ok(Box::new(Value::Native(Native::HttpResponse(Arc::new(
+                                resp,
+                            )))))
+                        }
+                        Err(e) => Value::Err(Box::new(Value::str(e))),
+                    };
+                    out.lock().unwrap_or_else(|e| e.into_inner())[i] = v;
+                }
+            });
+        }
+    });
+    let out = match Arc::try_unwrap(out) {
+        Ok(m) => m.into_inner().unwrap_or_else(|e| e.into_inner()),
+        Err(a) => a.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+    };
+    Ok(Value::Ok(Box::new(Value::vec(out))))
+}
+
 fn http_client(path: &str, args: &[Value]) -> Res {
     #[cfg(not(feature = "live"))]
     {
@@ -551,6 +855,26 @@ pub(crate) fn llm_method(
                 .collect::<Result<Vec<_>, _>>()?;
             with(&|c| c.options.stop = words.clone())
         }
+        "with_tools" => {
+            let schemas = want_vec(&args[0])?
+                .iter()
+                .map(|w| {
+                    let json = want_str(&w)?;
+                    serde_json::from_str::<serde_json::Value>(&json)
+                        .map_err(|e| RuntimeError::new(format!("invalid tool schema: {e}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            with(&|c| c.options.tools = schemas.clone())
+        }
+        "tool_choice" => {
+            let choice = want_str(&args[0])?.to_string();
+            with(&|c| c.options.tool_choice = Some(choice.clone()))
+        }
+        "response_format" => {
+            let format = serde_json::from_str::<serde_json::Value>(&want_str(&args[0])?)
+                .map_err(|e| RuntimeError::new(format!("invalid response_format: {e}")))?;
+            with(&|c| c.options.response_format = Some(format.clone()))
+        }
         "with_key" => {
             let key = want_str(&args[0])?.to_string();
             with(&|c| {
@@ -672,6 +996,7 @@ pub(crate) fn llm_method(
                             output_tokens: text.split_whitespace().count() as i64,
                             text,
                             stop_reason: "stop".into(),
+                            tool_calls: Vec::new(),
                         }),
                     }
                 }
@@ -863,15 +1188,66 @@ pub(crate) fn model_save_value(value: &Value, path: &str) -> Value {
 pub(crate) fn call_function(
     interp: &Interp,
     path: &str,
-    args: crate::value::Args,
+    mut args: crate::value::Args,
     result: &Ty,
 ) -> Res {
     interp.require(path)?;
     if path.starts_with("std::image::") {
         return crate::image::call(path, &args);
     }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::docker::") {
+        return crate::docker::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::terraform::") {
+        return crate::terraform::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::gcp::") {
+        return crate::gcp::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::infra::") {
+        return crate::infra::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::oidc::") {
+        return crate::oidc::call(path, &args);
+    }
+    #[cfg(feature = "live")]
+    if path.starts_with("std::db::sqlite::") {
+        return crate::sqlite::call(path, &args);
+    }
+    #[cfg(not(feature = "live"))]
+    if path.starts_with("std::gcp::") {
+        return err("std.gcp needs a build with the `live` feature");
+    }
+    #[cfg(not(feature = "live"))]
+    if path.starts_with("std::oidc::") {
+        #[cfg(not(feature = "live"))]
+        if path.starts_with("std::infra::") {
+            return err("std.infra needs a build with the `live` feature");
+        }
+        return err("std.oidc needs a build with the `live` feature");
+    }
+    if path.starts_with("std::ml::GBDT::") {
+        return crate::gbdt::call(path, &args, result);
+    }
     if path.starts_with("std::ml::") {
-        return crate::ml::call(path, &args);
+        return crate::ml::call(interp, path, &args);
+    }
+    if path.starts_with("std::autograd::") {
+        return crate::autograd::call(interp, path, &args, result);
+    }
+    if path.starts_with("std::optim::") {
+        return crate::optim_v2::call(interp, path, &args, result);
+    }
+    if path.starts_with("std::nn::") {
+        if path.ends_with("::SGD::new") || path.ends_with("::Adam::new") {
+            return crate::nn::new_opt(path, &args);
+        }
+        return crate::nn::call(path, &args, result);
     }
     if let Some(f) = path.strip_prefix("std::onnx::")
         && matches!(f, "ints" | "floats" | "from_tensor")
@@ -887,8 +1263,56 @@ pub(crate) fn call_function(
     if path.starts_with("std::vecstore::") {
         return crate::vecstore::call(interp, path, &args, result);
     }
+    if path == "std::tensor::from_table" {
+        return crate::table::to_tensor(&args[0]);
+    }
+    // Only reached on CPU-only builds: with `gpu` or `cuda`, `tensor::call` routes these to
+    // `device_tensor::call` first. Give a named error instead of "not implemented by the runtime".
+    #[cfg(not(any(feature = "gpu", feature = "cuda")))]
+    if path == "std::tensor::to_device" {
+        return err("std.tensor.to_device: no device backend compiled (enable `gpu` or `cuda`)");
+    }
+    #[cfg(not(any(feature = "gpu", feature = "cuda")))]
+    if path == "std::tensor::to_host" {
+        return match args.first() {
+            Some(v @ Value::Tensor(_)) => Ok(v.clone()),
+            Some(other) => err(format!(
+                "std.tensor.to_host: expected a Tensor or DeviceTensor, found {}",
+                other.type_name()
+            )),
+            None => err("std.tensor.to_host: expected 1 argument"),
+        };
+    }
     if path.starts_with("std::tensor::") {
-        return crate::tensor::call(path, &args, result, interp.quantization(), interp.device());
+        if path == "std::tensor::to_vec"
+            && args.len() == 1
+            && let crate::value::Value::Tensor(t) = &args[0]
+            && t.half.is_none()
+            && *t.dtype() == arrow::datatypes::DataType::Float64
+            && std::sync::Arc::strong_count(t) == 1
+            && std::sync::Arc::strong_count(&t.array) == 1
+            && let crate::value::Value::Tensor(t) =
+                std::mem::replace(&mut args[0], crate::value::Value::Unit)
+            && let Ok(t) = std::sync::Arc::try_unwrap(t)
+        {
+            return Ok(crate::value::Value::f64_vec(t.into_f64_vec()));
+        }
+        if path == "std::tensor::standardize"
+            && !args.is_empty()
+            && let Some(r) =
+                crate::vec_kernel::try_standardize_rows(&args[0], args.get(1), args.get(2))
+        {
+            return r;
+        }
+        let out = crate::tensor::call(
+            path,
+            &mut args,
+            result,
+            interp.quantization(),
+            interp.device(),
+        )?;
+        crate::autograd::record(&interp.autograd, path, &args, &out)?;
+        return Ok(out);
     }
     if path.starts_with("std::table::") {
         return crate::table::call(interp, path, &args, result);
@@ -1124,7 +1548,10 @@ pub(crate) fn call_function(
                     .map(|p| portable(p.to_string_lossy().into_owned())),
             ))
         }
-        "std::http::client::get"
+        "std::http::client::get_batch" | "std::http::get_batch" => http_get_batch(&args),
+        "std::http::get"
+        | "std::http::post"
+        | "std::http::client::get"
         | "std::http::client::head"
         | "std::http::client::delete"
         | "std::http::client::post"
@@ -1145,6 +1572,9 @@ pub(crate) fn call_function(
             })
         }
         "std::bytes::from_text" => Ok(bytes_value(want_str(&args[0])?.as_bytes().to_vec())),
+        "std::bytes::from_floats" => Ok(bytes_value(
+            crate::bytes::from_floats(&args[0]).map_err(RuntimeError::new)?,
+        )),
         "std::encoding::hex" => Ok(Value::str(crate::bytes::hex_encode(&want_bytes(&args[0])?))),
         "std::encoding::base64" => Ok(Value::str(crate::bytes::base64_encode(&want_bytes(
             &args[0],
@@ -1164,6 +1594,41 @@ pub(crate) fn call_function(
             &want_bytes(&args[0])?,
             &want_bytes(&args[1])?,
         ))),
+        #[cfg(feature = "live")]
+        "std::crypto::rsa_sign_jwt" => {
+            let result = (|| -> Result<String, String> {
+                use base64::Engine;
+                use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+                let pem = want_str(&args[0]).map_err(|e| e.to_string())?;
+                let header = want_str(&args[1]).map_err(|e| e.to_string())?;
+                let claims = want_str(&args[2]).map_err(|e| e.to_string())?;
+                let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+                let der = base64::engine::general_purpose::STANDARD
+                    .decode(body)
+                    .map_err(|e| format!("invalid private_key PEM: {e}"))?;
+                let key = RsaKeyPair::from_pkcs8(&der)
+                    .map_err(|e| format!("invalid RSA private key: {e}"))?;
+                let enc =
+                    |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s.as_bytes());
+                let signing_input = format!("{}.{}", enc(&header), enc(&claims));
+                let mut sig = vec![0u8; key.public().modulus_len()];
+                key.sign(
+                    &RSA_PKCS1_SHA256,
+                    &ring::rand::SystemRandom::new(),
+                    signing_input.as_bytes(),
+                    &mut sig,
+                )
+                .map_err(|_| "cannot sign the JWT".to_string())?;
+                Ok(format!(
+                    "{signing_input}.{}",
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&sig)
+                ))
+            })();
+            Ok(match result {
+                Ok(jwt) => Value::Ok(Box::new(Value::str(jwt))),
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
         "std::fs::create_dir" => {
             let path = want_str(&args[0])?;
             Ok(match std::fs::create_dir_all(&*path) {
@@ -1247,6 +1712,10 @@ pub(crate) fn call_function(
             }
             Ok(Value::Unit)
         }
+        "std::metrics::auc"
+        | "std::metrics::rank_sum"
+        | "std::metrics::f1"
+        | "std::metrics::log_loss" => crate::metrics::call(path, &args),
         "std::metrics::count" => {
             let name = want_str(&args[0])?;
             let (labels, by) = match (args.get(1), args.get(2)) {
@@ -1474,16 +1943,12 @@ pub(crate) fn call_function(
         "std::frame::to_json" => {
             let t = want_frame(&args[0])?;
             let path = want_str(&args[1])?;
-            let json = crate::table::frame_summary(t);
-            let text = serde_json::to_string_pretty(&json)
-                .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))?;
-            std::fs::write(&*path, text)
-                .map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
+            crate::native_table::frame_to_json(t, &path)?;
             Ok(Value::Unit)
         }
         "std::frame::columns" => Ok(Value::vec(
             want_frame(&args[0])?
-                .batch
+                .batch()?
                 .schema()
                 .fields()
                 .iter()
@@ -1492,13 +1957,54 @@ pub(crate) fn call_function(
         )),
         "std::frame::read_csv" => {
             let path = want_str(&args[0])?;
-            Ok(match crate::table::frame_read_csv(&path) {
-                Ok(batch) => Value::Ok(Box::new(Value::Frame(Arc::new(crate::value::TableVal {
-                    schema: String::new(),
-                    batch,
-                })))),
-                Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
-            })
+            let columns = if args.len() > 1 {
+                let mut names = Vec::new();
+                for v in want_vec(&args[1])? {
+                    names.push(want_str(&v)?.to_string());
+                }
+                Some(names)
+            } else {
+                None
+            };
+            Ok(
+                match crate::table::frame_read_csv(&path, columns.as_deref()) {
+                    Ok(batch) => Value::Ok(Box::new(Value::Frame(Arc::new(
+                        crate::value::TableVal::new(String::new(), batch),
+                    )))),
+                    Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
+                },
+            )
+        }
+        "std::frame::from_image_dir" => {
+            let path = want_str(&args[0])?;
+            let classes = if args.len() > 1 {
+                let mut names = Vec::new();
+                for v in want_vec(&args[1])? {
+                    names.push(want_str(&v)?.to_string());
+                }
+                Some(names)
+            } else {
+                None
+            };
+            let limit = if args.len() > 2 {
+                let n = want_i64(&args[2])?;
+                if n < 0 {
+                    return Ok(Value::Err(Box::new(Value::str(
+                        "std.frame.from_image_dir: limit is 0 for all files or a positive number per class",
+                    ))));
+                }
+                n as usize
+            } else {
+                0
+            };
+            Ok(
+                match crate::table::frame_from_image_dir(&path, classes.as_deref(), limit) {
+                    Ok(batch) => Value::Ok(Box::new(Value::Frame(Arc::new(
+                        crate::value::TableVal::new(String::new(), batch),
+                    )))),
+                    Err(e) => Value::Err(Box::new(Value::str(e.to_string()))),
+                },
+            )
         }
         "std::frame::rows" => {
             let t = want_frame(&args[0])?;
@@ -1516,7 +2022,7 @@ pub(crate) fn call_function(
         "std::frame::column" => {
             let t = want_frame(&args[0])?;
             let name = want_str(&args[1])?;
-            let schema = t.batch.schema();
+            let schema = t.batch()?.schema();
             let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
             let Some(idx) = names.iter().position(|n| *n == &*name) else {
                 return Err(RuntimeError::new(format!(
@@ -1579,6 +2085,165 @@ pub(crate) fn call_function(
                 Err(e) => Value::Err(Box::new(Value::str(e))),
             })
         }
+        "std::model::load_safetensors" => {
+            let path = want_str(&args[0])?;
+            Ok(match crate::safetensors_hf::load_safetensors(&path) {
+                Ok(tensors) => {
+                    Value::Ok(Box::new(crate::safetensors_hf::tensor_map_value(&tensors)))
+                }
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::model::load_sharded" => {
+            let dir = want_str(&args[0])?;
+            Ok(match crate::safetensors_hf::load_sharded(&dir) {
+                Ok(tensors) => {
+                    Value::Ok(Box::new(crate::safetensors_hf::tensor_map_value(&tensors)))
+                }
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::transformer::load" => {
+            let dir = want_str(&args[0])?;
+            let strict = match args.get(1) {
+                Some(v) => want_bool(v)?,
+                None => false,
+            };
+            Ok(match crate::transformer::load_from_dir(&dir, strict) {
+                Ok(m) => Value::Ok(Box::new(Value::Native(Native::CausalLM(Arc::new(m))))),
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::transformer::KVCache::new" => {
+            let config = match &args[0] {
+                Value::Native(Native::TransformerConfig(c)) => Arc::clone(c),
+                other => {
+                    return err(format!(
+                        "KVCache.new: config must be a Config, found {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let batch = want_usize(&args[1])? as usize;
+            let max_len = want_usize(&args[2])? as usize;
+            let dtype = want_str(&args[3])?;
+            Ok(
+                match crate::transformer::KVCache::new((*config).clone(), batch, max_len, &dtype) {
+                    Ok(c) => Value::Native(Native::KVCache(Arc::new(c))),
+                    Err(e) => return err(e),
+                },
+            )
+        }
+        "std::transformer::forward" => crate::transformer::forward(&args),
+        "std::transformer::generate" => crate::transformer::generate(&args),
+        "std::transformer::Config::from_file" => {
+            let path = want_str(&args[0])?;
+            Ok(match crate::transformer::Config::from_file(&path) {
+                Ok(c) => Value::Ok(Box::new(Value::Native(Native::TransformerConfig(
+                    Arc::new(c),
+                )))),
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        // ---- RFC 0053 (LoRA / QLoRA / SFT data) and RFC 0054 (checkpoints / eval) ----
+        "std::quantization::quantize_nf4" => crate::quantization::quantize_nf4_value(&args),
+        "std::quantization::dequantize_nf4" => crate::quantization::dequantize_nf4_value(&args),
+        "std::quantization::quantized_matmul" => crate::quantization::quantized_matmul_value(&args),
+        "std::quantization::quantize_model_nf4" => {
+            let Value::Native(Native::CausalLM(m)) = &args[0] else {
+                return err("std.quantization.quantize_model_nf4: expected CausalLM");
+            };
+            let dtype = match args.get(1) {
+                None => "bf16".to_string(),
+                Some(Value::Str(s)) => s.to_string(),
+                _ => return err("std.quantization.quantize_model_nf4: compute_dtype must be Text"),
+            };
+            let block = match args.get(2) {
+                None => 64,
+                Some(Value::Int(n)) if *n > 0 => *n as usize,
+                _ => {
+                    return err(
+                        "std.quantization.quantize_model_nf4: block_size must be positive Int",
+                    );
+                }
+            };
+            let dq = match args.get(3) {
+                None => true,
+                Some(Value::Bool(b)) => *b,
+                _ => return err("std.quantization.quantize_model_nf4: double_quant must be Bool"),
+            };
+            Ok(
+                match crate::transformer::quantize_model_nf4(m, &dtype, block, dq) {
+                    Ok(q) => Value::Ok(Box::new(Value::Native(Native::CausalLM(Arc::new(q))))),
+                    Err(e) => Value::Err(Box::new(Value::str(e))),
+                },
+            )
+        }
+        "std::lora::Options::new" => crate::lora::options_new(&args),
+        "std::lora::wrap" => Ok(match crate::lora::wrap_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::params" => crate::lora::params_value(&args),
+        "std::lora::set_eval" => crate::lora::set_eval_value(&args),
+        "std::lora::merge" => Ok(match crate::lora::merge_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::unmerge" => Ok(match crate::lora::unmerge_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::merged_model" => Ok(match crate::lora::merged_model_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::lora::save_adapter" | "std::lora::load_adapter" | "std::lora::save_merged" => {
+            let dir = want_str(&args[1])?;
+            let m = crate::lora::want_lora(&args[0])?;
+            let res = match path {
+                "std::lora::save_adapter" => {
+                    crate::lora::save_adapter(&m.read().unwrap_or_else(|e| e.into_inner()), &dir)
+                        .map(|_| Value::Unit)
+                }
+                "std::lora::load_adapter" => crate::lora::load_adapter(
+                    &mut m.write().unwrap_or_else(|e| e.into_inner()),
+                    &dir,
+                )
+                .map(|_| Value::Unit),
+                _ => crate::lora::save_merged(&m.read().unwrap_or_else(|e| e.into_inner()), &dir)
+                    .map(|_| Value::Unit),
+            };
+            Ok(match res {
+                Ok(v) => Value::Ok(Box::new(v)),
+                Err(e) => Value::Err(Box::new(Value::str(e))),
+            })
+        }
+        "std::lora::sft_loss" => crate::lora::sft_loss_value(&args),
+        "std::lora::Trainer::new" => crate::lora::trainer_new(&args),
+        "std::lora::train_step" => Ok(match crate::lora::train_step_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::optim::AdamW::new" => crate::optim::adamw_new(&args),
+        "std::optim::CosineSchedule::new" => crate::optim::cosine_schedule_new(&args),
+        "std::optim::accumulate" => crate::optim::accumulate_new(&args),
+        "std::data::load_jsonl" => crate::data::load_jsonl_value(&args),
+        "std::data::load_parquet" => crate::data::load_parquet_value(&args),
+        "std::data::encode_sft" => crate::data::encode_sft_value(&args),
+        "std::data::batches" => crate::data::batches_value(&args),
+        "std::checkpoint::State::new" => crate::checkpoint::state_new(&args),
+        "std::checkpoint::save" => Ok(match crate::checkpoint::save_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::checkpoint::load" => Ok(match crate::checkpoint::load_value(&args) {
+            Ok(v) => Value::Ok(Box::new(v)),
+            Err(e) => Value::Err(Box::new(Value::str(e.message))),
+        }),
+        "std::eval::perplexity" => crate::eval::perplexity_value(&args),
+        "std::eval::exact_match" => crate::eval::exact_match_value(&args),
+        "std::eval::latency" => crate::eval::latency_value(&args),
         "std::json::parse" => {
             let Ty::Result(target, _) = result else {
                 return err("`std.json.parse` needs its result type");
@@ -1632,31 +2297,50 @@ pub(crate) fn call_function(
                     .collect::<String>(),
             ))
         }
+        "std::text::unescape_html" => Ok(Value::str(unescape_html(&want_str(&args[0])?))),
+        "std::text::remove_emoji" => Ok(Value::str(remove_emoji(&want_str(&args[0])?))),
         "std::text::matches" => {
             let re = pattern(&want_str(&args[1])?)?;
-            Ok(Value::Bool(re.is_match(&want_str(&args[0])?)))
+            let hit = re
+                .is_match(&want_str(&args[0])?)
+                .map_err(|e| RuntimeError::new(format!("regex execution failed: {e}")))?;
+            Ok(Value::Bool(hit))
         }
         "std::text::find" => {
             let re = pattern(&want_str(&args[1])?)?;
             let text = want_str(&args[0])?;
-            Ok(re
+            let found = re
                 .find(&text)
-                .map_or_else(Value::none, |m| Value::some(Value::str(m.as_str()))))
+                .map_err(|e| RuntimeError::new(format!("regex execution failed: {e}")))?;
+            Ok(found.map_or_else(Value::none, |m| Value::some(Value::str(m))))
         }
         "std::text::find_all" => {
             let re = pattern(&want_str(&args[1])?)?;
             let text = want_str(&args[0])?;
-            Ok(Value::vec(
-                re.find_iter(&text)
-                    .map(|m| Value::str(m.as_str()))
-                    .collect(),
-            ))
+            let found = re
+                .find_all(&text)
+                .map_err(|e| RuntimeError::new(format!("regex execution failed: {e}")))?;
+            Ok(Value::vec(found.into_iter().map(Value::str).collect()))
         }
         "std::text::replace_all" => {
             let re = pattern(&want_str(&args[1])?)?;
             let text = want_str(&args[0])?;
-            Ok(Value::str(
-                re.replace_all(&text, &*want_str(&args[2])?).into_owned(),
+            let repl = replacement_py_to_rust(&want_str(&args[2])?);
+            let out = re
+                .replace_all(&text, repl.as_str())
+                .map_err(|e| RuntimeError::new(format!("regex execution failed: {e}")))?;
+            Ok(Value::str(out))
+        }
+        "std::text::to_int" => {
+            let text = want_str(&args[0])?;
+            Ok(Value::option(
+                text.trim().parse::<i64>().ok().map(Value::Int),
+            ))
+        }
+        "std::text::to_float" => {
+            let text = want_str(&args[0])?;
+            Ok(Value::option(
+                text.trim().parse::<f64>().ok().map(Value::Float),
             ))
         }
         "std::text::remove_chars" => {
@@ -1688,6 +2372,10 @@ pub(crate) fn call_function(
             ))
         }
         "std::iter::map" => {
+            let f = args[1].clone();
+            if let Some(res) = crate::vec_kernel::try_map(interp, &mut args[0], &f) {
+                return res;
+            }
             let items = want_vec(&args[0])?;
             let out = items
                 .iter()
@@ -1813,6 +2501,86 @@ pub(crate) fn call_function(
                 }
             }
         }
+        "std::rate::limit_global" => {
+            let name = want_str(&args[0])?;
+            let max = want_i64(&args[1])?;
+            let window = match &args[2] {
+                Value::Int(n) => *n as f64,
+                Value::Float(x) => *x,
+                other => {
+                    return err(format!(
+                        "expected window seconds, found {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            if max <= 0 || window <= 0.0 || !window.is_finite() {
+                return err("std.rate.limit_global: `max` and `window_seconds` must be above 0");
+            }
+            Ok(Value::Native(Native::RateLimiter(
+                crate::value::rate_limiter_named(
+                    &name,
+                    usize::try_from(max).unwrap_or(usize::MAX),
+                    std::time::Duration::from_secs_f64(window.min(31_536_000_000.0)),
+                ),
+            )))
+        }
+        "std::time::sleep_until" => {
+            let target = match &args[0] {
+                Value::Int(n) => *n as f64,
+                Value::Float(x) => *x,
+                other => {
+                    return err(format!(
+                        "expected epoch seconds, found {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64();
+            if target > now {
+                std::thread::sleep(std::time::Duration::from_secs_f64(target - now));
+            }
+            Ok(Value::Unit)
+        }
+        "std::rate::new" => {
+            let max = want_i64(&args[0])?;
+            let window = match &args[1] {
+                Value::Int(n) => *n as f64,
+                Value::Float(x) => *x,
+                other => {
+                    return err(format!(
+                        "expected the window in seconds, found {}",
+                        other.type_name()
+                    ));
+                }
+            };
+            if max <= 0 || window <= 0.0 || !window.is_finite() {
+                return err("std.rate.new: `max` and `window_seconds` must be above 0");
+            }
+            Ok(Value::Native(Native::RateLimiter(Arc::new(
+                crate::value::RateLimiterVal::new(
+                    usize::try_from(max).unwrap_or(usize::MAX),
+                    std::time::Duration::from_secs_f64(window.min(31_536_000_000.0)),
+                ),
+            ))))
+        }
+        "std::rate::acquire" | "std::rate::available" => {
+            let Value::Native(Native::RateLimiter(l)) = &args[0] else {
+                return err(format!(
+                    "expected a RateLimiter from `std.rate.new`, found {}",
+                    args[0].type_name()
+                ));
+            };
+            if path == "std::rate::acquire" {
+                l.acquire();
+                Ok(Value::Unit)
+            } else {
+                Ok(Value::Int(l.available() as i64))
+            }
+        }
         "std::cache::new" => {
             let max = want_i64(&args[0])?;
             let ttl = match &args[1] {
@@ -1929,9 +2697,60 @@ pub(crate) fn call_function(
             }
             Ok(Value::Native(Native::Duration(seconds)))
         }
-        "std::time::add" => Ok(Value::Float(
-            time_seconds(&args[0])? + want_duration(&args[1])?,
-        )),
+        "std::time::add" | "std::time::sub" => {
+            let sign = if path == "std::time::sub" { -1.0 } else { 1.0 };
+            let delta = want_duration(&args[1])? * sign;
+            if !delta.is_finite() {
+                return err("std.time: the shifted time is out of range");
+            }
+            let micros = (delta * 1e6).round();
+            if !micros.is_finite() || micros.abs() > i64::MAX as f64 / 1000.0 {
+                return err("std.time: the shifted time is out of range");
+            }
+            let whole = micros as i64;
+            let shift = chrono::Duration::new(
+                whole.div_euclid(1_000_000),
+                whole.rem_euclid(1_000_000) as u32 * 1_000,
+            )
+            .ok_or_else(|| RuntimeError::new("std.time: the shifted time is out of range"))?;
+            match &args[0] {
+                Value::Str(s) if s.len() == 10 => {
+                    let date = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                        .map_err(|e| RuntimeError::new(format!("`{s}` is not a Date: {e}")))?;
+                    let next = date
+                        .and_hms_opt(0, 0, 0)
+                        .expect("midnight is a time of day")
+                        .and_utc()
+                        .checked_add_signed(shift)
+                        .ok_or_else(|| RuntimeError::new("this date is out of range"))?;
+                    Ok(Value::str(next.format("%Y-%m-%d").to_string()))
+                }
+                Value::Str(s) => {
+                    let micros = crate::table::parse_timestamp(s)?;
+                    let next = chrono::DateTime::from_timestamp_micros(micros)
+                        .ok_or_else(|| RuntimeError::new("this time is out of range"))?
+                        .checked_add_signed(shift)
+                        .ok_or_else(|| RuntimeError::new("this time is out of range"))?;
+                    Ok(Value::str(
+                        next.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                    ))
+                }
+                other => Ok(Value::Float(want_f64(other)? + delta)),
+            }
+        }
+        "std::time::duration_add" | "std::time::duration_sub" => {
+            let a = want_duration(&args[0])?;
+            let b = want_duration(&args[1])?;
+            let seconds = if path == "std::time::duration_sub" {
+                a - b
+            } else {
+                a + b
+            };
+            if !seconds.is_finite() {
+                return err("std.time: the combined duration is out of range");
+            }
+            Ok(Value::Native(Native::Duration(seconds)))
+        }
         "std::time::zone_offset" => {
             let tz = time_zone(&want_str(&args[1])?)?;
             let t = time_seconds(&args[0])?;
@@ -2011,6 +2830,12 @@ pub(crate) fn call_function(
             Ok(Value::vec(items[from..to].to_vec()))
         }
         "std::iter::concat" => {
+            if let (Value::Vec(a), Value::Vec(b)) = (&args[0], &args[1]) {
+                let rhs = b.snapshot();
+                if crate::value::VecVal::try_append_in_place(a, &rhs) {
+                    return Ok(Value::Vec(a.clone()));
+                }
+            }
             let mut items = want_vec(&args[0])?;
             items.extend(want_vec(&args[1])?);
             Ok(Value::vec(items))
@@ -2021,7 +2846,7 @@ pub(crate) fn call_function(
                 [start, end] => (want_i64(start)?, want_i64(end)?),
                 _ => return err("`range` takes one or two integers"),
             };
-            Ok(Value::vec((start..end).map(Value::Int).collect()))
+            Ok(Value::i64_range(start, end))
         }
         // `len(x)` works on every kind of collection, whatever the declared type.
         "std::iter::len" => {
@@ -2032,6 +2857,7 @@ pub(crate) fn call_function(
                 Value::Set(s) => s.len(),
                 Value::Tuple(items) => items.len(),
                 Value::Table(t) => t.rows(),
+                Value::LazyTable(t) => crate::table::lazy_len(interp, t)?,
                 Value::Tensor(t) => t.shape.iter().product::<usize>(),
                 Value::Struct(s) => s.fields.len(),
                 Value::Enum(e) => e.fields.len(),
@@ -2051,7 +2877,19 @@ pub(crate) fn call_function(
             }
             Ok(Value::str(want_str(&args[0])?.repeat(n as usize)))
         }
-        "std::text::to_text" => Ok(Value::str(args[0].to_string())),
+        "std::text::to_text" => Ok(match &args[0] {
+            // The common case for `str(number)` when assembling reports: avoid the general
+            // `show` writer and the `TypeEnv` it needs, while keeping identical output.
+            Value::Str(s) => Value::Str(s.clone()),
+            Value::Float(x) => {
+                let mut s = String::with_capacity(24);
+                crate::show::write_float(&mut s, *x);
+                Value::str(s)
+            }
+            Value::Int(i) => Value::str(i.to_string()),
+            Value::Bool(b) => Value::str(if *b { "True" } else { "False" }),
+            other => Value::str(other.to_string()),
+        }),
         "std::text::format" => Ok(Value::str(format_value(
             &args[0],
             &args[0].to_string(),
@@ -2124,6 +2962,10 @@ pub(crate) fn call_function(
         "std::math::floor" => Ok(Value::Float(want_f64(&args[0])?.floor())),
         "std::math::ceil" => Ok(Value::Float(want_f64(&args[0])?.ceil())),
         "std::math::round" => Ok(Value::Float(want_f64(&args[0])?.round())),
+        "std::math::round_to" => Ok(Value::Float(crate::bytes::round_decimals(
+            want_f64(&args[0])?,
+            want_i64(&args[1])?,
+        ))),
         "std::math::to_float" => Ok(Value::Float(want_f64(&args[0])?)),
         "std::math::to_int" => match &args[0] {
             Value::Int(i) => Ok(Value::Int(*i)),
@@ -2344,17 +3186,20 @@ pub(crate) fn call_function(
                 .collect(),
         )),
         "std::iter::sum" => {
+            if let Some(res) = crate::vec_kernel::try_sum(&args[0]) {
+                return res;
+            }
             let items = want_vec(&args[0])?;
             if items.iter().any(|v| matches!(v, Value::Float(_))) {
-                let mut total = 0.0;
+                let mut xs = Vec::with_capacity(items.len());
                 for v in items.iter() {
                     match v {
-                        Value::Float(x) => total += x,
-                        Value::Int(i) => total += *i as f64,
+                        Value::Float(x) => xs.push(*x),
+                        Value::Int(i) => xs.push(*i as f64),
                         other => return err(format!("cannot sum {}", other.type_name())),
                     }
                 }
-                Ok(Value::Float(total))
+                Ok(Value::Float(crate::accum::pairwise_sum(&xs)))
             } else {
                 let mut total: i64 = 0;
                 for v in items.iter() {
@@ -2440,6 +3285,20 @@ pub(crate) fn call_function(
             }
             Ok(Value::Unit)
         }
+        "std::iter::compact" => {
+            let mut out: Vec<Value> = Vec::new();
+            for item in want_vec(&args[0])? {
+                if let Value::Enum(e) = &item
+                    && e.name == "Option"
+                    && e.variant == "Some"
+                {
+                    if let Some(v) = e.fields.first() {
+                        out.push(v.clone());
+                    }
+                }
+            }
+            Ok(Value::vec(out))
+        }
         "std::iter::unique" => {
             let mut out: Vec<Value> = Vec::new();
             for item in want_vec(&args[0])? {
@@ -2450,6 +3309,10 @@ pub(crate) fn call_function(
             Ok(Value::vec(out))
         }
         "std::iter::flat_map" => {
+            let f = args[1].clone();
+            if let Some(res) = crate::vec_kernel::try_flat_map(interp, &mut args[0], &f) {
+                return res;
+            }
             let mut out: Vec<Value> = Vec::new();
             for item in want_vec(&args[0])? {
                 out.extend(want_vec(&interp.apply(&args[1], vec![item])?)?);
@@ -2475,13 +3338,37 @@ pub(crate) fn call_function(
             let Value::Vec(v) = &args[0] else {
                 return err("`sort_by` needs a List");
             };
+            if let Some(plan) = crate::sort_native::comparator_plan(&args[1]) {
+                // Native comparator fast path: extract each key once, then use Rust's stable sort.
+                let mut keyed = Vec::with_capacity(v.len());
+                for (i, item) in want_vec(&args[0])?.into_iter().enumerate() {
+                    keyed.push((crate::sort_native::eval_key(&plan.key, &item)?, item, i));
+                }
+                let mut failure = None;
+                keyed.sort_by(|a, b| {
+                    value_cmp(&a.0, &b.0)
+                        .map(|o| if plan.ascending { o } else { o.reverse() })
+                        .unwrap_or_else(|e| {
+                            failure.get_or_insert(e);
+                            std::cmp::Ordering::Equal
+                        })
+                        .then_with(|| a.2.cmp(&b.2))
+                });
+                if let Some(e) = failure {
+                    return Err(e);
+                }
+                v.set_all(keyed.into_iter().map(|(_, item, _)| item).collect());
+                return Ok(Value::Unit);
+            }
             let mut items = v.snapshot();
             // Insertion sort: a stable sort that can carry an error out of the closure.
             for i in 1..items.len() {
                 let mut j = i;
                 while j > 0 {
+                    // Ask whether `items[j]` comes before `items[j - 1]` so equal keys keep
+                    // their original order with a strict `<` comparator, as the docs promise.
                     let before = match interp
-                        .apply(&args[1], vec![items[j - 1].clone(), items[j].clone()])?
+                        .apply(&args[1], vec![items[j].clone(), items[j - 1].clone()])?
                     {
                         Value::Bool(b) => b,
                         other => {
@@ -2491,39 +3378,42 @@ pub(crate) fn call_function(
                             ));
                         }
                     };
-                    if before {
+                    if !before {
                         break;
                     }
                     items.swap(j - 1, j);
                     j -= 1;
                 }
             }
-            for (i, item) in items.into_iter().enumerate() {
-                v.set(i, item);
-            }
+            v.set_all(items);
             Ok(Value::Unit)
         }
         "std::iter::sort_by_key" => {
             let Value::Vec(v) = &args[0] else {
                 return err("`sort_by_key` needs a List");
             };
-            let mut keyed = Vec::new();
-            for item in want_vec(&args[0])? {
-                keyed.push((interp.apply(&args[1], vec![item.clone()])?, item));
+            let plan = crate::sort_native::key_plan(&args[1]);
+            let mut keyed = Vec::with_capacity(v.len());
+            for (i, item) in want_vec(&args[0])?.into_iter().enumerate() {
+                let key = match &plan {
+                    Some(p) => crate::sort_native::eval_key(&p.expr, &item)?,
+                    None => interp.apply(&args[1], vec![item.clone()])?,
+                };
+                keyed.push((key, item, i));
             }
             let mut failure = None;
             keyed.sort_by(|a, b| {
-                value_cmp(&a.0, &b.0).unwrap_or_else(|e| {
-                    failure.get_or_insert(e);
-                    std::cmp::Ordering::Equal
-                })
+                value_cmp(&a.0, &b.0)
+                    .unwrap_or_else(|e| {
+                        failure.get_or_insert(e);
+                        std::cmp::Ordering::Equal
+                    })
+                    .then_with(|| a.2.cmp(&b.2))
             });
             if let Some(e) = failure {
                 return Err(e);
             }
-            for (i, (_, item)) in keyed.into_iter().enumerate() {
-                v.set(i, item);
-            }
+            v.set_all(keyed.into_iter().map(|(_, item, _)| item).collect());
             Ok(Value::Unit)
         }
         "std::iter::index_of" => {
@@ -3361,7 +4251,12 @@ fn want_set(v: &Value) -> Result<&Arc<crate::value::SetVal>, RuntimeError> {
 }
 
 /// `receiver.name(args)`. For vector-store query builders the piped query is `args[0]`.
-pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args) -> Res {
+pub(crate) fn call_method(
+    receiver: &Value,
+    name: &str,
+    args: crate::value::Args,
+    interp: Option<&Interp>,
+) -> Res {
     match receiver {
         Value::Str(s) => match name {
             "is_empty" => Ok(Value::Bool(s.is_empty())),
@@ -3497,6 +4392,19 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             "is_empty" => Ok(Value::Bool(t.rows() == 0)),
             _ => err(format!("Table has no method `{name}`")),
         },
+        Value::LazyTable(t) => match name {
+            "len" => Ok(Value::Int(crate::table::lazy_len(
+                interp.expect("a lazy table needs an interpreter to stream its rows"),
+                t,
+            )? as i64)),
+            "is_empty" => Ok(Value::Bool(
+                crate::table::lazy_len(
+                    interp.expect("a lazy table needs an interpreter to stream its rows"),
+                    t,
+                )? == 0,
+            )),
+            _ => err(format!("Table has no method `{name}`")),
+        },
         Value::Vec(v) => match name {
             "is_empty" => Ok(Value::Bool(v.is_empty())),
             "len" => Ok(Value::Int(v.len() as i64)),
@@ -3524,6 +4432,14 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             "reverse" => {
                 v.reverse();
                 Ok(Value::Unit)
+            }
+            // The checker desugars `xs.slice(a, b)` to `std.iter.slice(xs, a, b)`, but a direct
+            // method call can still reach here (dynamic values, hand-written HIR, other front
+            // ends). Dispatching it keeps the runtime in step with the checker's List methods.
+            "slice" => {
+                let items = v.snapshot();
+                let (from, to) = slice_bounds(items.len(), arg(&args, 0)?, arg(&args, 1)?)?;
+                Ok(Value::vec(items[from..to].to_vec()))
             }
             _ => err(format!("List has no method `{name}`")),
         },
@@ -3683,6 +4599,26 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             Ok(model_save_value(&args[0], &path))
         }
         Value::Native(Native::OnnxModel(m)) => crate::onnx::model_method(m, name, &args),
+        Value::Native(Native::CausalLM(m)) => crate::transformer::model_method(m, name, &args),
+        Value::Native(Native::KVCache(c)) => crate::transformer::cache_method(c, name, &args),
+        Value::Native(Native::TransformerConfig(c)) => {
+            crate::transformer::config_method(c, name, &args)
+        }
+        Value::Native(Native::QuantizedTensor(q)) => crate::quantization::method(q, name, &args),
+        Value::Native(Native::LoraOptions(o)) => match name {
+            "scale" => Ok(Value::Float(o.scale())),
+            "r" => Ok(Value::Int(o.r as i64)),
+            "alpha" => Ok(Value::Float(o.alpha)),
+            "dropout" => Ok(Value::Float(o.dropout)),
+            other => err(format!("Options has no method `{other}`")),
+        },
+        Value::Native(Native::LoRAModel(m)) => crate::lora::method(m, name, &args),
+        Value::Native(Native::LoraTrainer(t)) => crate::lora::trainer_method(t, name, &args),
+        Value::Native(Native::Dataset(d)) => crate::data::method(d, name, &args),
+        Value::Native(Native::EncodedDataset(d)) => crate::data::encoded_method(d, name, &args),
+        Value::Native(Native::Batch(b)) => crate::data::batch_method(b, name, &args),
+        Value::Native(Native::CheckpointState(st)) => crate::checkpoint::method(st, name, &args),
+        Value::Native(Native::LatencyReport(r)) => crate::eval::report_method(r, name, &args),
         Value::Native(Native::Tokenizer(t)) => crate::onnx::tokenizer_method(t, name, &args),
         Value::Native(Native::Encoding(e)) => crate::onnx::encoding_method(e, name, &args),
         Value::Native(Native::Duration(s)) => match name {
@@ -3711,7 +4647,47 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
         Value::Native(Native::Json(j)) => json_method(j, name, &args),
         Value::Native(Native::Scaler(s)) => crate::ml::scaler_method(s, name, &args),
         Value::Native(Native::LabelEncoder(e)) => crate::ml::encoder_method(e, name, &args),
-        Value::Native(Native::Features(f)) => crate::ml::features_method(f, name, &args),
+        Value::Native(Native::Features(f)) => crate::ml::features_method(
+            interp.expect("a Features method needs an interpreter"),
+            f,
+            name,
+            &args,
+        ),
+        Value::Native(Native::NnTape(_))
+        | Value::Native(Native::NnOptimizer(_))
+        | Value::Native(Native::NnGrad(_)) => crate::nn::method(receiver, name, &args),
+        Value::Native(Native::AutoTape(_))
+        | Value::Native(Native::AutoVar(_))
+        | Value::Native(Native::AutoGrad(_)) => crate::autograd::method(
+            interp.expect("autograd methods need an interpreter"),
+            receiver,
+            name,
+            &args,
+        ),
+        #[cfg(feature = "cuda")]
+        Value::Native(Native::CudaVar(_) | Native::CudaGrads(_)) => crate::autograd::method(
+            interp.expect("autograd methods need an interpreter"),
+            receiver,
+            name,
+            &args,
+        ),
+        Value::Native(Native::OptV2(_))
+        | Value::Native(Native::ScheduleV2(_))
+        | Value::Native(Native::AccumulatorV2(_))
+        | Value::Native(Native::StepReportV2(_)) => crate::optim_v2::method(
+            interp.expect("optim methods need an interpreter"),
+            receiver,
+            name,
+            &args,
+        ),
+        Value::Native(Native::Opt(_))
+        | Value::Native(Native::Schedule(_))
+        | Value::Native(Native::Accumulator(_))
+        | Value::Native(Native::StepReport(_)) => crate::optim::method(receiver, name, &args),
+        Value::Native(Native::Gbdt(_)) => return crate::gbdt::method(receiver, name, &args),
+        Value::Native(Native::LogisticSGDModel(_)) => {
+            return crate::sgd::method(receiver, name, &args);
+        }
         Value::Native(Native::Generator(g)) => match name {
             "int" => {
                 let (low, high) = (want_i64(&args[0])?, want_i64(&args[1])?);
@@ -3754,6 +4730,48 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
                 Ok(Value::vec(items))
             }
             _ => err(format!("Generator has no method `{name}`")),
+        },
+        Value::Native(Native::TaskHandle(h)) => match name {
+            "is_done" => Ok(Value::Bool(h.is_done())),
+            "cancel" => {
+                let was_running = !h.is_done();
+                h.request_cancel();
+                Ok(Value::Bool(was_running))
+            }
+            "wait" => {
+                let secs = match args.first() {
+                    None => f64::INFINITY,
+                    Some(Value::Int(n)) => *n as f64,
+                    Some(Value::Float(x)) => *x,
+                    Some(other) => {
+                        return err(format!(
+                            "TaskHandle.wait: timeout must be a number, found {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_secs_f64(secs.max(0.0).min(86_400.0));
+                while !h.is_done() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                if h.is_done() {
+                    Ok(Value::Ok(Box::new(Value::Unit)))
+                } else {
+                    Ok(Value::Err(Box::new(Value::str(
+                        "TaskHandle.wait timed out",
+                    ))))
+                }
+            }
+            _ => err(format!("TaskHandle has no method `{name}`")),
+        },
+        Value::Native(Native::RateLimiter(l)) => match name {
+            "acquire" => {
+                l.acquire();
+                Ok(Value::Unit)
+            }
+            "available" => Ok(Value::Int(l.available() as i64)),
+            _ => err(format!("`RateLimiter` has no method `{name}`")),
         },
         Value::Native(Native::Cache(cache)) => match name {
             "get" => Ok(Value::option(cache.get(&want_str(&args[0])?))),
@@ -3841,6 +4859,12 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
             "stop_reason" => Ok(Value::str(r.stop_reason.as_str())),
             "input_tokens" => Ok(Value::Int(r.input_tokens)),
             "output_tokens" => Ok(Value::Int(r.output_tokens)),
+            "tool_calls" => Ok(Value::vec(
+                r.tool_calls
+                    .iter()
+                    .map(|c| Value::str(c.to_string()))
+                    .collect(),
+            )),
             _ => err(format!("LlmReply has no method `{name}`")),
         },
         Value::Native(Native::LlmError(e)) => match name {
@@ -3851,6 +4875,17 @@ pub(crate) fn call_method(receiver: &Value, name: &str, args: crate::value::Args
                 .map_or_else(Value::none, |s| Value::some(Value::Float(s)))),
             _ => err(format!("LlmError has no method `{name}`")),
         },
+        #[cfg(feature = "live")]
+        Value::Native(Native::Sqlite(conn)) => {
+            let guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+            let sql = want_str(&args[0])?;
+            let params = &args[1..];
+            match name {
+                "execute" => crate::sqlite::execute(&guard, &sql, params),
+                "query" => crate::sqlite::query(&guard, &sql, params),
+                _ => err(format!("SqliteDb has no method `{name}`")),
+            }
+        }
         Value::Native(Native::Db(db)) => db_method(db, name, args.into_vec()),
         other => err(format!("{} has no method `{name}`", other.type_name())),
     }
@@ -4503,6 +5538,33 @@ fn json_method(j: &serde_json::Value, name: &str, args: &[Value]) -> Res {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn list_slice_method_uses_the_same_bounds_as_std_iter_slice() {
+        let xs = Value::vec(vec![
+            Value::Int(10),
+            Value::Int(20),
+            Value::Int(30),
+            Value::Int(40),
+        ]);
+        let got = super::call_method(
+            &xs,
+            "slice",
+            vec![Value::Int(1), Value::Int(3)].into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(got.to_json(), serde_json::json!([20, 30]));
+        // Negative indices count from the end, as in `std.iter.slice`.
+        let got = super::call_method(
+            &xs,
+            "slice",
+            vec![Value::Int(-2), Value::Int(-1)].into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(got.to_json(), serde_json::json!([30]));
+    }
+
+    #[test]
     fn a_log_line_in_a_request_has_its_trace_and_request_ids() {
         let mut outside = vec![("k".to_string(), "v".to_string())];
         add_trace_fields(&mut outside);
@@ -4737,5 +5799,35 @@ mod tests {
         .unwrap()
         .to_json();
         assert_eq!(e1, e2);
+    }
+    /// Float keys order finite values with `-0.0 == 0.0` and NaN last; Option keys sort nulls last.
+    #[test]
+    fn sort_key_order_handles_signed_zeros_nan_and_nulls() {
+        use std::cmp::Ordering;
+        assert_eq!(float_key_cmp(-0.0, 0.0), Ordering::Equal);
+        assert_eq!(float_key_cmp(0.0, -0.0), Ordering::Equal);
+        assert_eq!(float_key_cmp(-1.0, -0.0), Ordering::Less);
+        assert_eq!(float_key_cmp(f64::NAN, f64::INFINITY), Ordering::Greater);
+        assert_eq!(float_key_cmp(1.0, f64::NAN), Ordering::Less);
+        assert_eq!(
+            value_cmp(&Value::none(), &Value::Float(1.0)).unwrap(),
+            Ordering::Greater
+        );
+        assert_eq!(
+            value_cmp(&Value::Float(1.0), &Value::none()).unwrap(),
+            Ordering::Less
+        );
+        assert_eq!(
+            value_cmp(&Value::none(), &Value::none()).unwrap(),
+            Ordering::Equal
+        );
+        assert_eq!(
+            value_cmp(
+                &Value::some(Value::Float(1.0)),
+                &Value::some(Value::Float(2.0))
+            )
+            .unwrap(),
+            Ordering::Less
+        );
     }
 }

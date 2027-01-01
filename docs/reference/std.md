@@ -154,6 +154,38 @@ std.text.repeat(text: Text, n: Int) -> Text
 
 The text `n` times. A negative `n` is an error.
 
+#### `std.text.unescape_html`
+
+```text
+std.text.unescape_html(text: Text) -> Text
+```
+
+Decodes HTML entities (`&amp;`, `&lt;`, `&quot;`, numeric decimal/hex and common Latin-1 names), as `html.unescape` does for social-media comments.
+
+#### `std.text.remove_emoji`
+
+```text
+std.text.remove_emoji(text: Text) -> Text
+```
+
+Removes emoji codepoints and their variation selectors, ZWJ, skin-tone and keycap extensions from the text.
+
+#### `std.text.to_int`
+
+```text
+std.text.to_int(text: Text) -> Int?
+```
+
+Parses the trimmed text as a 64-bit integer, returning `None` when it is not a number.
+
+#### `std.text.to_float`
+
+```text
+std.text.to_float(text: Text) -> Float?
+```
+
+Parses the trimmed text as a floating-point number, returning `None` when it is not a number.
+
 ### `string`
 
 Deprecated: its functions are in `std.text` (`std.text.join`, `slice`, `repeat`). Edition 2027-preview removes it, and `telvax migrate` rewrites a program.
@@ -506,6 +538,14 @@ std.math.round(x) -> Float
 
 The nearest whole number, as a `Float`. Halves round away from zero.
 
+#### `std.math.round_to`
+
+```text
+std.math.round_to(x: Float, decimals: Int) -> Float
+```
+
+Rounds `x` to `decimals` decimal places with ties to even (NumPy's `np.round`), keeping `-0.0` and non-finite values. Use it before `std.bytes.from_floats` when hashing predictions rounded to 9 decimals.
+
 #### `std.math.to_float`
 
 ```text
@@ -710,7 +750,7 @@ Pairs the items of two lists. It stops at the end of the shorter one.
 std.iter.sum(items: List[N]) -> N
 ```
 
-The sum of a list of numbers: 0 for an empty list, a `Float` if any item is one. An `Int` overflow is an error.
+The sum of a list of numbers: 0 for an empty list, a `Float` if any item is one. Float sums use the deterministic pairwise f64 accumulation contract of RFC 0050 (#635): contiguous blocks of 128 summed left-to-right, then pairwise-combined block totals. An `Int` overflow is an error.
 
 #### `std.iter.min`
 
@@ -785,6 +825,14 @@ std.iter.push_all(items: List[T], other: List[T])
 
 The same as `std.iter.append`.
 
+#### `std.iter.compact`
+
+```text
+std.iter.compact(xs: List[T?]) -> List[T]
+```
+
+The `Some` values of a list of optional values, in order, unwrapped. Use it on a nullable column of a table read from CSV or Parquet before calling numeric methods such as `mean`.
+
 #### `std.iter.unique`
 
 ```text
@@ -815,7 +863,7 @@ Groups the items by `f(item)`: each key maps to the items that produced it, in o
 std.iter.sort_by(items: List[T], before: (T, T) -> Bool)
 ```
 
-Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is stable, and ties keep the original order.
+Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is stable, and ties keep the original order. Simple comparisons (field paths compared with `<`, `<=`, `>`, `>=`) run through a native Rust comparator with keys extracted once per item; other predicates fall back to the interpreted comparator.
 
 #### `std.iter.sort_by_key`
 
@@ -823,7 +871,7 @@ Sorts in place; `before(a, b)` is true when `a` comes before `b`. The sort is st
 std.iter.sort_by_key(items: List[T], f: (T) -> K)
 ```
 
-Sorts in place by `f(item)`, with the natural order of numbers, text, booleans and enum variants. The sort is stable.
+Sorts in place by `f(item)`, with the natural order of numbers (including `Float`), text, booleans and enum variants; nullable keys sort last. Floats use `-0.0 == 0.0` with NaN last. The sort is stable, with ties broken by input index, and simple key functions (field access, arithmetic, `int`) are evaluated natively without an interpreter callback per item.
 
 #### `std.iter.index_of`
 
@@ -1138,13 +1186,61 @@ std.tensor.to_vec(t: Tensor[T, dims]) -> List[T]
 
 The elements, row by row, as a list.
 
+#### `std.tensor.to_f16`
+
+```text
+std.tensor.to_f16(t: Tensor) -> Tensor[f16, dims]
+```
+
+Converts a float tensor to packed IEEE 754 binary16 storage, rounding to nearest, ties to even (RFC 0048). Overflow gives infinity, underflow gives subnormals or signed zero. No language-level f16 scalar exists.
+
+#### `std.tensor.to_bf16`
+
+```text
+std.tensor.to_bf16(t: Tensor) -> Tensor[bf16, dims]
+```
+
+Converts a float tensor to packed bfloat16 storage, rounding to nearest, ties to even (RFC 0048). Half-precision arithmetic converts to f32 and rounds once on storage.
+
+#### `std.tensor.to_f32`
+
+```text
+std.tensor.to_f32(t: Tensor) -> Tensor[f32, dims]
+```
+
+Widens a float tensor to `f32` with the same shape. f16 and bf16 to f32 is exact (RFC 0048).
+
+#### `std.tensor.to_f64`
+
+```text
+std.tensor.to_f64(t: Tensor) -> Tensor[Float, dims]
+```
+
+Widens a float tensor to `f64` with the same shape. f16 and bf16 to f64 is exact (RFC 0048).
+
+#### `std.tensor.to_device`
+
+```text
+std.tensor.to_device(t: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Copies an f32 tensor to the GPU once and keeps it there. Later `std.tensor` calls with this result run their kernels on the device buffer; no operand or intermediate is copied back to the host. Needs a build with the `gpu` feature (#592).
+
+#### `std.tensor.to_host`
+
+```text
+std.tensor.to_host(t: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+The one explicit device-to-host copy of a tensor made by `to_device`. Pass a device tensor to any other API (a model, a table, JSON) only after this call: there is no implicit copy.
+
 #### `std.tensor.add`
 
 ```text
 std.tensor.add(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise sum. The two shapes and element types must agree.
+Element-wise sum with NumPy-style right-aligned broadcasting and RFC 0048 dtype promotion (f16 + bf16 -> f32; half tensors accumulate in f32 and round once on storage).
 
 #### `std.tensor.sub`
 
@@ -1152,7 +1248,7 @@ Element-wise sum. The two shapes and element types must agree.
 std.tensor.sub(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise difference. The two shapes and element types must agree.
+Element-wise difference with broadcasting and RFC 0048 dtype promotion.
 
 #### `std.tensor.mul`
 
@@ -1160,7 +1256,7 @@ Element-wise difference. The two shapes and element types must agree.
 std.tensor.mul(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise product (not a matrix product: see `matmul`).
+Element-wise product with broadcasting and RFC 0048 dtype promotion (not a matrix product: see `matmul`).
 
 #### `std.tensor.div`
 
@@ -1168,7 +1264,7 @@ Element-wise product (not a matrix product: see `matmul`).
 std.tensor.div(a: Tensor, b: Tensor) -> Tensor
 ```
 
-Element-wise quotient.
+Element-wise quotient with broadcasting and RFC 0048 dtype promotion.
 
 #### `std.tensor.scale`
 
@@ -1208,7 +1304,7 @@ std.tensor.exp(t: Tensor) -> Tensor
 std.tensor.sigmoid(t: Tensor) -> Tensor
 ```
 
-`1 / (1 + e^-x)` for every element.
+Stable logistic sigmoid for every element: `1 / (1 + exp(-x))` when `x >= 0`, else `exp(x) / (1 + exp(x))` (RFC 0050).
 
 #### `std.tensor.asin`
 
@@ -1277,34 +1373,126 @@ std.tensor.sign(t: Tensor) -> Tensor
 #### `std.tensor.softmax`
 
 ```text
-std.tensor.softmax(t: Tensor) -> Tensor
+std.tensor.softmax(t: Tensor, axis: Int = -1, mask: Tensor[Bool, ..]? = None) -> Tensor
 ```
 
-Turns every row (the last axis) into probabilities that sum to 1.
+Turns every slice along `axis` (last axis by default) into probabilities that sum to 1, using the stable max-subtraction formula and the pairwise sum of RFC 0048. `true` in `mask` blocks a position (sets it to -inf); the mask broadcasts to `t`'s shape. A fully masked slice gives NaN.
 
 #### `std.tensor.sum`
 
 ```text
 std.tensor.sum(t: Tensor[T, dims]) -> T
+std.tensor.sum(t: Tensor[T, dims], axis: Int?, keepdims: Bool = false) -> T | Tensor[T, dims]
 ```
 
-The sum of all elements.
+The sum of all elements under the deterministic pairwise accumulation contract (RFC 0050, #635; RFC 0048): blocks of 128 in index order, pairwise-combined block totals, in f32 for f16/bf16/f32 and in f64 for f64. With an `Int` axis (positive or negative), reduces along that axis and keeps the reduced axis as size 1 when `keepdims` is true.
 
 #### `std.tensor.mean`
 
 ```text
 std.tensor.mean(t: Tensor[T, dims]) -> T
+std.tensor.mean(t: Tensor[T, dims], axis: Int?, keepdims: Bool = false) -> T | Tensor[T, dims]
 ```
 
-The mean of all elements.
+The mean of all elements, or along `axis`, using the deterministic pairwise sum of RFC 0050 (#635) in the RFC 0048 accumulator dtype.
+
+#### `std.tensor.max`
+
+```text
+std.tensor.max(t: Tensor[T, dims]) -> T
+std.tensor.max(t: Tensor[T, dims], axis: Int?, keepdims: Bool = false) -> T | Tensor[T, dims]
+```
+
+The largest element, or the largest along `axis` with `keepdims` support.
 
 #### `std.tensor.argmax`
 
 ```text
 std.tensor.argmax(t: Tensor) -> u64
+std.tensor.argmax(t: Tensor, axis: Int?, keepdims: Bool = false) -> u64 | Tensor[i64, dims]
 ```
 
-The position of the largest element when the tensor is read row by row. The first one wins a tie.
+The flat position of the largest element when the tensor is read row by row (the first one wins a tie), or the argmax along `axis`, returned as an `i64` tensor when a tensor shape results.
+
+#### `std.tensor.masked_fill`
+
+```text
+std.tensor.masked_fill(t: Tensor[d, dims], mask: Tensor[Bool, dims], value: Float) -> Tensor[d, dims]
+```
+
+Replaces elements where `mask` is `true` with `value`; the mask broadcasts to `t`'s shape and `value` is computed in the accumulator and rounded once to `d`.
+
+#### `std.tensor.causal_mask`
+
+```text
+std.tensor.causal_mask(rows: Int, cols: Int, offset: Int = 0) -> Tensor[Bool, rows, cols]
+```
+
+A boolean mask that is `true` at `(i, j)` iff `j > i + offset` (lower triangle including the diagonal is allowed). `true` means blocked.
+
+#### `std.tensor.silu`
+
+```text
+std.tensor.silu(t: Tensor) -> Tensor
+```
+
+Swish / SiLU activation: `x * sigmoid(x)` in the accumulator, rounded once to the element type.
+
+#### `std.tensor.gelu`
+
+```text
+std.tensor.gelu(t: Tensor, approximate: Bool = true) -> Tensor
+```
+
+Gaussian error linear unit. With `approximate = true`: `0.5*x*(1 + tanh(sqrt(2/pi)*(x + 0.044715*x^3)))`; otherwise `0.5*x*(1 + erf(x/sqrt(2)))`.
+
+#### `std.tensor.rms_norm`
+
+```text
+std.tensor.rms_norm(t: Tensor[d, dims], eps: Float, axis: Int = -1, weight: Tensor[d, dims]? = None) -> Tensor[d, dims]
+```
+
+Root-mean-square normalization over `axis`: `rms = sqrt(sum_acc(x^2, axis)/n + eps)` and `y = (x_acc / rms) * weight_acc`, with `eps > 0`. `weight` broadcasts over the reduced axis.
+
+#### `std.tensor.layer_norm`
+
+```text
+std.tensor.layer_norm(t: Tensor[d, dims], eps: Float, axis: Int = -1, weight: Tensor[d, dims]? = None, bias: Tensor[d, dims]? = None) -> Tensor[d, dims]
+```
+
+Layer normalization over `axis` using population variance, PyTorch convention, with `eps > 0`, then optional `weight` and `bias` broadcast over `axis`.
+
+#### `std.tensor.standardize`
+
+```text
+std.tensor.standardize(x: Tensor[f64, N, D], mu: Tensor[f64, D]? = None, sd: Tensor[f64, D]? = None) -> (Tensor[f64, N, D], Tensor[f64, D], Tensor[f64, D])
+```
+
+Column-wise standardization of a `Tensor[f64, N, D]`, returning `(x', mu, sd)`. Without `mu`/`sd`, column means and population standard deviations are computed over the `N` rows with the deterministic pairwise-128 accumulation contract and zero-variance columns use `sd = 1.0`; pass the returned statistics to standardize another tensor with the same columns.
+
+#### `std.tensor.sin`
+
+```text
+std.tensor.sin(t: Tensor) -> Tensor
+```
+
+The sine of every element, in the accumulator, rounded once to the element type.
+
+#### `std.tensor.cos`
+
+```text
+std.tensor.cos(t: Tensor) -> Tensor
+```
+
+The cosine of every element, in the accumulator, rounded once to the element type.
+
+#### `std.tensor.concat`
+
+```text
+std.tensor.concat(xs: List[Tensor[d, dims]], axis: Int) -> Tensor[d, dims]
+```
+
+Joins a list of tensors along `axis`; non-concat axes must match exactly (no broadcasting), and all elements are promoted by the RFC 0048 table.
 
 #### `std.tensor.dot`
 
@@ -1312,24 +1500,160 @@ The position of the largest element when the tensor is read row by row. The firs
 std.tensor.dot(a: Tensor[T, N], b: Tensor[T, N]) -> T
 ```
 
-The dot product of two vectors of the same length.
+The dot product of two vectors of the same length, summing products in ascending index order under the deterministic pairwise contract (RFC 0050, #635; RFC 0048) in the promoted accumulator dtype.
 
 #### `std.tensor.matmul`
 
 ```text
-std.tensor.matmul(a: Tensor[T, M, K], b: Tensor[T, K, N]) -> Tensor[T, M, N]
-std.tensor.matmul(a: Tensor[T, M, K], v: Tensor[T, K]) -> Tensor[T, M]
+std.tensor.matmul(a: Tensor[T, ..., M, K], b: Tensor[T, ..., K, N]) -> Tensor[T, ..., M, N]
+std.tensor.matmul(a: Tensor[T, ..., M, K], v: Tensor[T, K]) -> Tensor[T, ..., M]
 ```
 
-The matrix product. The inner sizes `K` must agree; a mismatch is a compile error.
+Batched matrix product: batch dimensions broadcast right-aligned, inner sizes `K` must agree. Every output element is the pairwise sum of products over `K` in ascending 128-element blocks (RFC 0050, #635; RFC 0048), in f32 for f16/bf16/f32 and in f64 for f64, rounded once on storage.
 
 #### `std.tensor.transpose`
 
 ```text
-std.tensor.transpose(t: Tensor[T, M, N]) -> Tensor[T, N, M]
+std.tensor.transpose(t: Tensor[d, dims], dim0: Int = -2, dim1: Int = -1) -> Tensor[d, dims]
 ```
 
-Swaps the two axes of a matrix.
+Swaps axes `dim0` and `dim1` (negative axes count from the end), for any rank >= 2.
+
+#### `std.tensor.top_k`
+
+```text
+std.tensor.top_k(x: Tensor[d, N], k: Int) -> (Tensor[i64, k], Tensor[d, k])
+```
+
+The `k` largest values of a vector in descending order and their flat indices; ties break by lowest index. `k` must be in `1..=N`.
+
+#### `std.tensor.sample`
+
+```text
+std.tensor.sample(logits: Tensor[d, V], generator: Generator, temperature: Float = 1.0, top_p: Float = 1.0, top_k: Int = 0) -> Int
+```
+
+One categorical token drawn with the explicit `std.random.Generator`: divides by `temperature > 0`, keeps `top_k` largest logits (`0` = all), applies nucleus `top_p` in `(0, 1]` by pairwise-summed probabilities, and draws with `generator.float()`. Deterministic for the same seed.
+
+#### `std.tensor.sqrt`
+
+```text
+std.tensor.sqrt(t: Tensor[d, dims]) -> Tensor[d, dims]
+```
+
+Element-wise square root, in the accumulator precision of the input.
+
+#### `std.tensor.clip`
+
+```text
+std.tensor.clip(t: Tensor[d, dims], min: Float, max: Float) -> Tensor[d, dims]
+```
+
+Clamps every element between `min` and `max`.
+
+#### `std.tensor.cumsum`
+
+```text
+std.tensor.cumsum(t: Tensor[d, N]) -> Tensor[d, N]
+```
+
+Inclusive cumulative sum along a rank-1 tensor.
+
+#### `std.tensor.argsort`
+
+```text
+std.tensor.argsort(t: Tensor[d, N]) -> Tensor[i64, N]
+```
+
+Indices that sort a rank-1 tensor in ascending order; ties break by lowest index, as `np.argsort`.
+
+#### `std.tensor.argmin`
+
+```text
+std.tensor.argmin(t: Tensor[d, dims], axis?: Int, keepdims?: Bool) -> Int | Tensor[i64, dims]
+```
+
+Index of the minimum value along `axis` (or of the whole tensor), with `axis` negative counting from the end.
+
+#### `std.tensor.searchsorted`
+
+```text
+std.tensor.searchsorted(edges: Tensor[d, E], values: Tensor[d, V], side?: Text) -> Tensor[i64, V]
+```
+
+Insertion indices for `values` in the sorted `edges`, with `side` `"right"` (default) or `"left"`, as `np.searchsorted`.
+
+#### `std.tensor.bincount`
+
+```text
+std.tensor.bincount(t: Tensor[d, N], minlength?: Int) -> Tensor[f64, M]
+```
+
+Counts of each non-negative integer in `t`, with at least `minlength` bins, as `np.bincount`.
+
+#### `std.tensor.quantile`
+
+```text
+std.tensor.quantile(t: Tensor[d, N], q: Float) -> Float
+```
+
+Linear-interpolated `q`-quantile (`0 <= q <= 1`) of the non-NaN values of a rank-1 tensor, as `np.quantile`.
+
+#### `std.tensor.unique_counts`
+
+```text
+std.tensor.unique_counts(t: Tensor[d, N]) -> (Tensor[f64, K], Tensor[f64, K])
+```
+
+Sorted distinct values and their counts, ignoring NaN, as `np.unique(..., return_counts=True)`.
+
+#### `std.tensor.pairwise_distances`
+
+```text
+std.tensor.pairwise_distances(t: Tensor[d, N, D]) -> Tensor[f64, N, N]
+```
+
+Euclidean distances between every pair of rows via `||x_i||² + ||x_j||² - 2 x_i·x_j`.
+
+#### `std.tensor.from_vec_dyn`
+
+```text
+std.tensor.from_vec_dyn(xs: List[Float]) -> Tensor[f64, N]
+```
+
+A rank-1 `f64` tensor whose length is inferred at runtime, without a static dimension annotation.
+
+#### `std.tensor.reshape_as`
+
+```text
+std.tensor.reshape_as(t: Tensor[d, dims], shape: List[Int]) -> Tensor[d, dims]
+```
+
+Reinterprets the buffer of `t` with a runtime `shape` that has the same number of elements.
+
+#### `std.tensor.load_npy`
+
+```text
+std.tensor.load_npy(path: Text) -> Tensor[f64, dims]
+```
+
+Reads a C-order NumPy `.npy` v1/v2/v3 array (`<f8`, `<f4`, `<i8`, `<i4`) into an `f64` tensor with the shape from its header.
+
+#### `std.tensor.save_npy`
+
+```text
+std.tensor.save_npy(path: Text, t: Tensor[d, dims]) -> ()
+```
+
+Writes an `f64` tensor as a C-order `.npy` v1.0 file with `<f8` elements.
+
+#### `std.tensor.from_table`
+
+```text
+std.tensor.from_table(t: Table) -> Tensor[f64, N, D]
+```
+
+Converts the numeric columns of a `Table` into an `[N, D]` f64 tensor (e.g. feeding `std.ml.cfa_loadings`).
 
 ### `image`
 
@@ -1393,7 +1717,7 @@ A dynamic view of the table for a quick profile: `Frame.to_json` writes one obje
 std.table.read_parquet(path: Text) -> Table[Row]
 ```
 
-Reads a Parquet file. The columns are matched to the fields of `Row` by name and converted to their types. Not in `telvax-lite`. Needs `fs.read`.
+Reads a Parquet file. The columns are matched to the fields of `Row` by name and converted to their types. Without a row type, when `path` is a string literal, a top-level text constant or a `main` default literal, the Arrow schema in the Parquet footer is read while the program is checked (RFC 0056 §3): integer columns become `Int`, floating-point columns `Float`, strings `Text`, booleans `Bool`, dates `Date`, timestamps `Timestamp` and binary columns `Bytes`, with `T?` for a nullable Arrow field. Relative paths are resolved from the working directory of `telvax check`, and only footer metadata is read. A missing, unreadable or non-literal path, or an unsupported column type, is a named error (`E-PARQUET-PATH`, `E-PARQUET-TYPE`) asking for an explicit row annotation. Not in `telvax-lite`. Needs `fs.read`.
 
 #### `std.table.read_ipc`
 
@@ -1442,7 +1766,7 @@ std.table.sql(t: Table[Row], query: Text) -> Table[Out]
 std.table.sql(t: Table[Row], query: Text, u: Table[U], v: Table[V], w: Table[W]) -> Table[Out]
 ```
 
-Runs a SQL query on the table, which is named `t` in the query. Up to three more tables can follow the query; they are named `u`, `v` and `w`, in order, so a query can join them (`t.sql("SELECT ... FROM t JOIN u ON t.id = u.id", other)`). The result type is written in the annotation and its fields are matched to the columns by name. With no annotation, and the query written as a literal text, the columns are worked out from the query and the types of the tables: a plain `SELECT` with its `JOIN`s, `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, the usual aggregates, arithmetic, `CAST`, `CASE` and `COALESCE`. A column that is not a name needs `AS name`, a name that is no column is an error of the check, and a query this cannot read (a `WITH`, a `UNION`, a subquery, a window function, a query built with an f-string) is an error that says so, and the program writes the row type. Not in `telvax-lite`.
+Runs a SQL query on the table, which is named `t` in the query. Up to three more tables can follow the query; they are named `u`, `v` and `w`, in order, so a query can join them (`t.sql("SELECT ... FROM t JOIN u ON t.id = u.id", other)`). The result type is written in the annotation and its fields are matched to the columns by name. With no annotation, and the query written as a literal text (or a local or top-level constant bound to one), the columns are worked out from the query and the types of the tables: a plain `SELECT` with its `JOIN`s, `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, the usual aggregates, arithmetic, `CAST`, `CASE` and `COALESCE`, and the canonical RFC 0047 lowered feature pipeline (`WITH cleaned/ranked/dedup/stats/cust/merch ... SELECT` nine f64 features plus `is_fraud: Bool`, RFC 0056 §4). A column that is not a name needs `AS name`, a name that is no column is an error of the check, and a query this cannot read (other `WITH` clauses, a `UNION`, a subquery, a window function outside the canonical pipeline, a query built with an f-string) is a named error (`E-SQL-SCHEMA`) asking for an explicit row annotation. Not in `telvax-lite`.
 
 #### `std.table.from_rows`
 
@@ -1460,13 +1784,37 @@ std.table.from_json(values: List[Value]) -> Table[Row]
 
 A table of the row type written in the annotation (`let t: Table[Row] = std.table.from_json(records)`) from JSON objects (`std.json.Value`), each field taken by its name. A number or a text is converted to the type of the field: `"12.5"` becomes a `Float`, `12` a `Text`, `"true"` a `Bool`. A missing or `null` field is `None` for a field of type `T?` and an error otherwise; a value that cannot be converted is an error that names the row and the field. For columns known only as the program runs, build a long table and use `pivot` when the categories are known, or `sql` when they are not.
 
+#### `std.table.lazy_csv`
+
+```text
+std.table.lazy_csv(path: Text, batch_rows: Int) -> Table[Row]
+```
+
+Opens a CSV file as a lazy table: the header is checked but no data batch is decoded until a result is asked for. The row type is the one written in the annotation, exactly as for `read_csv`, and needs `fs.read`. `batch_rows` must be at least 1. `take`, `filter` and `map` add transforms that run batch by batch; `to_rows`, `len` and `collect` force them, as does any other table operation.
+
+#### `std.table.lazy_parquet`
+
+```text
+std.table.lazy_parquet(path: Text, batch_rows: Int) -> Table[Row]
+```
+
+The same as `lazy_csv` for a Parquet file. The row type comes from the annotation and needs `fs.read`; batches are decoded on demand in groups of `batch_rows` rows.
+
 #### `std.table.to_rows`
 
 ```text
 std.table.to_rows(t: Table[Row]) -> List[Row]
 ```
 
-The rows as a list of values of the row type.
+The rows as a list of values of the row type. On a lazy table this forces the stream and caches the result.
+
+#### `std.table.collect`
+
+```text
+std.table.collect(t: Table[Row]) -> Table[Row]
+```
+
+Joins the surviving batches of a lazy table into one eager table. This is the forcing point that holds the whole result; on an eager table it gives the table back unchanged.
 
 #### `std.table.len`
 
@@ -1475,6 +1823,22 @@ std.table.len(t: Table[Row]) -> u64
 ```
 
 The number of rows.
+
+#### `std.table.sum`
+
+```text
+std.table.sum(t: Table[Row], column: Text) -> Int | Int? | Float | Float?
+```
+
+Totals a numeric column. Nulls are skipped; an all-null nullable column gives `None`, a non-nullable one `0`. An integer column sums with checked addition (the same overflow message as `group_by`), a float column gives a `Float`. A `Date`, `Timestamp` or other non-numeric column, or an unknown name, is an error that names the column and its type.
+
+#### `std.table.mean`
+
+```text
+std.table.mean(t: Table[Row], column: Text) -> Float | Float?
+```
+
+The average of a numeric column, always a `Float`; an all-null nullable column gives `None` and a non-nullable one `0.0`. Nulls are skipped and the same diagnostics as `sum` apply to non-numeric columns and unknown names.
 
 #### `std.table.write_csv`
 
@@ -1487,7 +1851,7 @@ Writes a CSV file with a header line. Needs `fs.write`.
 #### `std.table.write_parquet`
 
 ```text
-std.table.write_parquet(t: Table[Row], path: Text)
+std.table.write_parquet(t: Table[Row], path: Text, partition_by?: List[Text]) -> ()
 ```
 
 Writes a Parquet file. Not in `telvax-lite`. Needs `fs.write`.
@@ -1647,6 +2011,14 @@ std.table.filter(t: Table[Row], keep: (Row) -> Bool) -> Table[Row]
 
 The rows for which `keep` is true.
 
+#### `std.table.map`
+
+```text
+std.table.map(t: Table[Row], f: (Row) -> Row) -> Table[Row]
+```
+
+Builds a new row from each row. On a lazy table the function runs as each batch is read and does not change the receiver; the result keeps the declared row type.
+
 #### `std.table.rolling`
 
 ```text
@@ -1715,9 +2087,34 @@ Replaces the named column with the rank of its value among the non-null values, 
 
 ```text
 std.table.take(t: Table[Row], rows: List[Int]) -> Table[Row]
+std.table.take(t: Table[Row], n: Int) -> Table[Row]
 ```
 
-The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error.
+The rows at those positions, in that order (the folds of `std.ml.k_fold`); a position may repeat. A position outside the table is an error. On a lazy table the second form keeps the first `n` surviving rows and stops reading as soon as it has them.
+
+#### `std.table.explode`
+
+```text
+std.table.explode(t: Table[Row], column: Text) -> Table[Row]
+```
+
+Expands one row per element of a `List[T]` column, repeating all other columns. Empty and null lists emit no row; use `explode_outer` to emit one row with `None`.
+
+#### `std.table.explode_outer`
+
+```text
+std.table.explode_outer(t: Table[Row], column: Text) -> Table[Row]
+```
+
+Like `explode`, but preserves rows whose list column is empty or `None`.
+
+#### `std.table.read_json`
+
+```text
+std.table.read_json(path: Text, multiline?: Bool) -> Table[Row]
+```
+
+Reads newline-delimited JSON, a JSON array of objects, or a directory of JSON files (Spark `multiline=True`) into the declared `Table[Row]`. `multiline=true` parses each file as a complete JSON document first.
 
 ### `frame`
 
@@ -1742,10 +2139,18 @@ The names of the frame's columns, in order. Needs no capability.
 #### `std.frame.read_csv`
 
 ```text
-std.frame.read_csv(path: Text) -> Result[Frame, Text]
+std.frame.read_csv(path: Text, columns: List[Text] = []) -> Result[Frame, Text]
 ```
 
-Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.
+Reads the header and values of a CSV file without a declared row type (RFC 0034). The column types come from the file. The optional `columns` states the header the file must have; when the first row is data instead of a header, the `Err` names those columns and the row that was found, instead of failing later on a missing field. Use `frame.rows()` for record access or `frame.column(name)` for one column. A path that cannot be read gives an `Err` with the file's message. Needs `fs.read`.
+
+#### `std.frame.from_image_dir`
+
+```text
+std.frame.from_image_dir(path: Text, classes?: List[Text], limit?: Int) -> Result[Frame, Text]
+```
+
+A frame of `file,label` rows from `path/<class>/*.jpg` (RFC 0045): the label is the name of the class's immediate folder, and `file` is the path passed to `std.image.load`. Without `classes`, every immediate subdirectory is a class, with names and files sorted for a reproducible order; with it, only those folders are read, in that order, and a missing one is an `Err`. `limit` caps the files taken per class (`0`, the default, means all; negative is an `Err`). Files ending in `.jpg`, `.jpeg` or `.png` (case-insensitive) are included; other files and deeper levels are skipped. A flat layout gives an `Err` explaining the expected folder layout. Needs `fs.read`.
 
 #### `std.frame.rows`
 
@@ -1786,10 +2191,10 @@ Runs a task and waits for its value, which is what `await` does.
 #### `std.task.spawn`
 
 ```text
-std.task.spawn(task: Task[T], on_error: (Text) -> () = ...)
+std.task.spawn(task: Task[T], on_error: (Text) -> () = ...) -> TaskHandle
 ```
 
-Starts a task and returns at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. Its value is dropped. If it fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.
+Starts a task and returns a `TaskHandle` at once. The task goes on after the function that started it has returned, so an `@endpoint` can answer `202` and finish later. The handle offers `is_done()`, `cancel()` and `wait(timeout_seconds?)`. If the task fails, `on_error` is called with the message (a job can then be marked as failed); without `on_error` the message is written to the standard error. At most 256 run at once. In `telvax run` and `telvax test` it waits for the task, as `run` does.
 
 #### `std.task.sleep`
 
@@ -1934,10 +2339,34 @@ A length of time. Its `seconds`, `minutes`, `hours` and `days` methods read it, 
 #### `std.time.add`
 
 ```text
-std.time.add(t: Timestamp | Date | Float, d: Duration) -> Float
+std.time.add(t: Timestamp | Date | Float, d: Duration) -> Timestamp | Date | Float
 ```
 
-A time plus a duration, as seconds since 1970.
+A time plus a duration, keeping the type of the time: a `Timestamp` gives a `Timestamp`, a `Date` gives a `Date` (both ISO text, shifted by the length), and a number gives seconds since 1970. `t + d` is the operator form.
+
+#### `std.time.sub`
+
+```text
+std.time.sub(t: Timestamp | Date | Float, d: Duration) -> Timestamp | Date | Float
+```
+
+A time minus a duration, keeping the type of the time. `t - d` is the operator form.
+
+#### `std.time.duration_add`
+
+```text
+std.time.duration_add(a: Duration, b: Duration) -> Duration
+```
+
+Two lengths of time added, as a new `Duration`. `a + b` is the operator form.
+
+#### `std.time.duration_sub`
+
+```text
+std.time.duration_sub(a: Duration, b: Duration) -> Duration
+```
+
+The second length taken away from the first, as a new `Duration`. `a - b` is the operator form.
 
 #### `std.time.zone_offset`
 
@@ -1970,6 +2399,14 @@ std.time.add_days_in_zone(t: Timestamp | Date | Float, days: Int, zone: Text) ->
 ```
 
 A number of days later keeping the wall-clock time of an IANA zone: adding a day across a daylight-saving change is 23 or 25 hours, not 24. An unknown zone, or a wall-clock time that does not exist, is an `Err`.
+
+#### `std.time.sleep_until`
+
+```text
+std.time.sleep_until(epoch_seconds: Int | Float) -> None
+```
+
+Sleeps until the given Unix timestamp in seconds; returns immediately if it has passed. Useful for quota-aware scheduling instead of fixed sleeps.
 
 ### `set`
 
@@ -2155,6 +2592,22 @@ std.model.load(path: Text) -> Result[T, Text]
 
 Reads a file written by `save` as the type `T` the program asks for (`let m: Result[Model, Text] = std.model.load(path)`). A file of another type (another struct, a field more or less, a tensor of another element type or size), of a newer format, or damaged is an `Err` that says which; the type in the file is in the message. Loading parses the header and copies bytes, and runs nothing from the file. Needs `fs.read`.
 
+#### `std.model.load_safetensors`
+
+```text
+std.model.load_safetensors(path: Text) -> Result[Map[Text, Tensor], Text]
+```
+
+Reads a Hugging Face safetensors file: an 8-byte little-endian header length (max 104857600), a JSON header of `dtype`, `shape` and `data_offsets`, then raw little-endian tensor bytes. Supports `F32`, `F16`, `BF16`, `F64`, `I64`, `I32` and `BOOL`, `__metadata__` and shared-tensor aliases, without requiring Telvax metadata. Unsupported dtypes, bad offsets, overlapping tensors and malformed headers give named `Err`s. Needs `fs.read`.
+
+#### `std.model.load_sharded`
+
+```text
+std.model.load_sharded(dir: Text) -> Result[Map[Text, Tensor], Text]
+```
+
+Reads a Hugging Face model directory with `model.safetensors.index.json`: loads every distinct shard once, resolves `weight_map` entries and shared-tensor aliases, rejects absolute paths and `..` in shard names, and checks `metadata.total_size` when present. Needs `fs.read`.
+
 #### `std.model.to_bytes`
 
 ```text
@@ -2222,6 +2675,38 @@ std.ml.logistic_objective(x: Sparse, y: List[Int], theta: List[Float], classes: 
 ```
 
 The objective of multinomial logistic regression with an L2 penalty and its gradient, for a solver such as L-BFGS: the mean log loss of the rows of `x` with the labels `y` (0 to `classes - 1`), plus `|W|^2 / (2 c n)`. `theta` holds the weights feature by feature (`features * classes` values), then the `classes` intercepts, which are not penalized. The loop over the rows runs natively; the `learn` package fits LogisticRegression with it.
+
+#### `std.ml.fit_logistic_sgd`
+
+```text
+std.ml.fit_logistic_sgd(x: Tensor[f64, N, D], y: Tensor[f64, N], epochs: Int, learning_rate: Float, batch_size: Int, l2: Float) -> LogisticSGDModel
+```
+
+Fits L2-regularized logistic regression by deterministic sequential mini-batch SGD over an f64 tensor, with no shuffle, no padding and an unpadded final batch divisor. Stable sigmoid, simultaneous weight/bias update, and pairwise f64 accumulation over contiguous blocks of 128 values (RFC 0050, #634 and #635): reduction dimensions are summed block by block left-to-right and the block totals are combined pairwise, independent of CPU, BLAS and thread count. `epochs >= 0`, `learning_rate > 0`, `batch_size >= 1`, `l2 >= 0`, `D >= 1`, and `y` must contain only 0.0 and 1.0; errors name the kernel and the offending argument. Kernel memory is one `batch_size` f64 error vector plus `D` gradient and weight values, independent of `N`.
+
+#### `std.ml.fit_logistic_sgd_batches`
+
+```text
+std.ml.fit_logistic_sgd_batches(batches: Table, y_column: Text, epochs: Int, learning_rate: Float, batch_size: Int, l2: Float) -> LogisticSGDModel
+```
+
+The Arrow columnar entry point of the native streaming SGD kernel: all numeric columns except `y_column` are the f64 features in schema order, consumed in deterministic sequential batches of `batch_size` rows with the same update rule and accumulation contract as `std.ml.fit_logistic_sgd`. Column buffers are read directly; kernel memory is bounded by one batch, not by the number of rows.
+
+#### `std.ml.predict_logistic_sgd`
+
+```text
+std.ml.predict_logistic_sgd(model: LogisticSGDModel, x: Tensor[f64, N, D]) -> Tensor[f64, N]
+```
+
+Probabilities `sigmoid(x @ weights + bias)` from a fitted `LogisticSGDModel`, using the same stable sigmoid and pairwise f64 accumulation contract as training.
+
+#### `std.ml.fit_logistic`
+
+```text
+std.ml.fit_logistic(x: Sparse, y: List[Int], classes: Int, c: Float, iterations: Int) -> List[Float]
+```
+
+Fits a multinomial logistic head with the same L-BFGS and line search as `learn.linear.fit_logistic`, from zeros and with a tolerance of 1e-6, entirely in native code: the objective, the direction and the optimiser loop all run without the interpreter. `y` holds class numbers from 0 to `classes - 1`, `c` is above 0 and `iterations` is at least 0. The result has the layout of `logistic_objective`: `features * classes` weights, then `classes` intercepts; the arithmetic is that of the interpreted path moved into Rust, so the numbers do not change. A bad label, a wrong number of rows, a non-positive `c` or a negative iteration count is an error that names the kernel and the argument.
 
 #### `std.ml.grow_forest`
 
@@ -2343,6 +2828,46 @@ std.ml.roc_auc(y_true: List[Bool], scores: List[Float]) -> Float
 
 The area under the ROC curve: the chance that a positive row scores above a negative one, ties counting half. It needs both positive and negative rows.
 
+#### `std.ml.log_loss`
+
+```text
+std.ml.log_loss(y_true: List[Float], scores: List[Float]) -> Float
+```
+
+Binary log loss of probabilities, with both classes and probabilities clamped away from 0 and 1. Use it on the output of `GBDT.predict_proba`.
+
+#### `std.ml.GBDT.fit`
+
+```text
+std.ml.GBDT.fit(x: Tensor[f32, N, D], y: Tensor[f32, N], objective: Text, params: Map[Text, Float], seed: Int) -> GBDT
+```
+
+Fits a histogram gradient booster on training rows only. `objective` is `binary`, `multiclass` or `regression`. The numeric parameters are `n_estimators`, `learning_rate`, `max_depth`, `min_child_weight`, `min_data_in_leaf`, `reg_lambda`, `gamma` and `max_bins`; unspecified ones use LightGBM-like defaults. The same seed gives the same trees.
+
+#### `std.ml.GBDT.fit_valid`
+
+```text
+std.ml.GBDT.fit_valid(x: Tensor[f32, N, D], y: Tensor[f32, N], vx: Tensor[f32, M, D], vy: Tensor[f32, M], objective: Text, params: Map[Text, Float], seed: Int) -> GBDT
+```
+
+Like `fit`, with a validation split for early stopping. Put `early_stopping_rounds` in `params`: training stops after that many rounds without a better validation log loss (or RMSE for regression), and trees after the best iteration are discarded.
+
+#### `std.ml.GBDT.predict`
+
+```text
+std.ml.GBDT.predict(model: GBDT, x: Tensor[f32, N, D]) -> Tensor[f32, N]
+```
+
+Predicted probabilities for binary, class labels for multiclass, values for regression. `model.predict(x)` is the same call.
+
+#### `std.ml.GBDT.predict_proba`
+
+```text
+std.ml.GBDT.predict_proba(model: GBDT, x: Tensor[f32, N, D]) -> Tensor[f32, ..]
+```
+
+Class probabilities: `[N]` for binary and `[N, C]` for multiclass. Annotate the result tensor to check its shape. Not available for regression.
+
 #### `std.ml.Scaler.fit`
 
 ```text
@@ -2366,6 +2891,282 @@ std.ml.Features.fit(train: Table[Row], target: Text, numeric: List[Text], catego
 ```
 
 Learns, from the training rows only, how a row becomes the input of a model: each `numeric` column standardized with its training mean and deviation (a `Date` or `Timestamp` as seconds since 1970, a `Bool` as 1 or 0), then each `categorical` column one-hot with its training classes. `target` names the column the model predicts; giving it as a feature is an error, since the model would read its answer. A column with missing values is an error.
+
+#### `std.ml.medoid`
+
+```text
+std.ml.medoid(points: Tensor[f64, N, D], weights: Tensor[f64, N]) -> List[Float]
+```
+
+The point minimizing `sum_j weights[j] * ||points[i] - points[j]||`, computed in a fused `O(N² D)` kernel with `O(N)` scratch using the symmetry of Euclidean distance.
+
+#### `std.ml.kmeans`
+
+```text
+std.ml.kmeans(x: Tensor[f64, N, D], k: Int, seed?: Int, n_init?: Int) -> (Tensor[i64, N], Tensor[f64, k, D], Float)
+```
+
+K-means with k-means++ seeding compatible with `np.random.RandomState(seed)` and Lloyd iterations: gives `(labels, centers, inertia)`. `seed` defaults to 42 and `n_init` to 1.
+
+#### `std.ml.kmeans_probabilities`
+
+```text
+std.ml.kmeans_probabilities(x: Tensor[f64, N, D], centers: Tensor[f64, k, D], labels: Tensor[i64, N]) -> List[Float]
+```
+
+Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist`, as the reference `KMeansWrapper.fit` implementation computes it.
+
+#### `std.ml.silhouette_score`
+
+```text
+std.ml.silhouette_score(x: Tensor[f64, N, D], labels: Tensor[i64, N]) -> Float
+```
+
+Mean silhouette coefficient over Euclidean distances. Returns `-1` when there is only one cluster or one point per cluster, as `safe_silhouette` does.
+
+#### `std.ml.silhouette_precomputed`
+
+```text
+std.ml.silhouette_precomputed(distances: Tensor[f64, N, N], labels: Tensor[i64, N]) -> Float
+```
+
+Mean silhouette coefficient over an already computed `[N, N]` distance matrix, so selecting `k` reuses the distances.
+
+#### `std.ml.mmr`
+
+```text
+std.ml.mmr(docs: Tensor[f64, N, D], query: Tensor[f64, D], lambda: Float, top_k: Int) -> List[Int]
+```
+
+Maximum Marginal Relevance over cosine similarities: greedily selects `top_k` document indices balancing relevance to `query` against redundancy with documents already selected (`lambda` in `[0, 1]`).
+
+#### `std.ml.hdbscan`
+
+```text
+std.ml.hdbscan(x: Tensor[f64, N, D], min_cluster_size: Int, metric?: Text) -> Tensor[i64, N]
+```
+
+Density-based clustering via mutual-reachability MST and an excess-of-mass cluster selection; returns cluster ids with `-1` for noise. `metric` is `"euclidean"` (default) or `"cosine"`.
+
+#### `std.ml.umap`
+
+```text
+std.ml.umap(x: Tensor[f64, N, D], n_components: Int, n_neighbors?: Int, seed?: Int) -> Tensor[f64, N, n_components]
+```
+
+Dimensionality reduction via a fuzzy simplicial set and deterministic SGD optimisation, matching the UMAP parameters used by BERTopic (cosine distance, `min_dist=0.1`).
+
+#### `std.ml.ttest_ind`
+
+```text
+std.ml.ttest_ind(a: Tensor[f64, N], b: Tensor[f64, M]) -> (Float, Float)
+```
+
+Welch two-sample t-test returning `(t_statistic, two_sided_p_value)` over two rank-1 samples.
+
+#### `std.ml.cfa_loadings`
+
+```text
+std.ml.cfa_loadings(x: Tensor[f64, N, D], names: List[Text], spec: Text) -> (Tensor[f64, D, F], List[Text])
+```
+
+Confirmatory Factor Analysis (SEM/AFC) by maximum likelihood, compatible with `semopy.Model("f =~ x1 + x2 + ...").fit(df)`: the first loading of each factor is fixed to 1, factor variances/covariances and residual variances are free. Returns `(loadings, factor_names)`; normalize with `abs(loadings) / sum(abs(loadings))` as `ad012` does.
+
+### `nn`
+
+Training small networks on `Tensor[f32, ..]`: a reverse-mode tape, layers, losses, SGD and Adam. Shapes are checked before the program runs; a trained model is a tuple of tensors that `std.model` can save.
+
+#### `std.nn.Tape.new`
+
+```text
+std.nn.Tape.new() -> Tape
+```
+
+A fresh recording for one training step. Create one inside the loop: its nodes and gradients are dropped at the end of the iteration.
+
+#### `std.nn.bind`
+
+```text
+std.nn.bind(tape: Tape, name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Registers a parameter under `name`, so `backward` accumulates its gradient and an optimizer can update it. Returns the tensor unchanged.
+
+#### `std.nn.init`
+
+```text
+std.nn.init(seed: Int, salt: Int) -> Tensor[f32, ..]
+```
+
+Deterministic initial weights of the annotated shape, from xoshiro256** seeded with `(seed, salt)` and scaled by the fan-in. The same seed and salt always give the same tensor.
+
+#### `std.nn.linear`
+
+```text
+std.nn.linear(tape: Tape, x: Tensor[f32, N, I], weight: Tensor[f32, I, O], bias: Tensor[f32, O]) -> Tensor[f32, N, O]
+```
+
+The Linear layer: `x @ weight + bias`. The inner dimension of the weight must be the number of columns of `x`; the bias must have the output shape. Both operands are recorded.
+
+#### `std.nn.add`
+
+```text
+std.nn.add(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Elementwise sum, recorded for autodiff. The two shapes must agree.
+
+#### `std.nn.sub`
+
+```text
+std.nn.sub(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Elementwise difference, recorded for autodiff.
+
+#### `std.nn.mul`
+
+```text
+std.nn.mul(tape: Tape, a: Tensor[f32, ..], b: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Elementwise product, recorded for autodiff.
+
+#### `std.nn.matmul`
+
+```text
+std.nn.matmul(tape: Tape, a: Tensor[f32, M, K], b: Tensor[f32, K, N]) -> Tensor[f32, M, N]
+```
+
+Matrix product, recorded for autodiff. `[M, K] x [K]` is allowed too.
+
+#### `std.nn.scale`
+
+```text
+std.nn.scale(tape: Tape, a: Tensor[f32, ..], factor: Float) -> Tensor[f32, ..]
+```
+
+Multiplies every element by a constant, recording the operation.
+
+#### `std.nn.relu`
+
+```text
+std.nn.relu(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Rectified linear activation, recorded for autodiff.
+
+#### `std.nn.sigmoid`
+
+```text
+std.nn.sigmoid(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Logistic activation, recorded for autodiff.
+
+#### `std.nn.tanh`
+
+```text
+std.nn.tanh(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Hyperbolic tangent activation, recorded for autodiff.
+
+#### `std.nn.softmax`
+
+```text
+std.nn.softmax(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, ..]
+```
+
+Softmax over the last axis, recorded with its Jacobian-vector product.
+
+#### `std.nn.sum`
+
+```text
+std.nn.sum(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Sums all elements into a scalar tensor; its gradient broadcasts back.
+
+#### `std.nn.mean`
+
+```text
+std.nn.mean(tape: Tape, a: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Averages all elements into a scalar tensor.
+
+#### `std.nn.mse`
+
+```text
+std.nn.mse(tape: Tape, prediction: Tensor[f32, ..], target: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Mean squared error, reduced to a scalar and recorded for autodiff.
+
+#### `std.nn.bce`
+
+```text
+std.nn.bce(tape: Tape, probability: Tensor[f32, ..], target: Tensor[f32, ..]) -> Tensor[f32, 1]
+```
+
+Binary cross entropy from probabilities in (0, 1), clamped for numerical stability.
+
+#### `std.nn.cross_entropy`
+
+```text
+std.nn.cross_entropy(tape: Tape, logits: Tensor[f32, N, C], labels: Tensor[f32, N]) -> Tensor[f32, 1]
+```
+
+Softmax cross entropy from logits and class indices, recorded for autodiff.
+
+#### `std.nn.backward`
+
+```text
+std.nn.backward(tape: Tape, loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads
+```
+
+Runs the reverse pass and stores one gradient per parameter name. The loss must have been computed on this tape.
+
+#### `std.nn.grad`
+
+```text
+std.nn.grad(grads: Grads, name: Text) -> Tensor[f32, ..]
+```
+
+A gradient by parameter name, with the shape from the annotated result. `grads.get(name)` is the same call without a shape check.
+
+#### `std.nn.param`
+
+```text
+std.nn.param(tape: Tape, name: Text) -> Tensor[f32, ..]
+```
+
+The current value of a parameter after `step`, with the shape from the annotated result. Use it to carry weights into the next loop iteration.
+
+#### `std.nn.SGD.new`
+
+```text
+std.nn.SGD.new(learning_rate: Float) -> SGD
+```
+
+Plain stochastic gradient descent: `parameter -= learning_rate * gradient`.
+
+#### `std.nn.Adam.new`
+
+```text
+std.nn.Adam.new(learning_rate: Float, beta1: Float, beta2: Float, epsilon: Float) -> Adam
+```
+
+Adam with bias correction. Moments are kept in the optimizer, so a fresh tape does not reset them. `beta1` and `beta2` must be in [0, 1) and `epsilon` positive.
+
+#### `std.nn.step`
+
+```text
+std.nn.step(optimizer: SGD | Adam, tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport
+```
+
+Applies the gradients of the last `backward` to the parameters of `tape`. `optimizer.step(tape)` is the same call.
 
 ### `sparse`
 
@@ -2904,6 +3705,14 @@ std.bytes.from_text(text: Text) -> Bytes
 
 The UTF-8 bytes of a text. `to_text` is the way back.
 
+#### `std.bytes.from_floats`
+
+```text
+std.bytes.from_floats(values: List[Float] | Tensor[f64, ..] | Tensor[f32, ..]) -> Bytes
+```
+
+The little-endian IEEE-754 float64 bytes of a Float, List[Float], nested List[List[Float]] or f64/f32 Tensor, flattened in row-major order with no per-element boxing: `-0.0`, infinities and NaN keep their bit patterns. Nulls and non-float values are errors. Use `std.math.round_to` for NumPy-style 1e-9 rounding of predictions before hashing.
+
 ### `encoding`
 
 Bytes as text and back: hexadecimal and base64.
@@ -2959,6 +3768,14 @@ std.crypto.hmac_sha256(key: Bytes, data: Bytes) -> Bytes
 ```
 
 The HMAC-SHA256 (RFC 2104) of `data` with `key`, 32 bytes long. The result is `Bytes`, so it can be the key of the next step, as a request signature needs.
+
+#### `std.crypto.rsa_sign_jwt`
+
+```text
+std.crypto.rsa_sign_jwt(private_key_pem: Text, header_json: Text, claims_json: Text) -> Result[Text, Text]
+```
+
+Signs a JWT with RS256 (PKCS#1 v1.5, SHA-256) using a PKCS#8 PEM private key and returns the compact base64url `header.claims.signature` token (SharePoint Graph / OIDC client assertions).
 
 ### `plot`
 
@@ -3030,7 +3847,7 @@ How the `values` are spread: `bins` bars (from 1 to 1000) of equal width between
 
 ### `metrics`
 
-Counters the program makes, listed by the server's `/metrics`.
+Evaluation metrics over numeric columns (`auc`, `f1`, `log_loss`), plus counters the program makes, listed by the server's `/metrics`.
 
 #### `std.metrics.count`
 
@@ -3047,6 +3864,38 @@ std.metrics.set(name: Text, value: Float, labels: Map[Text, Text] = {})
 ```
 
 Sets the gauge called `name` to `value`, an `Int` or a `Float`: a number that goes up and down, such as the entries of a cache. The last call wins. The server lists it in `/metrics` when it runs with `--metrics`, under its own name with `# TYPE name gauge`: `name value`, or `name{label="value"} value` with labels. A value that is not finite is listed as `NaN`, `+Inf` or `-Inf`. The name and the labels follow the rules of `std.metrics.count`, with at most 1,000 label sets per name, and a name is a counter or a gauge, not both (using one for the other is an error). Needs no capability.
+
+#### `std.metrics.auc`
+
+```text
+std.metrics.auc(scores: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N]) -> Float
+```
+
+Rank-based ROC AUC with average ranks for ties, matching scikit-learn's `roc_auc_score`. Scores order with `-0.0 == 0.0` and NaN last; a single-class input gives `0.5`.
+
+#### `std.metrics.rank_sum`
+
+```text
+std.metrics.rank_sum(scores: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N]) -> Float
+```
+
+Sum of the average ranks of the positive labels, with the minimum positive rank sum `pos * (pos + 1) / 2` subtracted. `auc` divides this by `pos * neg`.
+
+#### `std.metrics.f1`
+
+```text
+std.metrics.f1(scores: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N], threshold: Float = 0.5) -> Float
+```
+
+Binary F1 of `scores >= threshold` against 0/1 `labels`: `2 * tp / (2 * tp + fp + fn)`, or `0.0` when there are no positive predictions or labels.
+
+#### `std.metrics.log_loss`
+
+```text
+std.metrics.log_loss(probabilities: List[Float] | Tensor[f64, N], labels: List[Int] | Tensor[i64, N]) -> Float
+```
+
+Binary log loss of probabilities against 0/1 `labels`, with probabilities clipped to `[1e-15, 1 - 1e-15]` and deterministic pairwise-128 summation.
 
 ### `log`
 
@@ -3334,6 +4183,38 @@ std.http.Status.Internal(message: Text) -> Status
 
 An HTTP 500.
 
+#### `std.http.get_batch`
+
+```text
+std.http.get_batch(urls: List[Text], headers?: Map[Text, Text]) -> Result[List[Result[HttpResponse, Text]], Text]
+```
+
+Short alias of `std.http.client.get_batch` for module-prefix syntax without `std.` or imports.
+
+#### `std.http.client.get_batch`
+
+```text
+std.http.client.get_batch(urls: List[Text], headers?: Map[Text, Text]) -> Result[List[Result[HttpResponse, Text]], Text]
+```
+
+Runs bounded parallel GET requests (one `Result[HttpResponse, Text]` per URL, in order). Concurrency is `TELVAX_HTTP_CONCURRENCY` (default 16) and an optional process-wide quota is `TELVAX_HTTP_RATE_LIMIT=max/window_seconds` (e.g. `60/60`).
+
+#### `std.http.get`
+
+```text
+std.http.get(url: Text, headers?: Map[Text, Text]) -> Result[HttpResponse, Text]
+```
+
+Short alias of `std.http.client.get` for module-prefix syntax without `std.` or imports.
+
+#### `std.http.post`
+
+```text
+std.http.post(url: Text, body: Text | Bytes, headers?: Map[Text, Text]) -> Result[HttpResponse, Text]
+```
+
+Short alias of `std.http.client.post` for module-prefix syntax without `std.` or imports.
+
 ### `ai`
 
 Embeddings and language models. Without `--live` they are offline stand-ins that need no network.
@@ -3374,15 +4255,127 @@ std.db.pgvector.PgVectorClient.connect(url: Text) -> PgVectorClient
 
 A vector store. With `--live` and a `postgres://` address it uses PostgreSQL with pgvector (needs `net`); otherwise it is a store in memory.
 
+#### `std.db.sqlite.query`
+
+```text
+std.db.sqlite.query(path: Text, sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Text, Text]
+```
+
+Runs a read-only SQL statement on a local SQLite database and returns the rows as a JSON array as `Text`. Available in builds with the `live` feature (#709).
+
+#### `std.db.sqlite.execute`
+
+```text
+std.db.sqlite.execute(path: Text, sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Int, Text]
+```
+
+Runs an INSERT/UPDATE/DELETE on a local SQLite database and returns the number of affected rows. Available in builds with the `live` feature (#709).
+
+#### `std.db.sqlite.open`
+
+```text
+std.db.sqlite.open(path: Text) -> Result[SqliteDb, Text]
+```
+
+Opens a persistent local SQLite connection (reused across statements, WAL supported). Available in builds with the `live` feature (#709).
+
+#### `std.db.sqlite.exec_raw`
+
+```text
+std.db.sqlite.exec_raw(path: Text, sql: Text, params?: List | Text) -> Int
+```
+
+Native-backend form of `execute`: returns affected rows directly and fails the program on error (#709).
+
+#### `std.db.sqlite.query_raw`
+
+```text
+std.db.sqlite.query_raw(path: Text, sql: Text, params?: List | Text) -> Text
+```
+
+Native-backend form of `query`: returns the JSON rows as Text directly and fails the program on error (#709).
+
 ### Other
+
+#### `std.rate.new`
+
+```text
+std.rate.new(max: Int, window_seconds: Int | Float) -> RateLimiter
+```
+
+A thread-safe sliding-window rate limiter shared across `std.task.spawn` tasks and concurrent `@endpoint` requests. At most `max` calls pass in any `window_seconds`; `acquire()` blocks until a slot is free and `available()` reports the remaining slots. Use `rate.acquire(limiter)` (or `limiter.acquire()`) before each external API call to keep a global quota such as 60 req/min.
+
+#### `std.rate.acquire`
+
+```text
+std.rate.acquire(limiter: RateLimiter) -> None
+```
+
+Wait until `limiter` has a slot in its window, then consume it. Shared by all clones of the limiter, including tasks on other threads and concurrent HTTP requests.
+
+#### `std.rate.available`
+
+```text
+std.rate.available(limiter: RateLimiter) -> Int
+```
+
+How many calls are still allowed in the current window of `limiter`, without blocking.
+
+#### `std.transformer.load`
+
+```text
+std.transformer.load(dir: Text, strict?: Bool) -> Result[CausalLM, Text]
+```
+
+Reads `config.json`, `model.safetensors` or `model.safetensors.index.json`, and checks for `tokenizer.json` (or `tokenizer.model`) in `dir`, mapping Hugging Face parameter names into a native `CausalLM`. Missing keys and shape mismatches are named `Err`s; unexpected keys are ignored unless `strict = true`. Needs `fs.read`.
+
+#### `std.transformer.KVCache.new`
+
+```text
+std.transformer.KVCache.new(config: Config, batch: Int, max_len: Int, dtype: Text) -> KVCache
+```
+
+Preallocates per-layer key/value buffers of shape `[B, Hkv, max_len, D]` for incremental decoding (`f32`, `f16`, `bf16` or `f64`; half types accumulate in `f32` and are stored rounded).
+
+#### `std.transformer.forward`
+
+```text
+std.transformer.forward(model: CausalLM, input_ids: Tensor[i64, B, T], cache?: KVCache, attention_mask?: Tensor[Bool, B, T]) -> (Tensor[f32, B, T, V], KVCache?)
+```
+
+Runs the decoder-only Transformer: RMSNorm, rotate-half RoPE, grouped-query attention with causal mask (`true` blocks), SwiGLU FFN and final logits. `cache` is mutated in place when given and returned in the second tuple element; `attention_mask` marks blocked query positions with `true`.
+
+#### `std.transformer.generate`
+
+```text
+std.transformer.generate(model: CausalLM, tokenizer: Tokenizer, prompt: Text, max_new_tokens: Int, temperature?: Float, top_p?: Float, top_k?: Int, seed?: Int, cache?: KVCache) -> Text
+```
+
+Encodes `prompt`, prefills with `forward`, then samples autoregressively with the KV cache until `eos_token_id` or `max_new_tokens`, and decodes with `skip_special_tokens = true`. Default parameters are greedy (`argmax`); non-default parameters use seeded `std.tensor.sample` with `std.random.Generator.new(seed)`.
+
+#### `std.transformer.Config.from_file`
+
+```text
+std.transformer.Config.from_file(path: Text) -> Result[Config, Text]
+```
+
+Reads a Hugging Face `config.json` for `Qwen2ForCausalLM` or `LlamaForCausalLM` and validates `vocab_size`, `hidden_size`, `num_hidden_layers`, `num_attention_heads`, `num_key_value_heads`, `head_dim`, `intermediate_size`, `rope_theta`, `rms_norm_eps` and `rope_scaling.rope_type` (`default`, `linear`, `llama3`). Needs `fs.read`.
 
 #### `std.onnx.load`
 
 ```text
-std.onnx.load(path: Text) -> Result[OnnxModel, Text]
+std.onnx.load(path: Text, provider: Text = "cpu") -> Result[OnnxModel, Text]
 ```
 
-A model in the ONNX format, loaded by ONNX Runtime on the CPU, its graph optimized and its operations spread over every core. In every build except `telvax-lite`: ONNX Runtime is loaded from the capability installed by `tvpm install onnx-runtime`, from `TELVAX_CAP_PATH` or `~/.telvax/caps/<target>/onnx-runtime-<version>/`. Without it the call is an `Err` naming that command. The static `onnx` feature keeps linking ONNX Runtime for the transitional `telvax-onnx` build. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
+A model in the ONNX format, loaded by ONNX Runtime, its graph optimized and its operations spread over every core. `provider` is `cpu` (the default), `cuda`, `tensorrt`, `directml` or `coreml`; an unavailable provider is an `Err` naming the capability or the missing hardware, never a silent CPU fallback. In every build except `telvax-lite`: ONNX Runtime is loaded from the capability installed by `tvpm install onnx-runtime` (or `onnx-runtime-cuda` for the CUDA providers), from `TELVAX_CAP_PATH` or `~/.telvax/caps/<target>/onnx-runtime-<version>/`. Without it the call is an `Err` naming that command. The static `onnx` feature keeps linking ONNX Runtime for the transitional `telvax-onnx` build. A model exported from PyTorch or Hugging Face with Optimum (`optimum-cli export onnx`) runs as it is.
+
+#### `std.onnx.providers`
+
+```text
+std.onnx.providers() -> List[Text]
+```
+
+The execution providers available in this build and loaded runtime, starting with `cpu` (RFC 0038). Needs the same installed capability as `std.onnx.load`; without it the call is an `Err` naming the install command. Use it in a health check or a test to tell what a machine can run.
 
 #### `std.onnx.ints`
 
@@ -3423,6 +4416,718 @@ std.tokenize.sentencepiece(model: Text, vocab: Text) -> Result[Tokenizer, Text]
 ```
 
 A unigram tokenizer from a SentencePiece model (`source.spm`) and a `vocab.json`, as MarianMT models ship them, which have no `tokenizer.json`: the pieces and their scores come from the model, their ids from the vocabulary, and `</s>` ends each encoding, as `MarianTokenizer` does. Available in every build except `telvax-lite`; tokenizers is pure Rust.
+
+#### `std.optim.SGD.new`
+
+```text
+std.optim.SGD.new(learning_rate: Float, momentum: Float = 0.0) -> Optimizer
+```
+
+Stochastic gradient descent, with optional momentum kept in the optimizer.
+
+#### `std.optim.Adam.new`
+
+```text
+std.optim.Adam.new(learning_rate: Float, beta1: Float = 0.9, beta2: Float = 0.999, epsilon: Float = 1e-8) -> Optimizer
+```
+
+Bias-corrected Adam with persistent moment slots.
+
+#### `std.optim.LinearWarmup.new`
+
+```text
+std.optim.LinearWarmup.new(warmup_steps: Int, start_factor: Float = 0.0) -> Schedule
+```
+
+Linear warmup multiplier from `start_factor` to 1.0 over `warmup_steps` steps.
+
+#### `std.optim.step`
+
+```text
+std.optim.step(optimizer: Optimizer, tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport
+```
+
+Applies one update to the watched variables with gradients on `tape`. `t` is the 0-based step index required when a schedule is attached; `accumulator` gates the step until its microsteps are complete.
+
+#### `std.optim.clip_grad_norm`
+
+```text
+std.optim.clip_grad_norm(tape: Tape, max_norm: Float, eps: Float = 1e-6) -> Float
+```
+
+Returns the pre-clip L2 norm of the gradients (pairwise-128 reduction) and scales every gradient by `min(1, max_norm / (norm + eps))`.
+
+#### `std.optim.clip_grad_value`
+
+```text
+std.optim.clip_grad_value(tape: Tape, max_value: Float) -> None
+```
+
+Clamps every gradient element to `[-max_value, max_value]`.
+
+#### `std.autograd.Tape.new`
+
+```text
+std.autograd.Tape.new() -> Tape
+```
+
+A fresh dynamic, multi-call recording. Create one per forward pass (or per training step); it becomes the active tape for differentiable `std.tensor` operations.
+
+#### `std.autograd.watch`
+
+```text
+std.autograd.watch(name: Text, value: Tensor[d, ...], trainable: Bool = true, no_decay: Bool = false) -> Var
+```
+
+Registers a long-lived parameter once, outside any forward pass. Any active tape that sees an operation on this value records its adjoint; gradients and optimizer slots are keyed by `name`. A duplicate name is an error.
+
+#### `std.autograd.freeze`
+
+```text
+std.autograd.freeze(var: Var) -> None
+```
+
+Marks a variable non-trainable: it gets a zero gradient and the optimizer does not change it. `var.freeze()` is the same call.
+
+#### `std.autograd.detach`
+
+```text
+std.autograd.detach(x: Tensor[d, ...]) -> Tensor[d, ...]
+```
+
+Returns a tensor sharing the data but not the recording identity, so operations on the result are not traced.
+
+#### `std.autograd.no_grad`
+
+```text
+std.autograd.no_grad(tape: Tape, fn: () -> R) -> R
+```
+
+Runs `fn` without recording differentiable operations; the previous scope is restored even if `fn` fails.
+
+#### `std.autograd.retain_graph`
+
+```text
+std.autograd.retain_graph(tape: Tape) -> None
+```
+
+Keeps the recorded graph after `backward` so more backward passes can walk it.
+
+#### `std.autograd.clear`
+
+```text
+std.autograd.clear(tape: Tape) -> None
+```
+
+Drops the nodes and accumulated gradients of a tape while keeping the current values of watched variables.
+
+#### `std.autograd.backward`
+
+```text
+std.autograd.backward(tape: Tape, loss: Tensor[d, ...] | Float, retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads
+```
+
+Runs reverse-mode autodiff from `loss`. With `accumulate = false` gradients are replaced; with `true`, `scale * g` is added to the persistent buffer. By default the tape is consumed; `retain_graph` keeps it for another pass.
+
+#### `std.autograd.grad`
+
+```text
+std.autograd.grad(grads: Grads, var: Var) -> Result[Tensor[grad_d, ...], Text]
+```
+
+The gradient of a watched variable, with the shape and dtype taken from the annotated result. `grad_d` is `f32` for `f16`/`bf16`/`f32` parameters and `Float` (`f64`) for `f64` parameters.
+
+#### `std.autograd.checkpoint`
+
+```text
+std.autograd.checkpoint(tape: Tape, segment: (Tape) -> R) -> R
+```
+
+Runs `segment` on a temporary local tape, recording only its captured inputs and the closure. During `backward` the segment is recomputed and adjoints flow through the local tape, reducing peak activation memory.
+
+#### `std.autograd.mse`
+
+```text
+std.autograd.mse(prediction: Tensor[d, ...], target: Tensor[d, ...]) -> Tensor[f32, 1]
+```
+
+Mean squared error, recorded on the active tape.
+
+#### `std.autograd.bce`
+
+```text
+std.autograd.bce(probability: Tensor[d, ...], target: Tensor[d, ...]) -> Tensor[f32, 1]
+```
+
+Binary cross entropy from probabilities, clamped for numerical stability and recorded on the active tape.
+
+#### `std.autograd.cross_entropy`
+
+```text
+std.autograd.cross_entropy(logits: Tensor[f32, N, C], labels: Tensor[f32, N], ignore_index: Int = -100) -> Tensor[f32, 1]
+```
+
+Softmax cross entropy with an ignored class index excluded from both numerator and denominator.
+
+#### `std.quantization.quantize_nf4`
+
+```text
+std.quantization.quantize_nf4(w: Tensor[d, ...], compute_dtype?: Text, block_size?: Int, double_quant?: Bool) -> Result[QuantizedTensor, Text]
+```
+
+Blockwise NF4 quantization (RFC 0053): 16-entry canonical codebook, block-64 absmax, affine uint8 double quantization and low-nibble-first packed codes. `compute_dtype` is `bf16` (default) or `f16`.
+
+#### `std.quantization.dequantize_nf4`
+
+```text
+std.quantization.dequantize_nf4(q: QuantizedTensor) -> Tensor[bf16|f16, ...]
+```
+
+Dequantizes `q` back into a tensor of its compute dtype (round-to-nearest-even).
+
+#### `std.quantization.quantized_matmul`
+
+```text
+std.quantization.quantized_matmul(q: QuantizedTensor, x: Tensor[d, ..., K]) -> Tensor[d, ..., Out]
+```
+
+Computes `x @ dequantized(q)^T` with `f32` pairwise-128 accumulation (RFC 0048/0050).
+
+#### `std.quantization.quantize_model_nf4`
+
+```text
+std.quantization.quantize_model_nf4(model: CausalLM, compute_dtype?: Text, block_size?: Int, double_quant?: Bool) -> Result[CausalLM, Text]
+```
+
+Replaces the frozen base linear projections of a `CausalLM` with NF4 handles, leaving embeddings, norms, `lm_head` and LoRA adapters untouched.
+
+#### `std.lora.Options.new`
+
+```text
+std.lora.Options.new(r: Int, alpha?: Float, dropout?: Float, targets?: List[Text], use_rslora?: Bool) -> Options
+```
+
+LoRA adapter options: rank `r`, scaling `alpha / r` (or `alpha / sqrt(r)` for rsLoRA), dropout, and Hugging Face target projection names.
+
+#### `std.lora.wrap`
+
+```text
+std.lora.wrap(model: CausalLM, opts: Options, seed?: Int) -> Result[LoRAModel, Text]
+```
+
+Wraps a causal LM with trainable low-rank `A`/`B` adapters on each target projection. `A` is seeded uniformly and `B` starts at zero, so the wrapped model matches the base at step 0; base weights stay frozen.
+
+#### `std.lora.params`
+
+```text
+std.lora.params(model: LoRAModel) -> Map[Text, Tensor]
+```
+
+The named `lora_A` / `lora_B` parameter tensors of the wrapped model in PEFT key order.
+
+#### `std.lora.set_eval`
+
+```text
+std.lora.set_eval(model: LoRAModel, eval: Bool) -> ()
+```
+
+Enables or disables LoRA dropout (`true` disables it).
+
+#### `std.lora.merge`
+
+```text
+std.lora.merge(model: LoRAModel) -> Result[(), Text]
+```
+
+Folds `scale * B @ A` into the base weights in place, tracking the delta for `unmerge`. Cannot merge an NF4-quantized base or merge twice.
+
+#### `std.lora.unmerge`
+
+```text
+std.lora.unmerge(model: LoRAModel) -> Result[(), Text]
+```
+
+Subtracts the folded delta and restores the original base weights.
+
+#### `std.lora.merged_model`
+
+```text
+std.lora.merged_model(model: LoRAModel) -> Result[CausalLM, Text]
+```
+
+Returns a plain `CausalLM` with the adapters folded into its weights.
+
+#### `std.lora.save_adapter`
+
+```text
+std.lora.save_adapter(model: LoRAModel, dir: Text) -> Result[(), Text]
+```
+
+Writes PEFT-compatible `adapter_model.safetensors` and `adapter_config.json` into `dir`.
+
+#### `std.lora.load_adapter`
+
+```text
+std.lora.load_adapter(model: LoRAModel, dir: Text) -> Result[(), Text]
+```
+
+Loads PEFT `lora_A` / `lora_B` tensors and validates `adapter_config.json` against the model and its `Options`.
+
+#### `std.lora.save_merged`
+
+```text
+std.lora.save_merged(model: LoRAModel, dir: Text) -> Result[(), Text]
+```
+
+Writes `model.safetensors`, `config.json` and the tokenizer in Hugging Face layout, readable by `std.transformer.load`.
+
+#### `std.lora.sft_loss`
+
+```text
+std.lora.sft_loss(model: LoRAModel, batch: Batch) -> Tensor[f32, 1]
+```
+
+Mean shifted cross-entropy of the wrapped model over a batch, ignoring `-100` prompt and padding labels.
+
+#### `std.lora.Trainer.new`
+
+```text
+std.lora.Trainer.new(model: LoRAModel, optimizer: AdamW, schedule?: Schedule, accum?: Int, seed?: Int) -> LoraTrainer
+```
+
+Creates a native training state holding FP32 AdamW slots, an optional cosine schedule, gradient accumulation and a seeded xoshiro256** generator.
+
+#### `std.lora.train_step`
+
+```text
+std.lora.train_step(trainer: LoraTrainer, model: LoRAModel, batch: Batch, max_grad_norm?: Float) -> Result[Float?, Text]
+```
+
+Runs one micro-batch through the LoRA backward pass, accumulates gradients, clips their norm and steps AdamW when ready, returning `Some(loss)` on an optimizer step.
+
+#### `std.optim.AdamW.new`
+
+```text
+std.optim.AdamW.new(lr: Float, beta1?: Float, beta2?: Float, eps?: Float, weight_decay?: Float, loss_scale?: Float, master_weights?: Bool) -> AdamW
+```
+
+AdamW optimizer with FP32 `m`, `v` and master-weight slots.
+
+#### `std.optim.CosineSchedule.new`
+
+```text
+std.optim.CosineSchedule.new(total_steps: Int, min_lr?: Float, warmup_steps?: Int, base_lr?: Float) -> Schedule
+```
+
+Cosine learning-rate schedule with linear warmup.
+
+#### `std.optim.accumulate`
+
+```text
+std.optim.accumulate(n: Int) -> Accumulator
+```
+
+An accumulator that averages gradients over `n` micro-batches before an optimizer step.
+
+#### `std.data.load_jsonl`
+
+```text
+std.data.load_jsonl(path: Text) -> Result[Dataset, Text]
+```
+
+Reads a JSONL SFT corpus with prompt and completion text fields.
+
+#### `std.data.load_parquet`
+
+```text
+std.data.load_parquet(path: Text, prompt_col: Text, completion_col: Text) -> Result[Dataset, Text]
+```
+
+Reads the prompt and completion string columns of a Parquet SFT corpus.
+
+#### `std.data.encode_sft`
+
+```text
+std.data.encode_sft(dataset: Dataset, tokenizer: Tokenizer, max_seq_len: Int, add_eos?: Bool) -> Result[EncodedDataset, Text]
+```
+
+Tokenizes prompts and completions into `input_ids` and `labels`, masking every prompt token with `-100` and optionally appending EOS.
+
+#### `std.data.batches`
+
+```text
+std.data.batches(encoded: EncodedDataset, batch_size: Int, pad_token_id: Int, shuffle?: Bool, seed?: Int) -> Result[List[Batch], Text]
+```
+
+Right-pads encoded samples with `pad_token_id`, sets `attention_mask` to `true` for real tokens and pads `labels` with `-100`. `shuffle` uses a seeded xoshiro256** generator.
+
+#### `std.checkpoint.State.new`
+
+```text
+std.checkpoint.State.new(params: Map[Text, Tensor], optimizer?: AdamW, schedule?: Schedule, rng?: Generator, step?: Int, epoch?: Int, seed?: Int, meta?: Map[Text, Text]) -> State
+```
+
+Pure snapshot of parameters, FP32 optimizer slots, schedule, 4×u64 RNG state, progress and metadata (RFC 0054).
+
+#### `std.checkpoint.save`
+
+```text
+std.checkpoint.save(dir: Text, state: State, force?: Bool) -> Result[(), Text]
+```
+
+Atomically writes a versioned checkpoint directory with 2 GiB safetensors shards, SHA-256 checksums, optional PEFT adapter files and `checkpoint.json`.
+
+#### `std.checkpoint.load`
+
+```text
+std.checkpoint.load(dir: Text) -> Result[State, Text]
+```
+
+Verifies manifest format, version, shard checksums, keys, optimizer slots, RNG algorithm and scheduler compatibility, then restores a `State`.
+
+#### `std.eval.perplexity`
+
+```text
+std.eval.perplexity(model: CausalLM, dataset: EncodedDataset, batch_size: Int) -> Result[Float, Text]
+```
+
+Exponentiated mean shifted NLL over supervised (`!= -100`) tokens with `f32` accumulation.
+
+#### `std.eval.exact_match`
+
+```text
+std.eval.exact_match(model: CausalLM, tokenizer: Tokenizer, prompts: List[Text], references: List[Text], generate_opts: Map[Text, Float], seed?: Int) -> Result[Float, Text]
+```
+
+Fraction of generations equal to references after whitespace collapse and lowercasing; deterministic with greedy decoding or a fixed seed.
+
+#### `std.eval.latency`
+
+```text
+std.eval.latency(model: CausalLM, tokenizer: Tokenizer, prompts: List[Text], generate_opts: Map[Text, Float], warmup?: Int, runs?: Int) -> Result[LatencyReport, Text]
+```
+
+Measures p50/p95 per-request latency, median TTFT and generated tokens/s over `warmup` + `runs` generations.
+
+#### `std.tokenize.encode_batch`
+
+```text
+std.tokenize.encode_batch(tokenizer: Tokenizer, texts: List[Text], max_length: Int, pad_to_max?: Bool) -> (Tensor[i64, N, L], Tensor[i64, N, L])
+```
+
+Batch tokenization with truncation and right padding that gives `(input_ids, attention_mask)` as dynamic `Tensor[i64, N, L]` ready for `std.onnx.from_tensor`.
+
+#### `std.gcp.access_token`
+
+```text
+std.gcp.access_token(scopes: List[Text], credentials_path?: Text) -> Result[Text, Text]
+```
+
+Application Default Credentials token: `GOOGLE_OAUTH_ACCESS_TOKEN`/`ACCESS_TOKEN`, a service-account JSON (RS256 JWT exchange), or the GCP metadata server. Without an explicit path it follows the ADC chain, including Workload Identity in Cloud Run.
+
+#### `std.gcp.gcs_read`
+
+```text
+std.gcp.gcs_read(bucket: Text, object: Text, token?: Text) -> Result[Bytes, Text]
+```
+
+Reads an object from Google Cloud Storage over REST; `token` defaults to ADC.
+
+#### `std.gcp.gcs_write`
+
+```text
+std.gcp.gcs_write(bucket: Text, object: Text, data: Text | Bytes, token?: Text) -> Result[(), Text]
+```
+
+Uploads an object to Google Cloud Storage with `uploadType=media`; `token` defaults to ADC.
+
+#### `std.gcp.bigquery_query`
+
+```text
+std.gcp.bigquery_query(project: Text, query: Text, token?: Text) -> Result[Text, Text]
+```
+
+Runs a Standard SQL query through the BigQuery REST API and returns the JSON reply as `Text` (parse it with `std.json.parse`); `token` defaults to ADC.
+
+#### `std.gcp.bigquery_load`
+
+```text
+std.gcp.bigquery_load(project: Text, dataset: Text, table: Text, source_uri: Text, token?: Text) -> Result[Text, Text]
+```
+
+Submits a BigQuery load job (PARQUET or CSV from `gs://`) with `WRITE_TRUNCATE` and `CREATE_NEVER`, returning the job JSON as Text; `token` defaults to ADC. Override the endpoint with `TELVAX_BQ_ENDPOINT` for emulators.
+
+#### `std.gcp.gcs_list`
+
+```text
+std.gcp.gcs_list(bucket: Text, prefix?: Text, token?: Text) -> Result[Text, Text]
+```
+
+Lists objects in a GCS bucket, returning the JSON reply as Text; `token` defaults to ADC. Override with `TELVAX_GCS_ENDPOINT`.
+
+#### `std.gcp.gcs_copy`
+
+```text
+std.gcp.gcs_copy(src_bucket: Text, src_object: Text, dst_bucket: Text, dst_object: Text, token?: Text) -> Result[(), Text]
+```
+
+Copies an object between GCS buckets.
+
+#### `std.gcp.gcs_delete`
+
+```text
+std.gcp.gcs_delete(bucket: Text, object: Text, token?: Text) -> Result[(), Text]
+```
+
+Deletes an object from GCS.
+
+#### `std.gcp.secret_access`
+
+```text
+std.gcp.secret_access(project: Text, secret: Text, version?: Text | Int, token?: Text) -> Result[Text, Text]
+```
+
+Reads and base64-decodes a Secret Manager secret version (`latest` by default). Override with `TELVAX_SM_ENDPOINT`.
+
+#### `std.gcp.pubsub_pull`
+
+```text
+std.gcp.pubsub_pull(project: Text, subscription: Text, max_messages: Int, wait_seconds?: Int) -> Result[List[Value], Text]
+```
+
+Pulls up to `max_messages` messages in one request and returns `[{ackId, data}]` with `data` decoded as UTF-8 Text. Use with `std.gcp.pubsub_ack` to process webhook streams in batches without one cold start per event. Override with `TELVAX_PUBSUB_ENDPOINT`.
+
+#### `std.gcp.pubsub_ack`
+
+```text
+std.gcp.pubsub_ack(project: Text, subscription: Text, ack_ids: List[Text]) -> Result[None, Text]
+```
+
+Acknowledges a batch of Pub/Sub `ackId`s returned by `std.gcp.pubsub_pull`.
+
+#### `std.gcp.bigquery_insert_rows`
+
+```text
+std.gcp.bigquery_insert_rows(project: Text, dataset: Text, table: Text, rows: List[Value]) -> Result[None, Text]
+```
+
+Streams a batch of JSON row objects directly to BigQuery via `tabledata.insertAll` (no GCS/LoadJob round trip). Errors from `insertErrors` are returned as `Err`.
+
+#### `std.gcp.bigquery_query_rows`
+
+```text
+std.gcp.bigquery_query_rows(project: Text, query: Text, token?: Text) -> Result[List[Value], Text]
+```
+
+Like `std.gcp.bigquery_query`, but returns the rows as a `List[Value]` of objects (using the reply schema) without a second `std.json.parse`.
+
+#### `std.gcp.gcs_write_batch`
+
+```text
+std.gcp.gcs_write_batch(bucket: Text, objects: List[Value], token?: Text) -> Result[List[Text], Text]
+```
+
+Uploads `[{name, data}]` in parallel (bounded by `TELVAX_HTTP_CONCURRENCY`, default 16), returning one name or `Err(...)` per object in order.
+
+#### `std.rate.limit_global`
+
+```text
+std.rate.limit_global(name: Text, max: Int, window_seconds: Int | Float) -> RateLimiter
+```
+
+Returns the process-wide named sliding-window limiter `name`, creating it with `max` calls per `window_seconds` if needed. Shared across all `@endpoint` calls and `std.task.spawn` tasks, including worker interpreters in `TELVAX_THREADS`.
+
+#### `std.gcp.vertex_generate`
+
+```text
+std.gcp.vertex_generate(project: Text, location: Text, model: Text, prompt: Text, token?: Text) -> Result[Text, Text]
+```
+
+Calls Vertex AI `generateContent` for a Gemini model using ADC by default; returns the first candidate text. Override the endpoint with `TELVAX_VERTEX_ENDPOINT` for local emulation.
+
+#### `std.gcp.pubsub_publish`
+
+```text
+std.gcp.pubsub_publish(project: Text, topic: Text, data: Text, token?: Text) -> Result[Text, Text]
+```
+
+Publishes a message to a Pub/Sub topic, returning the publish reply as Text. Override with `TELVAX_PUBSUB_ENDPOINT`.
+
+#### `std.infra.plan`
+
+```text
+std.infra.plan(spec: Text) -> Result[Text, Text]
+```
+
+Compares a JSON infrastructure spec with the current GCP REST state and returns a plan with `add`, `change` and `unchanged` resources. Uses ADC and `TELVAX_INFRA_ENDPOINT` for local emulation.
+
+#### `std.infra.apply`
+
+```text
+std.infra.apply(spec: Text) -> Result[Text, Text]
+```
+
+Creates or updates the resources of a JSON infrastructure spec directly through GCP REST APIs and returns an apply report.
+
+#### `std.infra.destroy`
+
+```text
+std.infra.destroy(spec: Text) -> Result[Text, Text]
+```
+
+Deletes the resources declared in a JSON infrastructure spec through GCP REST APIs.
+
+#### `std.infra.state`
+
+```text
+std.infra.state(spec: Text) -> Result[Text, Text]
+```
+
+Reads the current GCP REST state of the resources declared in a JSON infrastructure spec.
+
+#### `std.oidc.verify`
+
+```text
+std.oidc.verify(token: Text, jwks_url: Text, issuer: Text, audience: Text) -> Result[Text, Text]
+```
+
+Verifies an RS256 OIDC JWT against a JWKS document, checks `iss`, `aud` and `exp`, and returns the claim object as JSON `Text`. Intended for validating `x-user-token` in `@endpoint` handlers.
+
+#### `std.docker.ping`
+
+```text
+std.docker.ping() -> Result[Text, Text]
+```
+
+Native Docker Engine API client (Unix socket or `TELVAX_DOCKER_HOST`), no CLI or Python SDK (#710).
+
+#### `std.docker.version`
+
+```text
+std.docker.version() -> Result[Text, Text]
+```
+
+Returns the Engine version JSON as Text.
+
+#### `std.docker.images_list`
+
+```text
+std.docker.images_list() -> Result[Text, Text]
+```
+
+Lists local images as JSON Text.
+
+#### `std.docker.containers_list`
+
+```text
+std.docker.containers_list(all?: Bool) -> Result[Text, Text]
+```
+
+Lists containers as JSON Text.
+
+#### `std.docker.container_create`
+
+```text
+std.docker.container_create(image: Text, cmd: List[Text], env?: List[Text]) -> Result[Text, Text]
+```
+
+Creates a container over the Engine API, returning its JSON with the id.
+
+#### `std.docker.container_start`
+
+```text
+std.docker.container_start(id: Text) -> Result[Text, Text]
+```
+
+Starts a container.
+
+#### `std.docker.container_wait`
+
+```text
+std.docker.container_wait(id: Text) -> Result[Text, Text]
+```
+
+Waits for a container and returns its exit status JSON.
+
+#### `std.docker.container_remove`
+
+```text
+std.docker.container_remove(id: Text) -> Result[Text, Text]
+```
+
+Force-removes a container.
+
+#### `std.docker.container_logs`
+
+```text
+std.docker.container_logs(id: Text) -> Result[Text, Text]
+```
+
+Reads container stdout/stderr logs.
+
+#### `std.terraform.version`
+
+```text
+std.terraform.version() -> Result[Text, Text]
+```
+
+Runs `terraform version -json` natively, no Python wrapper (#710).
+
+#### `std.terraform.init`
+
+```text
+std.terraform.init(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform init` in `dir`.
+
+#### `std.terraform.plan`
+
+```text
+std.terraform.plan(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform plan -json` and returns the machine-readable plan as Text.
+
+#### `std.terraform.apply`
+
+```text
+std.terraform.apply(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform apply -json -auto-approve`.
+
+#### `std.terraform.destroy`
+
+```text
+std.terraform.destroy(dir: Text, vars_json?: Text) -> Result[Text, Text]
+```
+
+Runs `terraform destroy -json -auto-approve`.
+
+#### `std.terraform.output`
+
+```text
+std.terraform.output(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform output -json`.
+
+#### `std.terraform.state`
+
+```text
+std.terraform.state(dir: Text) -> Result[Text, Text]
+```
+
+Runs `terraform state pull`.
+
+#### `std.terraform.plan_summary`
+
+```text
+std.terraform.plan_summary(plan_json: Text) -> Result[Text, Text]
+```
+
+Summarizes a `terraform plan -json` into `{"add":n,"change":n,"remove":n}` as Text.
 
 ## Types
 
@@ -3478,6 +5183,47 @@ What `std.http.client` gives back: the status, the headers and the body. The bod
 | `text() -> Result[Text, Text]` | The body read as UTF-8 text, or the position of the first byte that is not valid (use `bytes()` then). |
 | `bytes() -> Bytes` | The body as it came. |
 
+### `std.transformer.CausalLM`
+
+A native Hugging Face Qwen2/Llama causal language model made by `std.transformer.load`. Its `params()` map exposes named parameter tensors and `config()` returns its validated `Config`.
+
+| Method | What it does |
+|---|---|
+| `config() -> Config` | The validated `Config` of this model. |
+| `params() -> Map[Text, Tensor]` | All named HF parameter tensors; tied `lm_head.weight` shares the embedding buffer. |
+
+### `std.transformer.KVCache`
+
+Preallocated key/value buffers made by `std.transformer.KVCache.new` for incremental decoding: `append`, `slice`, `len` and `clear`.
+
+| Method | What it does |
+|---|---|
+| `append(layer: Int, k: Tensor, v: Tensor) -> None` | Writes `[B, Hkv, S, D]` keys and values for `layer` at `len()` and advances the length. |
+| `slice(layer: Int, start: Int, end: Int) -> (Tensor, Tensor)` | Returns the cached keys and values of `layer` in `[B, Hkv, end-start, D]` layout. |
+| `len() -> Int` | The number of cached sequence positions. |
+| `clear() -> None` | Resets the cached length to 0. |
+
+### `std.transformer.Config`
+
+A validated Hugging Face Qwen2/Llama model config made by `std.transformer.Config::from_file`. Its accessors read geometry such as `hidden_size()`, `num_key_value_heads()` and `rope_scaling()`.
+
+| Method | What it does |
+|---|---|
+| `architectures() -> List[Text]` | The supported architecture names from `config.json`. |
+| `hidden_size() -> Int` | The model dimension `C`. |
+| `num_hidden_layers() -> Int` | The number of Transformer blocks. |
+| `num_attention_heads() -> Int` | The number of query heads `H`. |
+| `num_key_value_heads() -> Int` | The number of key/value heads `Hkv` for grouped-query attention. |
+| `intermediate_size() -> Int` | The SwiGLU inner dimension `I`. |
+| `head_dim() -> Int` | The dimension `D` of each attention head. |
+| `rope_theta() -> Float` | The RoPE base `base`. |
+| `rope_scaling() -> Value` | The `rope_scaling` object from `config.json` as `std.json.Value` (null when absent). |
+| `vocab_size() -> Int` | The number of token ids `V`. |
+| `max_position_embeddings() -> Int?` | The maximum supported sequence length, if set. |
+| `rms_norm_eps() -> Float` | The epsilon added inside RMSNorm. |
+| `tie_word_embeddings() -> Bool` | Whether `lm_head.weight` shares `model.embed_tokens.weight`. |
+| `eos_token_id() -> Int?` | The end-of-sequence token id, if set. |
+
 ### `std.json.Value`
 
 Made by `std.json.parse` with the annotation `Result[Value, Text]`, or found inside another `Value`. JSON as it came: null, a Bool, a number, a text, a list or an object. Its methods read it without declaring a type first, for data whose fields change from one record to the next (a number in one, a text in another). `std.json.stringify` writes it as it is, and `std.table.from_json` turns a list of objects into a table.
@@ -3508,7 +5254,7 @@ Made by `std.bytes.from_text`, `std.fs.read_bytes`, `std.encoding` or `std.crypt
 | `slice(from: Int, to: Int) -> Bytes` | The bytes from `from` up to, not including, `to`. A negative index counts from the end and one past either end stops at it, as for `xs[from:to]`. |
 | `concat(other: Bytes) -> Bytes` | The bytes followed by `other`, as new bytes. |
 | `to_text() -> Result[Text, Text]` | The bytes read as UTF-8 text, or the position of the first byte that is not valid. |
-| `to_list() -> List[Int]` | Each byte as a whole number from 0 to 255. |
+| `to_list() -> List[Int]` | The bytes as a list of integers from 0 to 255. |
 
 ### `std.ml.Scaler`
 
@@ -3516,10 +5262,10 @@ Made by `std.ml.Scaler.fit(values)`: the mean and the population standard deviat
 
 | Method | What it does |
 |---|---|
-| `apply(values: List[Float]) -> List[Float]` | Each value minus the training mean, divided by the training deviation. |
-| `inverse(values: List[Float]) -> List[Float]` | Undoes `apply`: a scaled prediction back in the units of the data. |
-| `mean() -> Float` | The training mean. |
-| `std() -> Float` | The training standard deviation (1 when it was 0). |
+| `apply(values: List[Float]) -> List[Float]` | Standardizes values with the mean and population std fitted on the training rows. |
+| `inverse(values: List[Float]) -> List[Float]` | Reverses `apply`, recovering the original values. |
+| `mean() -> Float` | The fitted mean of the training values. |
+| `std() -> Float` | The fitted population standard deviation of the training values. |
 
 ### `std.ml.LabelEncoder`
 
@@ -3527,9 +5273,9 @@ Made by `std.ml.LabelEncoder.fit(values)`: the classes of the training values, i
 
 | Method | What it does |
 |---|---|
-| `encode(values: List[Text]) -> List[Int]` | Each value as the position of its class. A value that was not in training is an error that lists the classes. |
-| `decode(ids: List[Int]) -> List[Text]` | Each position back as its class: the predictions of a model as labels. |
-| `classes() -> List[Text]` | The classes, in order. |
+| `encode(value: Text) -> Int?` | The integer code of a label seen when fitting, or `None` for an unseen label. |
+| `decode(code: Int) -> Text?` | The label of a code, or `None` when the code is out of range. |
+| `classes() -> List[Text]` | The fitted classes in sorted order. |
 
 ### `std.ml.Features`
 
@@ -3537,10 +5283,137 @@ Made by `std.ml.Features.fit(train, target, numeric, categorical)`: everything l
 
 | Method | What it does |
 |---|---|
-| `transform(t: Table[Row]) -> Tensor[f32, N, D]` | The rows of `t` as a matrix with one row per row of `t` and `width()` columns, using what was learned in training. The table needs the feature columns; the target is not read. |
-| `names() -> List[Text]` | The name of each column of `transform`: the numeric features, then `column=class` for each class of each categorical one. |
-| `width() -> Int` | How many columns `transform` gives. |
-| `target() -> Text` | The column the model predicts. |
+| `transform(row: Map[Text, Float]) -> List[Float]` | Produces the feature vector of one row using the fitted statistics and encodings. |
+| `names() -> List[Text]` | The feature names in the order of the produced vector. |
+| `width() -> Int` | The number of features in the produced vector. |
+| `target() -> Text` | The name of the target column, if one was given when fitting. |
+
+### `std.optim.AdamW`
+
+An `AdamW` optimizer with FP32 slots, also accepted by `std.lora.Trainer.new` (RFC 0053).
+
+| Method | What it does |
+|---|---|
+| `step(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport | () -> Int` | Applies one autograd update; with no arguments gives the update count of the native `AdamW` helper. |
+| `set_schedule(schedule: Schedule) -> None` | Attaches an LR schedule to the optimizer. |
+| `state() -> Map[Text, Tensor[f32, ...]]` | A flat map of FP32 moment, master-weight and step slots, suitable for saving. |
+| `load_state(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]` | Restores saved slots, checking their shapes against the watched parameters. |
+
+### `std.optim.Optimizer`
+
+Made by `std.optim.SGD.new`, `Adam.new` or `AdamW.new`: holds persistent moment and FP32 master slots keyed by parameter name.
+
+| Method | What it does |
+|---|---|
+| `set_schedule(schedule: Schedule) -> None` | Attaches an LR schedule to the optimizer. |
+| `state() -> Map[Text, Tensor[f32, ...]]` | A flat map of FP32 moment, master-weight and step slots, suitable for saving. |
+| `load_state(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]` | Restores saved slots, checking their shapes against the watched parameters. |
+| `step(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport` | Applies the gradients recorded on the tape to its parameters. AdamW keeps its moments and FP32 master slots in the optimizer. |
+
+### `std.optim.StepReport`
+
+Returned by `std.optim.step`: the step index, learning rate, pre-clip gradient norm and overflow flag.
+
+| Method | What it does |
+|---|---|
+| `step() -> Int` | The 1-based optimizer update count. |
+| `lr() -> Float` | The learning rate used by this step. |
+| `grad_norm() -> Float` | The pre-clip L2 norm of the gradients. |
+| `overflow() -> Bool` | Whether a gradient overflow was detected. |
+
+### `std.autograd.Tape`
+
+Made by `std.autograd.Tape.new()`: a dynamic multi-call reverse-mode recording over differentiable `std.tensor` operations.
+
+| Method | What it does |
+|---|---|
+| `bind(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]` | Registers a parameter under `name` and returns it unchanged. The same call as `std.nn.bind(tape, name, value)`. |
+| `backward(loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads` | Runs the reverse pass from `loss` and returns the gradients. The function form `std.autograd.backward` takes the tape as its first argument. |
+| `retain_graph() -> None` | Keeps the graph after `backward` for another reverse pass. |
+| `clear() -> None` | Drops nodes and gradients while keeping the current parameter values. |
+| `checkpoint(segment: (Tape) -> R) -> R` | Records only the inputs and closure of `segment`, recomputing it during `backward`. |
+| `param(name: Text) -> Tensor[f32, ..]` | The current value of a parameter, after the last optimizer step. The function form `std.nn.param` also checks the annotated shape. |
+
+### `std.autograd.Var`
+
+Made by `std.autograd.watch`: a long-lived parameter handle read with `value()` and queried with `requires_grad()`.
+
+| Method | What it does |
+|---|---|
+| `value() -> Tensor` | The current value of the watched variable. |
+| `requires_grad() -> Bool` | Whether the variable is trainable. |
+| `freeze() -> None` | Freezes the variable, so its gradient is zero. |
+| `name() -> Text` | The name given to `std.autograd.watch`. |
+
+### `std.autograd.Grads`
+
+Made by `std.autograd.backward`: gradients of the watched variables, read with `std.autograd.grad` or `get(name)`.
+
+| Method | What it does |
+|---|---|
+| `get(name: Text) -> Tensor[f32, ..]` | The gradient of a parameter by name. The function forms `std.nn.grad` and `std.autograd.grad` also check the annotated shape. |
+
+### `std.nn.Tape`
+
+Made by `std.nn.Tape.new()`: the operations of one training step, the named parameters and their gradients. Create a new tape each iteration of the training loop.
+
+| Method | What it does |
+|---|---|
+| `bind(name: Text, value: Tensor[f32, ..]) -> Tensor[f32, ..]` | Registers a parameter under `name` and returns it unchanged. The same call as `std.nn.bind(tape, name, value)`. |
+| `backward(loss: Tensor[f32, 1], retain_graph: Bool = false, accumulate: Bool = false, scale: Float = 1.0) -> Grads` | Runs the reverse pass from `loss` and returns the gradients. The function form `std.autograd.backward` takes the tape as its first argument. |
+| `retain_graph() -> None` | Keeps the graph after `backward` for another reverse pass. |
+| `clear() -> None` | Drops nodes and gradients while keeping the current parameter values. |
+| `checkpoint(segment: (Tape) -> R) -> R` | Records only the inputs and closure of `segment`, recomputing it during `backward`. |
+| `param(name: Text) -> Tensor[f32, ..]` | The current value of a parameter, after the last optimizer step. The function form `std.nn.param` also checks the annotated shape. |
+
+### `std.nn.Grads`
+
+Made by `backward`: a gradient for each parameter of the tape, read by name with `get` or `std.nn.grad`.
+
+| Method | What it does |
+|---|---|
+| `get(name: Text) -> Tensor[f32, ..]` | The gradient of a parameter by name. The function forms `std.nn.grad` and `std.autograd.grad` also check the annotated shape. |
+
+### `std.nn.SGD`
+
+Made by `std.nn.SGD.new(rate)`: plain stochastic gradient descent.
+
+### `std.nn.Adam`
+
+Made by `std.nn.Adam.new(rate, beta1, beta2, epsilon)`: Adam with bias correction and moments kept between steps.
+
+### `std.nn.Optimizer`
+
+Either `std.nn.SGD` or `std.nn.Adam`; both have `step(tape)`.
+
+| Method | What it does |
+|---|---|
+| `set_schedule(schedule: Schedule) -> None` | Attaches an LR schedule to the optimizer. |
+| `state() -> Map[Text, Tensor[f32, ...]]` | A flat map of FP32 moment, master-weight and step slots, suitable for saving. |
+| `load_state(state: Map[Text, Tensor[f32, ...]]) -> Result[(), Text]` | Restores saved slots, checking their shapes against the watched parameters. |
+| `step(tape: Tape, t: Int? = None, accumulator: Accumulator? = None) -> StepReport` | Applies the gradients recorded on the tape to its parameters. AdamW keeps its moments and FP32 master slots in the optimizer. |
+
+### `std.ml.GBDT`
+
+Made by `std.ml.GBDT.fit` / `fit_valid`: a fitted histogram gradient booster with its bin edges, trees, classes and feature importances. `std.model.save` writes the whole model.
+
+| Method | What it does |
+|---|---|
+| `predict(x: Tensor[f32, N, D]) -> Tensor[f32, N]` | Predictions: probabilities for binary, labels for multiclass, values for regression. |
+| `predict_proba(x: Tensor[f32, N, D]) -> Tensor[f32, ..]` | Class probabilities; `[N]` for binary, `[N, C]` for multiclass. |
+| `importances() -> Map[Text, Float]` | Normalized split gain per feature, in the order `f0`, `f1`, ... of the columns used for fitting. |
+| `best_iteration() -> Int` | The best iteration on the validation split. |
+| `n_trees() -> Int` | The number of trees kept in the model. |
+| `classes() -> List[Text]` | The classes in sorted order, for classification. |
+
+### `std.ml.LogisticSGDModel`
+
+Made by `std.ml.fit_logistic_sgd` / `fit_logistic_sgd_batches`: f64 weights and bias fitted by the native streaming logistic SGD kernel. `weights()` returns the `List[Float]` of `D` weights and `bias()` returns the intercept.
+
+| Method | What it does |
+|---|---|
+| `weights() -> List[Float]` | The fitted f64 weight vector in feature order; use `std.tensor.from_vec` for a `Tensor[f64, D]`. |
+| `bias() -> Float` | The fitted intercept; regularization is not applied to it. |
 
 ### `std.onnx.OnnxModel`
 
@@ -3552,7 +5425,7 @@ Made by `std.onnx.load(path)`: a model run by ONNX Runtime. Available in every b
 | `outputs() -> List[(Text, Text, List[Int])]` | The outputs of the model, as `inputs`. |
 | `run(inputs: Map[Text, OnnxValue]) -> Result[Map[Text, OnnxValue], Text]` | Runs the model on its inputs, by name, and gives every output by name. A missing input, a shape or an element type the model does not take is an `Err` with ONNX Runtime's message. Calls on one model run one after the other. |
 | `save(value, path: Text) -> Result[None, Text]` | Writes `value` with the safetensors format to `path`, exactly as `std.model.save(value, path)` does (same bytes, same errors; RFC 0034). Load it back with `std.model.load`/`model.load`. Needs `fs.write`. |
-| `run_batch(t: Tensor[f32, ..]) -> Result[OnnxValue, Text]` | Runs the model once on an f32 tensor whose first dimension is a batch: `std.tensor.stack` makes one from a list of images. The first model output is returned, with one row per input in the same order as the images, so N images cost one ONNX Runtime call. A shape or element type the model does not take is a Text error. |
+| `run_batch(t: Tensor[f32, ..], chunk?: Int) -> Result[OnnxValue, Text]` | Runs the model on an f32 tensor whose first dimension is a batch: `std.tensor.stack` makes one from a list of images. `chunk` is the number of rows per ONNX Runtime call. Omit it to let the runtime pick one from the tensor shape (about 16 MB of input per call, clamped to 32-128 rows), pass a positive `Int` to set it, or pass 0 for one call over the whole batch. Fewer calls save dispatch but cost more to stack and split: 32-128 is the range to start tuning in, and a batch of a few thousand in one call is often slower than per-image `run`. The first model output is returned, with one row per input in the same order, so changing `chunk` does not change the result. A shape or element type the model does not take is a Text error. |
 
 ### `std.onnx.OnnxValue`
 
@@ -3563,6 +5436,7 @@ A tensor for or from a model, kept as ONNX Runtime has it, so an output goes bac
 | `shape() -> List[Int]` | The dimensions of the tensor. |
 | `kind() -> Text` | The element type: `float32`, `int64` or `bool`. |
 | `floats() -> List[Float]` | The values of a `float32` tensor, in row-major order. |
+| `rows(width: Int) -> List[List[Float]]` | The values of a `float32` tensor as rows of `width` values, taken straight from the contiguous buffer in row-major order. `width` is normally the last dimension of a batch output, so `model.run_batch(batch).unwrap().rows(width)` gives one feature row per input without slicing a flat list in the interpreter (#580). It is an error when `width` is not positive or does not divide the number of values. |
 | `ints() -> List[Int]` | The values of an `int64` or `bool` tensor, in row-major order. |
 | `top_k(k: Int, normalize: Text) -> List[List[(Int, Float)]]` | For each vector along the last dimension of a `float32` tensor (each row of the logits), its `k` largest values with their positions, largest first; a tie goes to the lower position. `normalize` is `none`, `softmax` or `log_softmax`, applied to each vector first. In native code: the step of a beam search over a vocabulary of 60,000 tokens, or the label of each token of a tagger. |
 | `take_rows(rows: List[Int]) -> OnnxValue` | The rows of the first dimension at `rows`, in that order, a row possibly more than once: the reordering of the cache of a decoder after a step of a beam search. |
@@ -3628,7 +5502,7 @@ Made by `std.random.Generator.new(seed)`. The algorithm is documented and fixed:
 
 ### `std.time.Duration`
 
-Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. It is an object, so use the methods and `std.time.add(t, d)` instead of operators.
+Made by `std.time.duration(seconds)`. A length of time stored as a number of seconds; `seconds`, `minutes`, `hours` and `days` read it in those units, `add` and `sub` combine two of them without changing either, and `compare` gives -1, 0 or 1. Two durations also add, subtract, compare and test equal as values; a `Timestamp` plus or minus a duration keeps its type and `date + 1` adds whole days (RFC 0040).
 
 | Method | What it does |
 |---|---|
@@ -3639,6 +5513,25 @@ Made by `std.time.duration(seconds)`. A length of time stored as a number of sec
 | `add(other: Duration) -> Duration` | The two lengths added, as a new duration. |
 | `sub(other: Duration) -> Duration` | The other length taken away from this one, as a new duration. |
 | `compare(other: Duration) -> Int` | -1, 0 or 1 when this duration is shorter, equal to or longer than the other. |
+
+### `std.task.TaskHandle`
+
+Handle to a background task started by `std.task.spawn`; check `is_done()`, request `cancel()` or bound the wait with `wait(timeout_seconds?)`.
+
+| Method | What it does |
+|---|---|
+| `is_done() -> Bool` | Whether the background task has finished. |
+| `cancel() -> Bool` | Requests cooperative cancellation of the task, checked between statements; returns whether it was still running. |
+| `wait(timeout_seconds?: Float) -> Result[None, Text]` | Waits for the background task to finish, up to `timeout_seconds`; returns `Err` when the timeout expires. |
+
+### `std.rate.RateLimiter`
+
+Made by `std.rate.new(max, window_seconds)`. A sliding-window quota shared by every clone of the limiter, including `std.task.spawn` tasks on other threads and concurrent `@endpoint` requests. Call `acquire()` before each external request to cap the total rate (e.g. 60 req/min).
+
+| Method | What it does |
+|---|---|
+| `acquire() -> None` | Blocks until a slot is free in the window, then consumes it. Safe to call from many tasks and requests at once. |
+| `available() -> Int` | How many calls are still allowed in the current window, without blocking. |
 
 ### `std.cache.Cache`
 
@@ -3665,6 +5558,15 @@ What the producer of `Response.events` receives. `send(data)` writes one event, 
 | `send(data: Text)` | Writes one event. A `Text` is sent as it is, any other value as JSON. A text with several lines becomes several `data:` lines. If the client has gone, this is an error that ends the producer. |
 | `event(name: Text, data: Text)` | Writes an event with a name (an `event:` line), such as `done`. |
 | `comment(text: Text)` | Writes a comment line (starts with `:`). Clients ignore it; it keeps the connection open. |
+
+### `std.db.sqlite.SqliteDb`
+
+A persistent connection opened by `std.db.sqlite.open(path)`.
+
+| Method | What it does |
+|---|---|
+| `execute(sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Int, Text]` | Runs an INSERT/UPDATE/DELETE (or a multi-statement script without params) on the persistent connection. |
+| `query(sql: Text, params?: List[Text | Int | Float | Bool | None]) -> Result[Text, Text]` | Runs a SELECT on the persistent connection and returns rows as a JSON array as Text. |
 
 ### `std.db.postgres.PostgresClient`
 
@@ -3702,6 +5604,9 @@ Made by `OpenAIClient.new(model)`. `complete(prompt)` gives the answer to one pr
 | `with_key(key: Text) -> OpenAIClient` | A client with this API key instead of `OPENAI_API_KEY`: the key a visitor gives, for instance. Without any key a live call is an `invalid_key` error. |
 | `with_base_url(url: Text) -> OpenAIClient` | A client that talks to this OpenAI-compatible server instead of `OPENAI_BASE_URL` (`http://localhost:11434/v1` for Ollama). |
 | `complete(prompt: Text) -> Text` | The model's answer to the prompt. |
+| `with_tools(tools: List[Text]) -> OpenAIClient` | Sets JSON tool/function schemas to send in the `tools` field of `/chat/completions`. |
+| `tool_choice(choice: Text) -> OpenAIClient` | Sets `tool_choice` (`"auto"`, `"none"`, `"required"` or a tool name). |
+| `response_format(format: Text) -> OpenAIClient` | Sets `response_format` as a JSON object (e.g. `{"type":"json_object"}` or a `json_schema` object). |
 
 ### `std.ai.llm.LlmReply`
 
@@ -3713,6 +5618,7 @@ What `chat` and `stream` give: the text of the answer, why the model stopped, an
 | `stop_reason() -> Text` | Why the model stopped: `stop` (it was done), `length` (`max_tokens` was reached), ... |
 | `input_tokens() -> Int` | The tokens of the conversation, as the server counted them (0 when it does not say). |
 | `output_tokens() -> Int` | The tokens of the answer, as the server counted them (0 when it does not say). |
+| `tool_calls() -> List[Text]` | Tool calls returned by the provider as JSON objects with `id`, `type` and `function.name`/`function.arguments`; empty when the model did not call a tool. |
 
 ### `std.ai.llm.LlmError`
 
@@ -3743,6 +5649,135 @@ A search being built: the value of `search_collection`, `with_vector` and `limit
 ### `std.vecstore.VecStore`
 
 Made by `std.vecstore.new(dim, metric)` with the annotation `VecStore[D, Row]`, or read from a safetensors file by `std.vecstore.load`. `D` is a literal dimension (or a type parameter in a generic function) and `Row` is a struct whose fields are numbers, bools or texts. `insert` takes a `Tensor[f32, D]` and a `Row` and gives an id; `search` gives `(score, Row)` pairs in a deterministic order; `remove`, `len`, `dim` and `metric` read or change it; `save` writes it. Every method works in the interpreter and needs no remote service. The native backend diagnoses a vector store as unsupported.
+
+### `std.lora.Options`
+
+LoRA rank, alpha, dropout, target projections and rsLoRA flag made by `std.lora.Options::new`.
+
+| Method | What it does |
+|---|---|
+| `scale() -> Float` | The adapter scaling `alpha / r`, or `alpha / sqrt(r)` when `use_rslora` is set. |
+| `r() -> Int` | The adapter rank. |
+| `alpha() -> Float` | The LoRA scaling alpha. |
+| `dropout() -> Float` | The LoRA dropout probability. |
+
+### `std.lora.LoRAModel`
+
+A `CausalLM` wrapped with trainable low-rank adapters; its base weights are frozen.
+
+| Method | What it does |
+|---|---|
+| `set_eval(eval: Bool) -> ()` | Enables (`true`) or disables LoRA dropout. |
+| `merge() -> Result[(), Text]` | Folds the adapters into the frozen base weights in place. |
+| `unmerge() -> Result[(), Text]` | Restores the original base weights by subtracting the folded delta. |
+| `merged_model() -> Result[CausalLM, Text]` | Returns a plain `CausalLM` with the adapters folded in. |
+| `save_adapter(dir: Text) -> Result[(), Text]` | Writes PEFT `adapter_model.safetensors` and `adapter_config.json`. |
+| `load_adapter(dir: Text) -> Result[(), Text]` | Restores PEFT adapter weights, validating rank and targets. |
+| `save_merged(dir: Text) -> Result[(), Text]` | Writes a Hugging Face model directory readable by `std.transformer.load`. |
+| `forward(input_ids: Tensor[i64, B, T]) -> Tensor[f32, B, T, V]` | Logits of the wrapped model including the LoRA delta. |
+| `logits(input_ids: Tensor[i64, B, T]) -> Tensor[f32, B, T, V]` | Alias of `forward`. |
+| `sft_loss(batch: Batch) -> Tensor[f32, 1]` | Mean shifted cross-entropy with `-100` labels ignored. |
+
+### `std.lora.LoraTrainer`
+
+Native training state: AdamW slots, cosine schedule, gradient accumulator and RNG (RFC 0053/0054).
+
+| Method | What it does |
+|---|---|
+| `step() -> Int` | Number of completed optimizer steps. |
+| `lr() -> Float` | Current learning rate from the schedule. |
+| `optimizer() -> AdamW` | The optimizer with its FP32 slots. |
+| `rng() -> Generator` | A generator at the current xoshiro256** RNG state. |
+| `rng_state() -> List[Int]` | The 4×u64 xoshiro256** state for checkpoints. |
+
+### `std.quantization.QuantizedTensor`
+
+Blockwise NF4 codes, absmax and optional double quantization made by `std.quantization.quantize_nf4`.
+
+| Method | What it does |
+|---|---|
+| `dequantize() -> Tensor` | Dequantized weights in the compute dtype. |
+| `shape() -> List[Int]` | The `[Out, In]` shape of the quantized weight. |
+| `compute_dtype() -> Text` | The compute dtype (`bf16` or `f16`). |
+| `block_size() -> Int` | The NF4 absmax block size. |
+| `double_quant() -> Bool` | Whether absmax double quantization is enabled. |
+
+### `std.optim.Schedule`
+
+A cosine learning-rate schedule with warmup made by `std.optim.CosineSchedule::new`.
+
+| Method | What it does |
+|---|---|
+| `lr() -> Float` | The learning rate at the current schedule step. |
+| `step(t: Int) -> Float` | The learning-rate multiplier at 0-based step `t`. |
+
+### `std.optim.Accumulator`
+
+Averages gradients over several micro-batches before an optimizer step.
+
+| Method | What it does |
+|---|---|
+| `backward(tape: Tape, loss: Tensor[d, ...]) -> None` | Calls `backward` with `accumulate = true` and `scale = 1 / microsteps` and counts one call. |
+| `ready() -> Bool` | Whether all `microsteps` backward calls have been made. |
+
+### `std.data.Dataset`
+
+A list of `prompt`/`completion` records read from JSONL or Parquet.
+
+| Method | What it does |
+|---|---|
+| `len() -> Int` | The number of SFT records. |
+| `records() -> List[Map[Text, Text]]` | The prompt/completion records. |
+
+### `std.data.EncodedDataset`
+
+Tokenized `input_ids`/`labels` samples with prompt tokens masked as `-100`.
+
+| Method | What it does |
+|---|---|
+| `len() -> Int` | The number of encoded samples. |
+| `samples() -> List[Map[Text, List[Int]]]` | The `input_ids` and masked `labels` of every sample. |
+| `eos_token_id() -> Int` | The EOS token id used during encoding. |
+| `pad_token_id() -> Int` | The pad token id used when batching. |
+
+### `std.data.Batch`
+
+Right-padded `input_ids`, `labels` and `attention_mask` tensors for one SFT step.
+
+| Method | What it does |
+|---|---|
+| `input_ids() -> Tensor` | Right-padded input ids `[B, T]`. |
+| `labels() -> Tensor` | Right-padded labels with `-100` on prompt and pad tokens. |
+| `attention_mask() -> Tensor` | `true` for real tokens, `false` for padding. |
+
+### `std.checkpoint.State`
+
+A pure snapshot of parameters, optimizer, schedule, RNG, step/epoch and metadata.
+
+| Method | What it does |
+|---|---|
+| `step() -> Int` | The saved training step. |
+| `epoch() -> Int` | The saved epoch. |
+| `seed() -> Int` | The saved base seed. |
+| `params() -> Map[Text, Tensor]` | The saved parameter tensors. |
+| `meta() -> Map[Text, Text]` | The saved metadata map. |
+| `optimizer() -> Result[AdamW, Text]` | The restored AdamW optimizer and FP32 slots. |
+| `schedule() -> Result[Schedule, Text]` | The restored cosine schedule. |
+| `rng() -> Result[Generator, Text]` | A generator restored to the saved xoshiro256** state. |
+
+### `std.eval.LatencyReport`
+
+Measured `p50_ms`, `p95_ms`, `ttft_ms` and `tokens_per_s` from `std.eval.latency`.
+
+| Method | What it does |
+|---|---|
+| `p50_ms() -> Float` | Median request latency in milliseconds. |
+| `p95_ms() -> Float` | 95th percentile request latency in milliseconds. |
+| `ttft_ms() -> Float` | Median time to first token in milliseconds. |
+| `tokens_per_s() -> Float` | Generated tokens divided by total generation seconds. |
+| `warmup() -> Int` | Number of warmup runs. |
+| `runs() -> Int` | Number of measured runs. |
+| `to_json() -> Value` | The report as a JSON value. |
 
 ## Methods
 
@@ -3902,6 +5937,9 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `to_rows() -> List[row]` | See `std.table.to_rows`. |
 | `sql(query: Text, u: Table, v: Table, w: Table) -> Table` | See `std.table.sql`. |
 | `filter(keep: (row) -> Bool) -> Table` | See `std.table.filter`. |
+| `map(f: (row) -> row) -> Table` | See `std.table.map`. |
+| `take(n: Int) -> Table` | See `std.table.take`. |
+| `collect() -> Table` | See `std.table.collect`. |
 | `head(n: Int) -> Table` | See `std.table.head`. |
 | `tail(n: Int) -> Table` | See `std.table.tail`. |
 | `sort_by(column: Text) -> Table` | See `std.table.sort_by`. |
@@ -3958,3 +5996,8 @@ The methods the language gives to its own types. `T`, `U`, `E` stand for any typ
 | `reshape(shape) -> Tensor` | See `std.tensor.reshape`. |
 | `to_vec() -> List` | See `std.tensor.to_vec`. |
 
+## Light-syntax inference (RFC 0056)
+
+When a parameter annotation is left out, its type is inferred from its default expression and from its uses at call sites across the whole module (defaults first, then a deterministic fixed point in source order). Integer literals in an inferred context default to `Int`, while explicit `i32` annotations keep the existing literal default. An omitted `->` is inferred from the body's tail or `return` expressions, including `main`. A constructor `Name(field: expr, ...)` with no declared `type Name` synthesises a structural record named `Name`, whose fields unify with `.field` accesses in callers. See RFC 0056 for the named diagnostics (`E-INFER-PARAM`, `E-INFER-RETURN`, `E-INFER-AMBIGUOUS`, `E-INFER-DEFAULT`, `E-PARQUET-PATH`, `E-PARQUET-TYPE`, `E-SQL-SCHEMA`, `E-RECORD-FIELDS`, `E-RECORD-CONFLICT`, `E-RECORD-FIELD`).
+
+One canonical helper is consumed by the native vector kernels rather than by a Telvax call site and is seeded from the kernel contract when its parameters remain open: `fn dot(a: List[Float], b: List[Float]) -> Float` (the `a[i] * b[i]` accumulation body). No other uncalled function receives an implicit type.

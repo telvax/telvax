@@ -1,17 +1,18 @@
 name: Pre-release
 
-# Cuts the next `-rc.N` tag from `pre-release` automatically every Tuesday (05:00 UTC, after the
-# Monday stable release), or on demand. The tag triggers `release.yml`, which builds and publishes
-# the pre-release assets; `releases/latest` keeps pointing at the stable release. Install one by
-# version: `... | sh -s -- 1.1.0-rc.1`. No-op when `pre-release` has no commits since the last rc.
+# Automatic: every push to `develop` syncs `pre-release` from `develop` and cuts the next
+# `-rc.N` tag when binary-relevant commits are waiting (using scripts/next-version.sh, the same
+# version policy as release.yml). The tag triggers `release.yml`, which builds and publishes the
+# assets and marks them as a pre-release. `releases/latest` keeps pointing at the stable release.
+# Manual dispatch still works to re-tag a specific ref or choose the version explicitly.
 on:
-  schedule:
-    - cron: "0 5 * * 2"
+  push:
+    branches: [develop]
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional version to tag (default: next -rc.N from Cargo.toml)"
-        required: false
+        description: "Version to tag on manual dispatch, for example 1.1.0-rc.3 (automatic on push to develop)"
+        required: true
         type: string
       ref:
         description: "Branch or SHA to tag"
@@ -21,55 +22,89 @@ on:
 
 permissions:
   contents: write
-
-concurrency:
-  group: pre-release
-  cancel-in-progress: false
+  actions: write
 
 jobs:
+  sync:
+    # Every push to develop keeps `pre-release` up to date and computes the next rc.N.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: develop
+          fetch-depth: 0
+      - name: Create or fast-forward the pre-release branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin pre-release >/dev/null; then
+            git fetch origin pre-release
+            git checkout -B pre-release origin/pre-release
+            if git diff --quiet origin/pre-release...origin/develop; then
+              echo "pre-release already contains develop"
+            else
+              # Merge (never rewrite) so promoted commits keep their hashes.
+              git merge --no-ff origin/develop -m "chore: sync develop into pre-release [skip release]"
+              git push origin pre-release
+            fi
+          else
+            git checkout -b pre-release origin/develop
+            git push origin pre-release
+          fi
+      - name: Compute the next RC version
+        id: version
+        run: |
+          latest="$(git tag -l 'v[0-9]*' | scripts/semver-max.sh)"
+          declared="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version = "/{gsub(/.*version = "|"/,""); print; exit}' Cargo.toml)"
+          if [ -n "$latest" ]; then
+            messages="$(git log "$latest..HEAD" --format='%s%x1e')"
+          else
+            messages="$(git log -n 1 --format='%B%x1e')"
+          fi
+          version="$(scripts/next-version.sh "${latest#v}" "$declared" "$messages")"
+          if [ "$version" = none ] || [ -n "$(git tag --points-at HEAD)" ]; then
+            echo "version=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$version" in *-rc.*) ;; *) echo "version=$version-rc.1" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
+          # Nothing that goes in a binary changed since the last tag: no new RC needed.
+          if [ -n "$latest" ] && [ "$(git diff --name-only "$latest..HEAD" | sh scripts/release-paths.sh)" = no ]; then
+            echo "version=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   cut:
+    needs: sync
+    if: github.event_name == 'workflow_dispatch' || (needs.sync.result == 'success' && needs.sync.outputs.version != 'none')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || 'pre-release' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || 'pre-release' }}
           fetch-depth: 0
-      - name: Decide the next pre-release tag
-        id: plan
-        run: |
-          set -euo pipefail
-          want="${{ inputs.version || '' }}"
-          if [ -n "$want" ]; then
-            case "$want" in *-rc.*) ;; *) echo "::error::version must end in -rc.N"; exit 1 ;; esac
-            if git rev-parse "refs/tags/v$want" >/dev/null 2>&1; then
-              echo "::error::tag v$want already exists"; exit 1
-            fi
-            echo "version=$want" >> "$GITHUB_OUTPUT"
-            echo "cut=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version = "/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
-          [ -n "$base" ] || { echo "::error::no workspace version found" >&2; exit 1; }
-          base="${base%%-*}"
-          last_rc="$(git tag -l "v${base}-rc.*" | sed -E 's/.*-rc\.([0-9]+)$/\1/' | sort -n | tail -n 1)"
-          if [ -n "$last_rc" ] && [ -z "$(git log "v${base}-rc.${last_rc}"..HEAD --oneline)" ]; then
-            echo "no commits on pre-release since v${base}-rc.${last_rc}, nothing to cut"
-            echo "cut=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          n=$(( ${last_rc:-0} + 1 ))
-          version="${base}-rc.${n}"
-          if git rev-parse "refs/tags/v$version" >/dev/null 2>&1; then
-            echo "::error::tag v$version already exists"; exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "cut=true" >> "$GITHUB_OUTPUT"
-      - name: Tag and push
-        if: steps.plan.outputs.cut == 'true'
+      - name: Validate version
         env:
-          VERSION: ${{ steps.plan.outputs.version }}
+          AUTO_VERSION: ${{ needs.sync.outputs.version }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          V="${INPUT_VERSION:-$AUTO_VERSION}"
+          if [ -z "$V" ] || [ "$V" = none ]; then echo "::error::no version to tag"; exit 1; fi
+          case "$V" in *-rc.*) ;; *) echo "::error::version must end in -rc.N"; exit 1 ;; esac
+          if git rev-parse "refs/tags/v$V" >/dev/null 2>&1; then
+            echo "::error::tag v$V already exists"; exit 1
+          fi
+          echo "TAG_VERSION=$V" >> "$GITHUB_ENV"
+      - name: Tag and push
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$VERSION" -m "Telvax $VERSION pre-release"
-          git push origin "v$VERSION"
+          git tag -a "v${TAG_VERSION}" -m "Telvax ${TAG_VERSION} pre-release"
+          git push origin "v${TAG_VERSION}"
+          # A tag pushed by GITHUB_TOKEN does not trigger `on: push` workflows; dispatch release.yml.
+          gh workflow run release.yml --ref "v${TAG_VERSION}"

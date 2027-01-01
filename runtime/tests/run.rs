@@ -42,6 +42,142 @@ fn text(v: Value) -> String {
 }
 
 #[test]
+fn rfc0039_imported_std_names_run() {
+    let src = r#"
+from std.time import duration
+use std.math.*
+
+fn f() -> Int:
+    let d = duration(5.0)
+    gcd(12, 8) + int(d.seconds()) - 5
+"#;
+    assert_eq!(int(run(src, "f", vec![])), 4);
+}
+
+#[test]
+fn rfc0040_time_operators() {
+    let src = r#"
+fn next_day(d: Date) -> Date:
+    d + 2
+
+fn prev_day(d: Date) -> Date:
+    d - 1
+
+fn shifted(t: Timestamp, seconds: Float) -> Timestamp:
+    t + std.time.duration(seconds)
+
+fn earlier(t: Timestamp, seconds: Float) -> Timestamp:
+    t - std.time.duration(seconds)
+
+fn longer(a: Float, b: Float) -> Float:
+    let x = std.time.duration(a)
+    let y = std.time.duration(b)
+    (x + y).seconds()
+
+fn shorter(a: Float, b: Float) -> Float:
+    let x = std.time.duration(a)
+    let y = std.time.duration(b)
+    (x - y).seconds()
+
+fn ordered(a: Float, b: Float) -> Bool:
+    std.time.duration(a) < std.time.duration(b)
+
+fn equal(a: Float, b: Float) -> Bool:
+    std.time.duration(a) == std.time.duration(b)
+
+fn dates_ordered(a: Date, b: Date) -> Bool:
+    a < b
+
+fn stamps_equal(a: Timestamp, b: Timestamp) -> Bool:
+    a == b
+
+fn shifted_float(t: Float, seconds: Float) -> Float:
+    std.time.add(t, std.time.duration(seconds))
+
+fn subtract_float(t: Float, seconds: Float) -> Float:
+    std.time.sub(t, std.time.duration(seconds))
+"#;
+    let i = load(src);
+    let call = |f: &str, args| i.call(f, args).unwrap();
+    let boolean = |v: Value| match v {
+        Value::Bool(b) => b,
+        other => panic!("expected a bool, got {other:?}"),
+    };
+    assert_eq!(
+        text(call("next_day", vec![Value::str("2026-12-03")])),
+        "2026-12-05"
+    );
+    assert_eq!(
+        text(call("prev_day", vec![Value::str("2026-12-03")])),
+        "2026-12-02"
+    );
+    assert_eq!(
+        text(call(
+            "shifted",
+            vec![Value::str("2026-12-03T12:00:00Z"), Value::Float(3600.0)]
+        )),
+        "2026-12-03T13:00:00Z"
+    );
+    assert_eq!(
+        text(call(
+            "earlier",
+            vec![Value::str("2026-12-03T12:00:00Z"), Value::Float(3600.0)]
+        )),
+        "2026-12-03T11:00:00Z"
+    );
+    assert_eq!(
+        float(call("longer", vec![Value::Float(5.0), Value::Float(2.0)])),
+        7.0
+    );
+    assert_eq!(
+        float(call("shorter", vec![Value::Float(5.0), Value::Float(2.0)])),
+        3.0
+    );
+    assert!(boolean(call(
+        "ordered",
+        vec![Value::Float(1.0), Value::Float(2.0)]
+    )));
+    assert!(boolean(call(
+        "equal",
+        vec![Value::Float(2.0), Value::Float(2.0)]
+    )));
+    assert!(!boolean(call(
+        "equal",
+        vec![Value::Float(2.0), Value::Float(3.0)]
+    )));
+    assert!(boolean(call(
+        "dates_ordered",
+        vec![Value::str("2026-01-01"), Value::str("2026-02-01")]
+    )));
+    assert!(boolean(call(
+        "stamps_equal",
+        vec![
+            Value::str("2026-01-01T00:00:00Z"),
+            Value::str("2026-01-01T00:00:00Z")
+        ]
+    )));
+    assert_eq!(
+        float(call(
+            "shifted_float",
+            vec![Value::Float(100.0), Value::Float(5.0)]
+        )),
+        105.0
+    );
+    assert_eq!(
+        float(call(
+            "subtract_float",
+            vec![Value::Float(100.0), Value::Float(5.0)]
+        )),
+        95.0
+    );
+    // The ISO text, and therefore the JSON form of a date or a timestamp, is unchanged.
+    assert_eq!(
+        Value::str("2026-12-05").to_json(),
+        serde_json::Value::String("2026-12-05".to_string())
+    );
+}
+
+#[test]
 fn arithmetic_and_recursion() {
     let src = r#"
 fn fib(n: i32) -> i32:
@@ -139,6 +275,33 @@ fn f(v: List[i32], k: i32) -> Text:
 "#;
     let v = Value::vec(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
     assert_eq!(text(run(src, "f", vec![v, Value::Int(10)])), "20-30");
+}
+
+// #583: `List.slice` is a method the checker knows and the runtime must dispatch.
+#[test]
+fn list_slice_method_runs_like_std_iter_slice() {
+    let src = r#"
+fn f(xs: List[Float]) -> List[Float]:
+    xs.slice(1, 3)
+"#;
+    let xs = Value::vec(vec![
+        Value::Float(1.0),
+        Value::Float(2.0),
+        Value::Float(3.0),
+        Value::Float(4.0),
+    ]);
+    assert_eq!(run(src, "f", vec![xs]).to_json(), json!([2.0, 3.0]));
+}
+
+#[test]
+fn slice_on_floats_from_a_model_output_runs() {
+    let src = r#"
+fn f() -> List[Float]:
+    let v = std.onnx.floats([1.0, 2.0, 3.0, 4.0], [4])
+    let flat = v.floats()
+    flat.slice(0, 2)
+"#;
+    assert_eq!(run(src, "f", vec![]).to_json(), json!([1.0, 2.0]));
 }
 
 #[test]
@@ -4484,6 +4647,294 @@ fn bad_base64(text: Text) -> Text:
     assert!(call("bad_hex", &["abc"]).contains("even number"));
     assert!(call("bad_base64", &["Zg"]).contains("multiple of 4"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `sort_by` and `sort_by_key` use a native comparator fast path for simple closures and accept
+/// `Float` keys with stable ties, `-0.0 == 0.0` and nulls last; complex comparators use the
+/// interpreted path with the same result.
+#[test]
+fn native_sort_fast_path_matches_interpreted_sort() {
+    let src = r#"
+type Item:
+    p: Float
+    name: Text
+    k: Text?
+
+fn sort_float_key(xs: List[Item]) -> Text:
+    xs.sort_by_key(x => x.p)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_int_scaled(xs: List[Item]) -> Text:
+    xs.sort_by_key(x => int(x.p * 1000000000.0))
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_float_by(xs: List[Item]) -> Text:
+    xs.sort_by((a, b) => a.p < b.p)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_float_by_desc(xs: List[Item]) -> Text:
+    xs.sort_by((a, b) => b.p < a.p)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_interpreted(xs: List[Item]) -> Text:
+    xs.sort_by((a, b) => std.math.floor(a.p * 10.0) < std.math.floor(b.p * 10.0))
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_nullable_key(xs: List[Item]) -> Text:
+    xs.sort_by_key(x => x.k)
+    f"{std.iter.map(xs, x => x.name)}"
+
+fn sort_signed_zeros(xs: List[Float]) -> Text:
+    xs.sort_by_key(x => x)
+    f"{xs}"
+"#;
+    let i = load(src);
+    let items = |rows: Vec<(&str, f64, Option<&str>)>| -> Value {
+        Value::vec(
+            rows.into_iter()
+                .map(|(name, p, k)| {
+                    Value::Struct(Arc::new(telvax_runtime::StructVal {
+                        name: "Item".into(),
+                        fields: vec![
+                            ("p".into(), Value::Float(p)),
+                            ("name".into(), Value::str(name)),
+                            (
+                                "k".into(),
+                                match k {
+                                    Some(s) => Value::some(Value::str(s)),
+                                    None => Value::none(),
+                                },
+                            ),
+                        ],
+                    }))
+                })
+                .collect(),
+        )
+    };
+    let sample = items(vec![
+        ("c", 0.3, Some("x")),
+        ("a", 0.1, None),
+        ("d", 0.3, Some("a")),
+        ("b", 0.2, Some("b")),
+        ("e", 0.4, None),
+    ]);
+    let call = |f: &str, arg: Value| -> String { text(i.call(f, vec![arg]).unwrap()) };
+    let expected = "[\"a\", \"b\", \"c\", \"d\", \"e\"]";
+    assert_eq!(
+        call(
+            "sort_float_key",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_int_scaled",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_float_by",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_interpreted",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        expected
+    );
+    assert_eq!(
+        call(
+            "sort_float_by_desc",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        "[\"e\", \"c\", \"d\", \"b\", \"a\"]"
+    );
+    assert_eq!(
+        call(
+            "sort_nullable_key",
+            items(vec![
+                ("c", 0.3, Some("x")),
+                ("a", 0.1, None),
+                ("d", 0.3, Some("a")),
+                ("b", 0.2, Some("b")),
+                ("e", 0.4, None),
+            ])
+        ),
+        "[\"d\", \"b\", \"c\", \"a\", \"e\"]"
+    );
+    assert_eq!(
+        call(
+            "sort_signed_zeros",
+            Value::vec(vec![
+                Value::Float(0.0),
+                Value::Float(-0.0),
+                Value::Float(-1.0),
+                Value::Float(1.0),
+            ])
+        ),
+        "[-1.0, 0.0, -0.0, 1.0]"
+    );
+    let _ = sample;
+}
+
+/// A large `Float` sort through the native fast path must stay linearithmic.
+#[test]
+fn sort_by_key_floats_handles_19827_rows_quickly() {
+    let src = r#"
+type Pair:
+    p: Float
+    y: Int
+
+fn run(n: Int) -> Text:
+    var xs: List[Pair] = []
+    for i in range(0, n):
+        let p = float((i * 7919) % n) / float(n)
+        xs.push(Pair(p: p, y: i % 2))
+    xs.sort_by_key(x => x.p)
+    f"{xs.len()} {xs[0].p}"
+"#;
+    let i = load(src);
+    let t = std::time::Instant::now();
+    let out = text(i.call("run", vec![Value::Int(19827)]).unwrap());
+    assert_eq!(out, "19827 0.0");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(5),
+        "sort took {:?}",
+        t.elapsed()
+    );
+}
+
+/// `xs = xs + [x]` in a loop uses an amortized O(1) in-place append when the list is uniquely
+/// owned, while aliases still get value semantics (the old list is unchanged).
+#[test]
+fn list_append_in_a_loop_is_linear_and_preserves_aliasing() {
+    let src = r#"
+fn accumulate(n: Int) -> Text:
+    var xs: List[Float] = []
+    for i in range(0, n):
+        xs = xs + [float(i)]
+    f"{xs.len()} {xs[0]} {xs[n - 1]}"
+
+fn aliasing() -> Text:
+    var a: List[Int] = [1]
+    let b = a
+    a = a + [2]
+    a = a + [3]
+    f"{a} {b}"
+
+fn shared_concat() -> Text:
+    let a = [1, 2]
+    let b = a
+    let c = a + b
+    f"{a} {b} {c}"
+"#;
+    let i = load(src);
+    let call = |f: &str, args: Vec<Value>| -> String { text(i.call(f, args).unwrap()) };
+    assert_eq!(
+        call("accumulate", vec![Value::Int(100_000)]),
+        "100000 0.0 99999.0"
+    );
+    assert_eq!(call("aliasing", vec![]), "[1, 2, 3] [1]");
+    assert_eq!(call("shared_concat", vec![]), "[1, 2] [1, 2] [1, 2, 1, 2]");
+}
+
+/// `std.bytes.from_floats` exposes little-endian f64 bytes to `std.crypto.sha256` with no
+/// intermediate `Value` boxing, matching NumPy's `<f8` buffer bytes and 1e-9 rounding.
+#[test]
+fn from_floats_hashes_match_numpy_bytes() {
+    let src = r#"
+fn hash_list(xs: List[Float]) -> Text:
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(xs)))
+
+fn hash_rounded(xs: List[Float]) -> Text:
+    let rounded = std.iter.map(xs, x => std.math.round_to(x, 9))
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(rounded)))
+
+fn hash_matrix(xs: List[List[Float]]) -> Text:
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(xs)))
+
+fn hash_tensor(xs: List[Float]) -> Text:
+    let t: Tensor[f64, 3] = std.tensor.from_vec(xs)
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(t)))
+
+fn empty() -> Text:
+    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats([])))
+"#;
+    let i = load(src);
+    let call = |f: &str, args: Vec<Value>| -> String { text(i.call(f, args).unwrap()) };
+    let xs = vec![Value::Float(1.0), Value::Float(-0.0), Value::Float(2.5)];
+    // struct.pack("<3d", 1.0, -0.0, 2.5) -> f272788da905eed6...
+    let expected = "f272788da905eed6a89bb470f4ec7b2056a1270db92d7a2c2c41152dbfe9555c";
+    assert_eq!(call("hash_list", vec![Value::vec(xs.clone())]), expected);
+    assert_eq!(call("hash_tensor", vec![Value::vec(xs.clone())]), expected);
+    let flat = vec![
+        Value::vec(vec![Value::Float(1.0), Value::Float(-0.0)]),
+        Value::vec(vec![Value::Float(2.5)]),
+    ];
+    assert_eq!(call("hash_matrix", vec![Value::vec(flat)]), expected);
+    // np.round(0.1234567895, 9) = 0.12345679 (ties to even); 0.12345678949999 stays 0.123456789.
+    assert_eq!(
+        call(
+            "hash_rounded",
+            vec![Value::vec(vec![
+                Value::Float(0.1234567895),
+                Value::Float(-0.0),
+                Value::Float(2.5)
+            ])]
+        ),
+        "dbb9e923486440569723b1898c4404ed32f373ddf9731221d60454d9c35a74f4"
+    );
+    assert_eq!(
+        call(
+            "hash_rounded",
+            vec![Value::vec(vec![
+                Value::Float(0.12345678949999),
+                Value::Float(-0.0),
+                Value::Float(2.5)
+            ])]
+        ),
+        "43bc95d6105f8f4760de61681eeb4a9ed7bd45233f29a81fcfaf547f4d70660a"
+    );
+    assert_eq!(
+        call("empty", vec![]),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
 }
 
 /// A small HTTP server for one test: it answers by the path, and keeps what it was sent as

@@ -52,48 +52,128 @@ add_to_path() {
   fi
 }
 
+# Delegates to a native package manager when the caller asks for one explicitly (`TELVAX_METHOD`).
+# The default remains the self-contained archive install, which needs no repository setup.
+native_install() {
+  method="$1"
+  version="$2"
+  case "$method" in
+    apt)
+      command -v apt-get >/dev/null 2>&1 || fail "apt-get is not available"
+      [ "$(id -u)" = 0 ] || fail "apt needs root: run this with sudo"
+      curl -fsSL "https://raw.githubusercontent.com/$repo/main/scripts/apt-setup.sh" | sh
+      if [ "$version" = latest ]; then
+        apt-get install -y telvax
+      else
+        apt-get install -y "telvax=$version"
+      fi
+      ;;
+    dnf)
+      command -v dnf >/dev/null 2>&1 || fail "dnf is not available"
+      [ "$(id -u)" = 0 ] || fail "dnf needs root: run this with sudo"
+      curl -fsSL "https://raw.githubusercontent.com/$repo/main/scripts/dnf-setup.sh" | sh
+      if [ "$version" = latest ]; then
+        dnf install -y telvax
+      else
+        dnf install -y "telvax-$version"
+      fi
+      ;;
+    pacman)
+      command -v pacman >/dev/null 2>&1 || fail "pacman is not available"
+      [ "$(id -u)" = 0 ] || fail "pacman needs root: run this with sudo"
+      echo "see https://github.com/telvax/telvax#arch-linux to add the Telvax repository, then: pacman -S telvax"
+      pacman -S --noconfirm telvax
+      ;;
+    brew)
+      command -v brew >/dev/null 2>&1 || fail "brew is not available (https://brew.sh)"
+      brew install telvax/tap/telvax
+      ;;
+    scoop)
+      command -v scoop >/dev/null 2>&1 || fail "scoop is not available (https://scoop.sh)"
+      scoop bucket add telvax https://github.com/telvax/scoop-bucket
+      scoop install telvax
+      ;;
+    winget)
+      command -v winget >/dev/null 2>&1 || fail "winget is not available on this shell; use PowerShell"
+      winget install --id Telvax.Telvax -e
+      ;;
+  esac
+}
+
 # The whole script is in a function, so a download cut in the middle runs nothing.
 main() {
   version="${1:-latest}"
   version="${version#v}"
+  method="${TELVAX_METHOD:-auto}"
+  case "$method" in
+    apt|dnf|pacman|brew|scoop|winget)
+      native_install "$method" "$version"
+      return $?
+      ;;
+    auto|archive|source) ;;
+    *) fail "unknown TELVAX_METHOD `$method` (use apt, dnf, pacman, brew, scoop, winget, archive or source)" ;;
+  esac
   prefix="${TELVAX_HOME:-$HOME/.telvax}"
   releases="${TELVAX_DOWNLOAD_BASE:-https://github.com/$repo/releases}"
   asset=telvax
   [ -n "${TELVAX_LITE:-}" ] && asset=telvax-lite
 
+  ext=tar.gz
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) target="aarch64-apple-darwin" ;;
     Darwin-x86_64) target="x86_64-apple-darwin" ;;
     Linux-aarch64 | Linux-arm64) target="aarch64-unknown-linux-gnu" ;;
     Linux-x86_64) target="x86_64-unknown-linux-gnu" ;;
+    # MSYS2, Git Bash and Cygwin identify as MINGW*/MSYS*/CYGWIN* with a Windows version in `uname -s`.
+    # They can run the GNU build, which needs no MSVC runtime or DLL toolchain on the user's machine.
+    MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64 | CYGWIN_NT-*-x86_64)
+      target="x86_64-pc-windows-gnu"
+      ext=zip
+      ;;
     *) target="" ;;
   esac
 
   if [ -n "$target" ] && command -v curl >/dev/null 2>&1; then
     # `latest` is the newest stable release: GitHub leaves the pre-releases out of it.
     if [ "$version" = latest ]; then
-      url="$releases/latest/download/$asset-$target.tar.gz"
+      url="$releases/latest/download/$asset-$target.$ext"
     else
-      url="$releases/download/v$version/$asset-$target.tar.gz"
+      url="$releases/download/v$version/$asset-$target.$ext"
     fi
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
     echo "downloading $url"
     status=0
-    curl -fsSL "$url" -o "$tmp/telvax.tar.gz" || status=$?
+    curl -fsSL "$url" -o "$tmp/telvax.$ext" || status=$?
     if [ "$status" = 0 ]; then
       curl -fsSL "$url.sha256" -o "$tmp/sha256" || fail "could not download the checksum, $url.sha256"
       want="$(cut -d ' ' -f 1 "$tmp/sha256")"
-      got="$(sha256_of "$tmp/telvax.tar.gz")"
+      got="$(sha256_of "$tmp/telvax.$ext")"
       [ "$want" = "$got" ] || fail "the checksum does not match (expected $want, got $got); nothing was installed"
       mkdir "$tmp/bin"
-      tar -xzf "$tmp/telvax.tar.gz" -C "$tmp/bin"
-      installed="$("$tmp/bin/telvax" --version)" ||
+      if [ "$ext" = zip ]; then
+        command -v unzip >/dev/null 2>&1 ||
+          fail "unzip is needed to install the Windows build; install it with: pacman -S unzip"
+        unzip -q "$tmp/telvax.zip" -d "$tmp/bin" || fail "could not extract $tmp/telvax.zip"
+      else
+        tar -xzf "$tmp/telvax.tar.gz" -C "$tmp/bin"
+      fi
+      suffix=
+      case "$target" in *-windows-*) suffix=.exe ;; esac
+      installed="$("$tmp/bin/telvax$suffix" --version)" ||
         fail "the downloaded program does not run on this system (see above); nothing was installed.
 Build from source instead:  cargo install --locked --git https://github.com/$repo telvax_cli telvax_pkg"
       mkdir -p "$prefix/bin"
       # A move replaces the file even while the old program runs (`telvax self update`).
-      mv -f "$tmp/bin/telvax" "$tmp/bin/tvpm" "$prefix/bin/"
+      mv -f "$tmp/bin/telvax$suffix" "$tmp/bin/tvpm$suffix" "$prefix/bin/"
+      if [ -f "$tmp/bin/telvaxup$suffix" ]; then
+        mv -f "$tmp/bin/telvaxup$suffix" "$prefix/bin/"
+        "$prefix/bin/telvaxup$suffix" shims || true
+        case ":$PATH:" in
+          *":$prefix/shims:"*) ;;
+          *) [ -n "${TELVAX_NO_MODIFY_PATH:-}" ] || add_to_path "$prefix/shims" ;;
+        esac
+      fi
       echo "$asset" >"$prefix/bin/.telvax-install"
       echo "installed $installed to $prefix/bin"
       case ":$PATH:" in

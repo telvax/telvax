@@ -20,6 +20,12 @@ fn batch(ts: List[Tensor[f32, H, W, 3]]) -> OnnxValue:
 fn rows(ts: List[Tensor[f32, H, W, 3]], take: List[Int]) -> List[Float]:
     let v = std.onnx.from_tensor(std.tensor.stack(ts))
     return v.take_rows(take).floats()
+
+fn split(ts: List[Tensor[f32, H, W, 3]], width: Int) -> List[List[Float]]:
+    return std.onnx.from_tensor(std.tensor.stack(ts)).rows(width)
+
+fn split_wrong_kind(width: Int) -> List[List[Float]]:
+    return std.onnx.ints([1, 2, 3, 4], [2, 2]).rows(width)
 "#;
 
 fn interp() -> Interp {
@@ -49,6 +55,13 @@ fn floats(v: Value) -> Vec<f64> {
             })
             .collect(),
         other => panic!("expected a list, found {other:?}"),
+    }
+}
+
+fn rows_of(v: Value) -> Vec<Vec<f64>> {
+    match v {
+        Value::Vec(xs) => xs.snapshot().into_iter().map(floats).collect(),
+        other => panic!("expected a list of rows, found {other:?}"),
     }
 }
 
@@ -119,4 +132,45 @@ fn a_stacked_batch_keeps_image_order() {
         .call("rows", vec![ts, take])
         .expect("take_rows should work");
     assert_eq!(floats(reordered), vec![30.0, 31.0, 10.0, 11.0, 20.0, 21.0]);
+}
+
+#[test]
+fn rows_splits_the_contiguous_buffer_without_a_slice_loop() {
+    let i = interp();
+    let ts = Value::vec(vec![
+        tensor(vec![2], vec![10.0, 11.0]),
+        tensor(vec![2], vec![20.0, 21.0]),
+        tensor(vec![2], vec![30.0, 31.0]),
+    ]);
+    let got = i
+        .call("split", vec![ts, Value::Int(2)])
+        .expect("rows should work");
+    assert_eq!(
+        rows_of(got),
+        vec![vec![10.0, 11.0], vec![20.0, 21.0], vec![30.0, 31.0]]
+    );
+}
+
+#[test]
+fn rows_reports_a_bad_width_or_kind() {
+    let i = interp();
+    let ts = Value::vec(vec![
+        tensor(vec![2], vec![10.0, 11.0]),
+        tensor(vec![2], vec![20.0, 21.0]),
+    ]);
+    let e = i
+        .call("split", vec![ts, Value::Int(0)])
+        .expect_err("width 0 is invalid");
+    assert!(e.to_string().contains("1 or more"), "{e}");
+
+    let ts = Value::vec(vec![tensor(vec![3], vec![1.0, 2.0, 3.0])]);
+    let e = i
+        .call("split", vec![ts, Value::Int(2)])
+        .expect_err("width 2 does not divide 3 values");
+    assert!(e.to_string().contains("does not divide"), "{e}");
+
+    let e = i
+        .call("split_wrong_kind", vec![Value::Int(2)])
+        .expect_err("an int64 tensor has no f32 buffer");
+    assert!(e.to_string().contains("float32"), "{e}");
 }

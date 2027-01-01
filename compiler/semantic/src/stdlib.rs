@@ -263,6 +263,18 @@ fn iter_unique(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(elem(args, 0)?))
 }
 
+/// `compact(xs: List[T?]) -> List[T]`: keep the `Some` values in order (#749).
+fn iter_compact(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match elem(args, 0)? {
+        Ty::Option(inner) => Ok(vec_of((*inner).clone())),
+        other => Err(format!(
+            "compact needs a list of optional values, found `{}`",
+            other
+        )),
+    }
+}
+
 fn iter_index_of(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let t = elem(args, 0)?;
@@ -376,6 +388,27 @@ fn iter_sort_by(args: &[Ty]) -> Result<Ty, String> {
     }
 }
 
+/// Keys of `sort_by_key` are ordered by `value_cmp` and may include `Float`, `Option` and
+/// structured values, unlike `Map` keys which must be hashable.
+fn sort_key_type(t: &Ty, what: &str) -> Result<(), String> {
+    fn sortable(t: &Ty) -> bool {
+        match t {
+            Ty::Prim(_) | Ty::Enum(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => true,
+            Ty::Option(inner) => sortable(inner),
+            Ty::Tuple(parts) => parts.iter().all(sortable),
+            Ty::Struct(_) | Ty::Named(_) => true,
+            _ => false,
+        }
+    }
+    if sortable(t) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the key of `{what}` must be a comparable value, found `{t}`"
+        ))
+    }
+}
+
 fn iter_sort_by_key(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let item = elem(args, 0)?;
@@ -387,7 +420,7 @@ fn iter_sort_by_key(args: &[Ty]) -> Result<Ty, String> {
                     p[0]
                 ));
             }
-            map_key_type(r, "sort_by_key")?;
+            sort_key_type(r, "sort_by_key")?;
             Ok(Ty::Unit)
         }
         Ty::Unknown => Ok(Ty::Unit),
@@ -657,6 +690,41 @@ fn response_events_hint(i: usize, _: &[Ty]) -> Option<Ty> {
     (i == 0).then(|| Ty::Fn(vec![named("Sink")], Box::new(Ty::Unit)))
 }
 
+/// `std.rate.new(max: Int, window_seconds: Int | Float) -> RateLimiter`: a shared
+/// sliding-window limiter for parallel HTTP calls and concurrent `@endpoint` requests.
+fn rate_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    match &args[1] {
+        Ty::Prim(p) if p.is_numeric() => {}
+        Ty::IntVar(_) | Ty::FloatVar(_) => {}
+        t if is_dynamic(t) => {}
+        other => {
+            return Err(format!(
+                "argument 2 must be the window in seconds, found `{other}`"
+            ));
+        }
+    }
+    Ok(named("RateLimiter"))
+}
+
+fn rate_limiter(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &named("RateLimiter"))?;
+    Ok(Ty::Unit)
+}
+
+fn rate_limiter_available(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &named("RateLimiter"))?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn rate_method(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Unit)
+}
+
 fn cache_new(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_int(args, 0)?;
@@ -758,6 +826,11 @@ fn request_header(args: &[Ty]) -> Result<Ty, String> {
 fn request_text(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 0)?;
     Ok(s())
+}
+
+fn request_texts(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
 }
 
 fn connect(args: &[Ty]) -> Result<Ty, String> {
@@ -1031,6 +1104,12 @@ fn llm_max_tokens(args: &[Ty]) -> Result<Ty, String> {
 }
 
 fn llm_stop(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &vec_of(s()))?;
+    Ok(named("OpenAIClient"))
+}
+
+fn llm_with_tools(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &vec_of(s()))?;
     Ok(named("OpenAIClient"))
@@ -1335,10 +1414,29 @@ fn task_spawn(args: &[Ty]) -> Result<Ty, String> {
         ));
     }
     match &args[0] {
-        Ty::Task(_) => Ok(Ty::Unit),
-        t if is_dynamic(t) => Ok(Ty::Unit),
+        Ty::Task(_) => Ok(named("TaskHandle")),
+        t if is_dynamic(t) => Ok(named("TaskHandle")),
         other => Err(format!("argument 1 must be a task, found `{other}`")),
     }
+}
+
+fn task_handle_bool(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn task_handle_wait(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() > 1 {
+        return Err(format!("expected 0 to 1 argument(s), found {}", args.len()));
+    }
+    if let Some(a) = args.first() {
+        match a {
+            Ty::Prim(p) if p.is_numeric() => {}
+            Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => {}
+            other => return Err(format!("timeout must be a number, found `{other}`")),
+        }
+    }
+    Ok(result_of(Ty::Unit, s()))
 }
 
 fn task_sleep(args: &[Ty]) -> Result<Ty, String> {
@@ -1372,6 +1470,46 @@ fn client_headers(args: &[Ty], i: usize) -> Result<(), String> {
 }
 
 /// `get(url, headers)`, `head` and `delete`: `Result[HttpResponse, Text]`.
+fn client_get_batch(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &vec_of(s()))?;
+    client_headers(args, 1)?;
+    Ok(result_of(
+        vec_of(result_of(named("HttpResponse"), s())),
+        s(),
+    ))
+}
+
+fn rate_limit_global(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want(args, 0, &s())?;
+    want_int(args, 1)?;
+    match &args[2] {
+        Ty::Prim(p) if p.is_numeric() => {}
+        Ty::IntVar(_) | Ty::FloatVar(_) => {}
+        t if is_dynamic(t) => {}
+        other => {
+            return Err(format!(
+                "argument 3 must be the window in seconds, found `{other}`"
+            ));
+        }
+    }
+    Ok(named("RateLimiter"))
+}
+
+fn time_sleep_until(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match &args[0] {
+        Ty::Prim(p) if p.is_numeric() => {}
+        Ty::IntVar(_) | Ty::FloatVar(_) => {}
+        t if is_dynamic(t) => {}
+        other => return Err(format!("argument 1 must be epoch seconds, found `{other}`")),
+    }
+    Ok(Ty::Unit)
+}
+
 fn client_no_body(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=2).contains(&args.len()) {
         return Err(format!("expected 1 or 2 arguments, found {}", args.len()));
@@ -1452,6 +1590,41 @@ fn bytes_from_text(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
     Ok(bytes())
+}
+
+/// A `Float`, `List[Float]` (possibly nested) or `Tensor` of `f64`/`f32`.
+fn float_buffer(t: &Ty) -> bool {
+    match t {
+        Ty::Prim(p) => p.is_float(),
+        Ty::Vec(inner) => float_buffer(inner),
+        Ty::Tensor { elem, .. } => matches!(**elem, Ty::Prim(p) if p.is_float()),
+        Ty::Unknown | Ty::Never | Ty::IntVar(_) => true,
+        _ => false,
+    }
+}
+
+/// `bytes_from_floats(values)`: `Bytes` (little-endian f64, row-major).
+fn bytes_from_floats(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    if !float_buffer(&args[0]) {
+        return Err(format!(
+            "argument 1 must be a Float, a List of Floats or a Tensor of f64/f32, found `{}`",
+            args[0]
+        ));
+    }
+    Ok(bytes())
+}
+
+/// `round_to(x, decimals)`: `Float`/`F32`, tied to NumPy's `np.round`.
+fn math_round_to(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_number(args, 0)?;
+    want_int(args, 1)?;
+    Ok(if is_float_ty(&args[0]) || args[0] == Ty::Unknown {
+        args[0].clone()
+    } else {
+        Ty::Prim(Prim::F64)
+    })
 }
 
 /// `hex(bytes)` and `base64(bytes)`: `Text`.
@@ -1655,14 +1828,340 @@ fn image_normalize(args: &[Ty]) -> Result<Ty, String> {
     })
 }
 
-/// `std.onnx.load(path)`.
+/// `std.onnx.load(path, provider?)` (RFC 0038).
 fn onnx_load(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!(
+            "expected 1 or 2 argument(s) for std.onnx.load, found {}",
+            args.len()
+        ));
+    }
     want(args, 0, &s())?;
+    if args.len() == 2 {
+        want(args, 1, &s())?;
+    }
     Ok(result_of(named("OnnxModel"), s()))
 }
 
+/// `std.onnx.providers()` (RFC 0038).
+fn onnx_providers(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
+}
+
 /// `std.tokenize.load(path)`.
+fn sqlite_open(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("SqliteDb"), s()))
+}
+
+fn sqlite_method(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if let Some(_) = args.get(1) {
+        sqlite_params_ty(args, 1)?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn sqlite_params_ty(args: &[Ty], i: usize) -> Result<(), String> {
+    if matches!(args[i], Ty::Prim(Prim::Str) | Ty::Unknown | Ty::Never) {
+        return Ok(());
+    }
+    elem(args, i).map(|_| ())
+}
+
+fn sqlite_call(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if let Some(_) = args.get(2) {
+        sqlite_params_ty(args, 2)?;
+    }
+    Ok(Ty::Unknown)
+}
+
+fn sqlite_query(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn sqlite_execute(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    Ok(result_of(Ty::Prim(Prim::I64), s()))
+}
+
+fn infra_plan(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn oidc_verify(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    for i in 0..4 {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_one_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_create(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    elem(args, 1)?;
+    if args.len() == 3 {
+        elem(args, 2)?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity2(args: &[Ty]) -> Result<Ty, String> {
+    infra_text_arity(args, 1, 2)
+}
+
+fn infra_zero(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(result_of(s(), s()))
+}
+
+fn infra_none_or_bool(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() > 1 {
+        return Err("expected 0 to 1 argument(s)".into());
+    }
+    if !args.is_empty() && !matches!(args[0], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("expected Bool".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn infra_text_arity(args: &[Ty], min: usize, max: usize) -> Result<Ty, String> {
+    if !(min..=max).contains(&args.len()) {
+        return Err(format!(
+            "expected {min} to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    want(args, 0, &s())?;
+    if args.len() > 1 && !matches!(args[1], Ty::Prim(Prim::Str) | Ty::Unknown | Ty::Never) {
+        return Err("expected Text".into());
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn gcp_access_token(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &vec_of(s()))?;
+    if args.len() == 2 {
+        want(args, 1, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn gcp_gcs_read(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(result_of(named("Bytes"), s()))
+}
+
+fn gcp_gcs_write(args: &[Ty]) -> Result<Ty, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(format!("expected 3 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    let data_ok = s().accepts(&args[2])
+        || matches!(&args[2], Ty::Named(n) if n == "Bytes")
+        || matches!(args[2], Ty::Unknown | Ty::Never);
+    if !data_ok {
+        return Err("std.gcp.gcs_write: argument 3 must be Text or Bytes".into());
+    }
+    if args.len() == 4 {
+        want(args, 3, &s())?;
+    }
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn gcp_args_text(args: &[Ty], min: usize, max: usize, _name: &str) -> Result<Ty, String> {
+    if !(min..=max).contains(&args.len()) {
+        return Err(format!(
+            "expected {min} to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    for i in 0..args.len() {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn gcp_bigquery_load(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 4, 5, "std.gcp.bigquery_load")
+}
+fn gcp_gcs_list(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 1, 3, "std.gcp.gcs_list")
+}
+fn gcp_pubsub_publish(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 3, 4, "std.gcp.pubsub_publish")
+}
+fn gcp_vertex_generate(args: &[Ty]) -> Result<Ty, String> {
+    if !(4..=5).contains(&args.len()) {
+        return Err(format!("expected 4 to 5 argument(s), found {}", args.len()));
+    }
+    for i in 0..4 {
+        want(args, i, &s())?;
+    }
+    if let Some(t) = args.get(4) {
+        if !(s().accepts(t) || matches!(t, Ty::Option(_) | Ty::Unknown | Ty::Never)) {
+            return Err("expected Text or None".into());
+        }
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn gcp_pubsub_pull(args: &[Ty]) -> Result<Ty, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(format!("expected 3 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    want_int(args, 2)?;
+    if args.len() == 4 {
+        want_int(args, 3)?;
+    }
+    Ok(result_of(vec_of(json_value_ty()), s()))
+}
+
+fn gcp_pubsub_ack(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() != 3 {
+        return Err(format!("expected 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    want(args, 2, &vec_of(s()))?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn gcp_bigquery_insert_rows(args: &[Ty]) -> Result<Ty, String> {
+    if args.len() != 4 {
+        return Err(format!("expected 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    want(args, 2, &s())?;
+    want(args, 3, &vec_of(json_value_ty()))?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn gcp_bigquery_query_rows(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(result_of(vec_of(json_value_ty()), s()))
+}
+
+fn gcp_gcs_write_batch(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &vec_of(json_value_ty()))?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(result_of(vec_of(s()), s()))
+}
+
+fn gcp_secret_access(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if let Some(a) = args.get(2)
+        && !matches!(
+            a,
+            Ty::Prim(Prim::Str) | Ty::Prim(Prim::I64) | Ty::IntVar(_) | Ty::Unknown | Ty::Never
+        )
+    {
+        return Err(format!(
+            "std.gcp.secret_access: version must be Text or Int, found `{a}`"
+        ));
+    }
+    if let Some(_) = args.get(3) {
+        want(args, 3, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+fn gcp_gcs_copy(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 4, 5, "std.gcp.gcs_copy").map(|_| result_of(Ty::Unit, s()))
+}
+fn gcp_gcs_delete(args: &[Ty]) -> Result<Ty, String> {
+    gcp_args_text(args, 2, 3, "std.gcp.gcs_delete").map(|_| result_of(Ty::Unit, s()))
+}
+
+fn gcp_bigquery_query(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    want(args, 1, &s())?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn tokenize_encode_batch(args: &[Ty]) -> Result<Ty, String> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(format!("expected 3 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &named("Tokenizer"))?;
+    elem(args, 1)?;
+    want_int(args, 2)?;
+    if args.len() == 4 && !matches!(args[3], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("std.tokenize.encode_batch: argument 4 must be a Bool".into());
+    }
+    Ok(Ty::Tuple(vec![Ty::Unknown, Ty::Unknown]))
+}
+
 fn tokenize_load(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -1689,9 +2188,12 @@ fn onnx_run(args: &[Ty]) -> Result<Ty, String> {
     Ok(result_of(inputs, s()))
 }
 
-/// `OnnxModel.run_batch(t)`: one Runtime call for a tensor whose first dimension is the batch.
+/// `OnnxModel.run_batch(t, chunk?)`: one Runtime call per chunk of rows, with a hint or an
+/// automatically picked chunk size (#581).
 fn onnx_run_batch(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 or 2 argument(s), found {}", args.len()));
+    }
     match want_tensor(args, 0)? {
         Some((elem, _)) if !matches!(elem, Ty::Prim(Prim::F32)) => {
             return Err(format!(
@@ -1700,6 +2202,9 @@ fn onnx_run_batch(args: &[Ty]) -> Result<Ty, String> {
         }
         None => return Ok(result_of(Ty::Unknown, s())),
         _ => {}
+    }
+    if args.len() == 2 {
+        want_int(args, 1)?;
     }
     Ok(result_of(onnx_value(), s()))
 }
@@ -1717,6 +2222,14 @@ fn onnx_kind(args: &[Ty]) -> Result<Ty, String> {
 fn onnx_floats(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 0)?;
     Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+/// `OnnxValue.rows(width)`: split the contiguous f32 buffer into rows of `width` values, without
+/// an interpreter loop over `floats()` and `slice` (#580).
+fn onnx_rows(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_int(args, 0)?;
+    Ok(vec_of(vec_of(Ty::Prim(Prim::F64))))
 }
 
 fn onnx_top_k(args: &[Ty]) -> Result<Ty, String> {
@@ -2050,6 +2563,153 @@ fn ml_features_fit(args: &[Ty]) -> Result<Ty, String> {
     Ok(named("Features"))
 }
 
+// ---- std.ml.GBDT (#499) --------------------------------------------------------------------------
+
+fn want_f32_matrix(args: &[Ty], i: usize, what: &str) -> Result<Dim, String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 2 && Ty::Prim(Prim::F32).accepts(&elem) => {
+            Ok(shape[0].clone())
+        }
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f32, N, D], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(Dim::Named("N".into())),
+    }
+}
+
+fn want_f32_vector(args: &[Ty], i: usize, what: &str) -> Result<(), String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 1 && Ty::Prim(Prim::F32).accepts(&elem) => Ok(()),
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f32, N], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(()),
+    }
+}
+
+fn gbdt_params(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Map(k, v)
+            if **k == s() && (Ty::Prim(Prim::F64).accepts(v) || Ty::Prim(Prim::F32).accepts(v)) =>
+        {
+            Ok(())
+        }
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Map[Text, Float]`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn gbdt_fit(args: &[Ty], valid: bool) -> Result<Ty, String> {
+    arity(args, if valid { 7 } else { 5 })?;
+    want_f32_matrix(args, 0, "std.ml.GBDT.fit")?;
+    want_f32_vector(args, 1, "std.ml.GBDT.fit")?;
+    if valid {
+        want_f32_matrix(args, 2, "std.ml.GBDT.fit_valid")?;
+        want_f32_vector(args, 3, "std.ml.GBDT.fit_valid")?;
+        want(args, 4, &s())?;
+        gbdt_params(args, 5)?;
+        want_int(args, 6)?;
+    } else {
+        want(args, 2, &s())?;
+        gbdt_params(args, 3)?;
+        want_int(args, 4)?;
+    }
+    Ok(named("GBDT"))
+}
+
+fn gbdt_fit_plain(args: &[Ty]) -> Result<Ty, String> {
+    gbdt_fit(args, false)
+}
+
+fn gbdt_fit_valid(args: &[Ty]) -> Result<Ty, String> {
+    gbdt_fit(args, true)
+}
+
+fn gbdt_predict(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    let n = want_f32_matrix(args, 0, "std.ml.GBDT.predict")?;
+    Ok(f32_tensor(vec![n]))
+}
+
+fn gbdt_predict_fn(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    match &args[0] {
+        Ty::Named(n) if n == "GBDT" => {}
+        Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 1 must be a `GBDT`, found `{other}`")),
+    }
+    let n = want_f32_matrix(args, 1, "std.ml.GBDT.predict")?;
+    Ok(f32_tensor(vec![n]))
+}
+
+fn gbdt_proba_fn(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let n = want_f32_matrix(args, 1, "std.ml.GBDT.predict_proba")?;
+    let _ = n;
+    Ok(Ty::Unknown)
+}
+
+fn gbdt_proba_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_tensor(expected, "std.ml::GBDT::predict_proba")?;
+    Ok(expected.clone())
+}
+
+fn gbdt_int(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn gbdt_texts(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(vec_of(s()))
+}
+
+fn gbdt_importances(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Map(Box::new(s()), Box::new(float())))
+}
+
+fn ml_log_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_numbers(args, 0)?;
+    want_numbers(args, 1)?;
+    Ok(float())
+}
+
+/// Evaluation metrics over compact numeric columns (RFC 0055 §2, #665).
+fn metrics_metric(args: &[Ty], max: usize) -> Result<Ty, String> {
+    if !(2..=max).contains(&args.len()) {
+        return Err(format!(
+            "expected 2 to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    want_numbers(args, 0)?;
+    want_numbers(args, 1)?;
+    if args.len() == 3 {
+        want(args, 2, &float())?;
+    }
+    Ok(float())
+}
+
+fn metrics_auc(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 2)
+}
+fn metrics_rank_sum(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 2)
+}
+fn metrics_f1(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 3)
+}
+fn metrics_log_loss(args: &[Ty]) -> Result<Ty, String> {
+    metrics_metric(args, 2)
+}
+
 fn floats_to_floats(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &vec_of(float()))?;
@@ -2115,6 +2775,104 @@ fn ml_logistic_objective(args: &[Ty]) -> Result<Ty, String> {
     Ok(objective_ty())
 }
 
+fn f64_tensor(dims: Vec<Dim>) -> Ty {
+    Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::F64)),
+        shape: dims,
+    }
+}
+
+fn want_f64_matrix(args: &[Ty], i: usize, what: &str) -> Result<Dim, String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 2 && Ty::Prim(Prim::F64).accepts(&elem) => {
+            Ok(shape[0].clone())
+        }
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f64, N, D], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(Dim::Named("N".into())),
+    }
+}
+
+fn want_f64_vector(args: &[Ty], i: usize, what: &str) -> Result<Dim, String> {
+    match want_tensor(args, i)? {
+        Some((elem, shape)) if shape.len() == 1 && Ty::Prim(Prim::F64).accepts(&elem) => {
+            Ok(shape[0].clone())
+        }
+        Some((_, shape)) => Err(format!(
+            "`{what}` needs a Tensor[f64, N], found shape {}",
+            shape_str(&shape)
+        )),
+        None => Ok(Dim::Named("N".into())),
+    }
+}
+
+/// `fit_logistic_sgd(x, y, epochs, learning_rate, batch_size, l2)`.
+fn ml_fit_logistic_sgd(args: &[Ty]) -> Result<Ty, String> {
+    const WHAT: &str = "std.ml.fit_logistic_sgd";
+    arity(args, 6)?;
+    let n = want_f64_matrix(args, 0, WHAT)?;
+    let ny = want_f64_vector(args, 1, WHAT)?;
+    if !dims_match(&n, &ny) {
+        return Err(format!("`{WHAT}`: x and y have different row counts"));
+    }
+    want_int(args, 2)?;
+    want_number(args, 3)?;
+    want_int(args, 4)?;
+    want_number(args, 5)?;
+    Ok(named("LogisticSGDModel"))
+}
+
+/// `fit_logistic_sgd_batches(batches, y_column, epochs, learning_rate, batch_size, l2)`.
+fn ml_fit_logistic_sgd_batches(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 6)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    want_int(args, 2)?;
+    want_number(args, 3)?;
+    want_int(args, 4)?;
+    want_number(args, 5)?;
+    Ok(named("LogisticSGDModel"))
+}
+
+/// `predict_logistic_sgd(model, x)`.
+fn ml_predict_logistic_sgd(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    match &args[0] {
+        Ty::Named(n) if n == "LogisticSGDModel" => {}
+        Ty::Unknown | Ty::Never => {}
+        other => {
+            return Err(format!(
+                "argument 1 must be a `LogisticSGDModel`, found `{other}`"
+            ));
+        }
+    }
+    let n = want_f64_matrix(args, 1, "std.ml.predict_logistic_sgd")?;
+    Ok(f64_tensor(vec![n]))
+}
+
+fn ml_sgd_model_weights(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(floats_ty())
+}
+
+fn ml_sgd_model_bias(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+/// `fit_logistic(x, y, classes, c, iterations)`.
+fn ml_fit_logistic(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 5)?;
+    want(args, 0, &sparse_ty())?;
+    want(args, 1, &vec_of(Ty::Prim(Prim::I64)))?;
+    want_int(args, 2)?;
+    want_number(args, 3)?;
+    want_int(args, 4)?;
+    Ok(floats_ty())
+}
+
 /// `squared_hinge_objective(x, y, w, c)`.
 fn ml_hinge_objective(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 4)?;
@@ -2163,11 +2921,47 @@ fn ml_lda_e_step(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Tuple(vec![floats_ty(), floats_ty()]))
 }
 
-/// `std.table.take(t, rows)`.
+/// `std.table.take(t, rows)` for a list of row numbers, or `t.take(n)` for the first `n` rows
+/// of a lazy stream.
 fn table_take(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let schema = want_table(args, 0)?;
-    want(args, 1, &vec_of(int()))?;
+    match &args[1] {
+        Ty::Vec(items)
+            if **items == int() || matches!(&**items, Ty::IntVar(_)) || is_dynamic(items) => {}
+        t if *t == int() || is_dynamic(t) || matches!(t, Ty::IntVar(_)) => {}
+        other => {
+            return Err(format!(
+                "`take` needs a row count or a list of row numbers, found `{other}`"
+            ));
+        }
+    }
+    Ok(schema.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// `std.table.collect(t)`: force a lazy table into one eager batch.
+fn table_collect(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(want_table(args, 0)?.map_or(Ty::Unknown, Ty::Table))
+}
+
+/// A lazy reader: the row type comes from the annotation, as for `read_csv`.
+fn lazy_read_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want_int(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+/// `std.table.map(t, f)`: apply `f` to each row, keeping the declared row type.
+fn table_map(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let schema = want_table(args, 0)?;
+    match &args[1] {
+        Ty::Fn(p, _) if p.len() == 1 => {}
+        Ty::Unknown => {}
+        other => return Err(format!("argument 2 must be a function, found `{other}`")),
+    }
     Ok(schema.map_or(Ty::Unknown, Ty::Table))
 }
 
@@ -2343,12 +3137,35 @@ fn want_duration_ty(args: &[Ty], i: usize) -> Result<(), String> {
     }
 }
 
-/// `add(t, duration)`: seconds since 1970 plus a `Duration`.
+/// The result type of time arithmetic: a `Date` or `Timestamp` keeps its type, seconds since
+/// 1970 stay a `Float`. Operators desugar to these functions, so the result is type-preserving.
+fn time_result_ty(t: &Ty) -> Ty {
+    match t {
+        Ty::Prim(Prim::Date) => Ty::Prim(Prim::Date),
+        Ty::Prim(Prim::Timestamp) => Ty::Prim(Prim::Timestamp),
+        Ty::Unknown | Ty::Never => Ty::Unknown,
+        _ => float(),
+    }
+}
+
+/// `add(t, d)` and `sub(t, d)`: a time plus or minus a `Duration`.
 fn time_add_duration(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     time_check_first(args)?;
     want_duration_ty(args, 1)?;
-    Ok(float())
+    Ok(time_result_ty(&args[0]))
+}
+
+fn time_sub_duration(args: &[Ty]) -> Result<Ty, String> {
+    time_add_duration(args)
+}
+
+/// `duration_add(a, b)` and `duration_sub(a, b)`: combine two lengths of time.
+fn time_duration_arithmetic(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_duration_ty(args, 0)?;
+    want_duration_ty(args, 1)?;
+    Ok(named("Duration"))
 }
 
 /// `zone_offset(t, zone)` and `from_zone(text, zone)`: `Result[Float, Text]`.
@@ -2458,14 +3275,6 @@ fn dims_match(a: &Dim, b: &Dim) -> bool {
     }
 }
 
-/// Dimension to keep when two compatible dims meet: the concrete one wins.
-fn merge_dim(a: &Dim, b: &Dim) -> Dim {
-    match (a, b) {
-        (Dim::Named(_), other) => other.clone(),
-        (other, _) => other.clone(),
-    }
-}
-
 fn shape_str(shape: &[Dim]) -> String {
     format!(
         "[{}]",
@@ -2477,8 +3286,57 @@ fn shape_str(shape: &[Dim]) -> String {
     )
 }
 
+/// Element type of a float tensor, if known statically.
+fn tensor_elem_prim(e: &Ty) -> Option<Prim> {
+    match e {
+        Ty::Prim(p) if p.is_float() => Some(*p),
+        Ty::FloatVar(_) => Some(Prim::F64),
+        _ => None,
+    }
+}
+
+/// Dtype promotion of RFC 0048 section 2 for a pair of tensor element types.
+fn tensor_promote(path: &str, e1: &Ty, e2: &Ty) -> Result<Ty, String> {
+    if is_dynamic(e1) || is_dynamic(e2) {
+        return Ok(Ty::Unknown);
+    }
+    let bad = || {
+        format!(
+            "{path}: cannot combine Tensor[{e1}, ..] and Tensor[{e2}, ..]; convert both to f32 first"
+        )
+    };
+    let (Some(p1), Some(p2)) = (tensor_elem_prim(e1), tensor_elem_prim(e2)) else {
+        return Err(bad());
+    };
+    let out = match (p1, p2) {
+        (Prim::F16, Prim::F16) => Prim::F16,
+        (Prim::BF16, Prim::BF16) => Prim::BF16,
+        (Prim::F16, Prim::BF16) | (Prim::BF16, Prim::F16) => Prim::F32,
+        (Prim::F32, Prim::F16 | Prim::BF16 | Prim::F32) | (Prim::F16 | Prim::BF16, Prim::F32) => {
+            Prim::F32
+        }
+        (Prim::F64, p) | (p, Prim::F64) if p.is_float() => Prim::F64,
+        _ => return Err(bad()),
+    };
+    Ok(Ty::Prim(out))
+}
+
 /// Result of an element-wise operation on two tensors of compatible shape.
 fn elementwise(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.add", args)
+}
+
+fn tensor_sub(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.sub", args)
+}
+fn tensor_mul(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.mul", args)
+}
+fn tensor_div(args: &[Ty]) -> Result<Ty, String> {
+    elementwise_path("std.tensor.div", args)
+}
+
+fn elementwise_path(path: &str, args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     let (Some((e1, s1)), Some((e2, s2))) = (want_tensor(args, 0)?, want_tensor(args, 1)?) else {
         return Ok(if is_dynamic(&args[0]) {
@@ -2487,19 +3345,659 @@ fn elementwise(args: &[Ty]) -> Result<Ty, String> {
             args[0].clone()
         });
     };
-    if !e1.accepts(&e2) {
-        return Err(format!("tensor element types differ: `{e1}` and `{e2}`"));
+    let elem = tensor_promote(path, &e1, &e2)?;
+    let shape = broadcast_dims(path, &s1, &s2)?;
+    Ok(Ty::Tensor {
+        elem: Box::new(elem),
+        shape,
+    })
+}
+
+/// NumPy-style right-aligned broadcasting of static dimensions.
+fn broadcast_dims(path: &str, a: &[Dim], b: &[Dim]) -> Result<Vec<Dim>, String> {
+    let rank = a.len().max(b.len());
+    let pad_a = rank - a.len();
+    let pad_b = rank - b.len();
+    let mut out = Vec::with_capacity(rank);
+    for axis in 0..rank {
+        let da = if axis < pad_a {
+            &Dim::Lit(1)
+        } else {
+            &a[axis - pad_a]
+        };
+        let db = if axis < pad_b {
+            &Dim::Lit(1)
+        } else {
+            &b[axis - pad_b]
+        };
+        let dim = match (da, db) {
+            (Dim::Lit(1), other) | (other, Dim::Lit(1)) => other.clone(),
+            (Dim::Lit(x), Dim::Lit(y)) if x == y => Dim::Lit(*x),
+            (Dim::Named(_), other) | (other, Dim::Named(_)) => other.clone(),
+            _ => {
+                return Err(format!(
+                    "{path}: cannot broadcast shapes {} and {} at axis {axis}",
+                    shape_str(a),
+                    shape_str(b)
+                ));
+            }
+        };
+        out.push(dim);
     }
-    if s1.len() != s2.len() || !s1.iter().zip(&s2).all(|(a, b)| dims_match(a, b)) {
+    Ok(out)
+}
+
+/// Right-aligned batch broadcast for `matmul`, with the RFC 0048 error message.
+fn matmul_batch_dims(a: &[Dim], b: &[Dim]) -> Result<Vec<Dim>, String> {
+    let rank = a.len().max(b.len());
+    let (pa, pb) = (rank - a.len(), rank - b.len());
+    let mut out = Vec::with_capacity(rank);
+    for axis in 0..rank {
+        let da = if axis < pa {
+            &Dim::Lit(1)
+        } else {
+            &a[axis - pa]
+        };
+        let db = if axis < pb {
+            &Dim::Lit(1)
+        } else {
+            &b[axis - pb]
+        };
+        let dim = match (da, db) {
+            (Dim::Lit(1), other) | (other, Dim::Lit(1)) => other.clone(),
+            (Dim::Lit(x), Dim::Lit(y)) if x == y => Dim::Lit(*x),
+            (Dim::Named(_), other) | (other, Dim::Named(_)) => other.clone(),
+            _ => {
+                return Err(format!(
+                    "std.tensor.matmul: cannot broadcast batch dims {} and {}",
+                    shape_str(a),
+                    shape_str(b)
+                ));
+            }
+        };
+        out.push(dim);
+    }
+    Ok(out)
+}
+
+fn want_float_elem(args: &[Ty], i: usize, path: &str) -> Result<(Ty, Vec<Dim>), String> {
+    let Some((elem, shape)) = want_tensor(args, i)? else {
+        return Ok((Ty::Unknown, Vec::new()));
+    };
+    if tensor_elem_prim(&elem).is_none() && !is_dynamic(&elem) {
         return Err(format!(
-            "tensor shapes differ: {} and {}",
-            shape_str(&s1),
-            shape_str(&s2)
+            "{path}: argument {} must be a float tensor, found Tensor[{elem}, ...]",
+            i + 1
         ));
     }
-    let shape = s1.iter().zip(&s2).map(|(a, b)| merge_dim(a, b)).collect();
+    Ok((elem, shape))
+}
+
+fn want_axis(args: &[Ty], i: usize, path: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_int() => Ok(()),
+        Ty::Option(inner) if matches!(&**inner, Ty::Prim(p) if p.is_int()) => Ok(()),
+        Ty::IntVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "{path}: argument {} must be an Int or None, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn want_positive_float(args: &[Ty], i: usize, path: &str, what: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_float() => Ok(()),
+        Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!("{path}: {what} must be a Float, found `{other}`")),
+    }
+}
+
+fn tensor_axis_reduce(args: &[Ty], path: &str) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    if args.len() >= 2 {
+        want_axis(args, 1, path)?;
+    }
+    if args.len() == 3 && !matches!(args[2], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err(format!(
+            "{path}: argument 3 must be a Bool, found `{}`",
+            args[2]
+        ));
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_sum(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.sum")
+}
+fn tensor_mean(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.mean")
+}
+fn tensor_max(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.max")
+}
+fn tensor_argmax_axis(args: &[Ty]) -> Result<Ty, String> {
+    tensor_axis_reduce(args, "std.tensor.argmax")
+}
+fn tensor_rms_norm(args: &[Ty]) -> Result<Ty, String> {
+    tensor_norm(args, "std.tensor.rms_norm", 4)
+}
+fn tensor_layer_norm(args: &[Ty]) -> Result<Ty, String> {
+    tensor_norm(args, "std.tensor.layer_norm", 5)
+}
+
+/// `std.tensor.standardize(x, mu?, sd?) -> (x', mu, sd)` (RFC 0055 §1).
+fn tensor_standardize(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    let shape = match want_tensor_rank(args, 0, 2)? {
+        Some(t) => t,
+        None => return Ok(Ty::Unknown),
+    };
+    let elem = match &args[0] {
+        Ty::Tensor { elem, .. } => (**elem).clone(),
+        _ => Ty::Unknown,
+    };
+    if !(matches!(&elem, Ty::Prim(Prim::F64))
+        || matches!(&elem, Ty::FloatVar(_) | Ty::Unknown | Ty::Never))
+    {
+        return Err(format!(
+            "std.tensor.standardize: argument 1 must be a Float tensor, found `{elem}`"
+        ));
+    }
+    let cols = shape.get(1).cloned().unwrap_or(Dim::Named("D".into()));
+    let mut stats = Vec::new();
+    for i in 1..args.len() {
+        let ss = match want_tensor_rank(args, i, 1)? {
+            Some(t) => t,
+            None => {
+                stats.push(Ty::Tensor {
+                    elem: Box::new(Ty::Prim(Prim::F64)),
+                    shape: vec![cols.clone()],
+                });
+                continue;
+            }
+        };
+        let se = match &args[i] {
+            Ty::Tensor { elem, .. } => (**elem).clone(),
+            _ => Ty::Unknown,
+        };
+        if !(matches!(&se, Ty::Prim(Prim::F64))
+            || matches!(&se, Ty::FloatVar(_) | Ty::Unknown | Ty::Never))
+        {
+            return Err(format!(
+                "std.tensor.standardize: argument {} must be a Float tensor, found `{se}`",
+                i + 1
+            ));
+        }
+        if let (Dim::Lit(a), Dim::Lit(b)) = (&cols, ss.first().unwrap_or(&cols))
+            && a != b
+        {
+            return Err(format!(
+                "std.tensor.standardize: argument {} has {} column(s), expected {}",
+                i + 1,
+                b,
+                a
+            ));
+        }
+        stats.push(args[i].clone());
+    }
+    while stats.len() < 2 {
+        stats.push(Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::F64)),
+            shape: vec![cols.clone()],
+        });
+    }
+    Ok(Ty::Tuple(vec![
+        args[0].clone(),
+        stats[0].clone(),
+        stats[1].clone(),
+    ]))
+}
+
+fn tensor_softmax(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want_float_elem(args, 0, "std.tensor.softmax")?;
+    if args.len() >= 2
+        && !matches!(args[1], Ty::Prim(p) if p.is_int())
+        && !matches!(args[1], Ty::IntVar(_) | Ty::Unknown | Ty::Never)
+    {
+        return Err(format!(
+            "std.tensor.softmax: argument 2 must be an Int, found `{}`",
+            args[1]
+        ));
+    }
+    if args.len() == 3 {
+        match &args[2] {
+            Ty::Tensor { elem, .. } if matches!(&**elem, Ty::Prim(Prim::Bool)) => {}
+            Ty::Option(inner) if matches!(&**inner, Ty::Tensor { elem, .. } if matches!(&**elem, Ty::Prim(Prim::Bool))) =>
+                {}
+            Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "std.tensor.softmax: argument 3 must be a Bool tensor or None, found `{other}`"
+                ));
+            }
+        }
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_masked_fill(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    let (elem, xshape) = want_float_elem(args, 0, "std.tensor.masked_fill")?;
+    let mask = match want_tensor(args, 1)? {
+        Some((Ty::Prim(Prim::Bool), s)) => s,
+        Some((other, _)) => {
+            return Err(format!(
+                "std.tensor.masked_fill: argument 2 must be a Bool tensor, found Tensor[{other}, ...]"
+            ));
+        }
+        None => Vec::new(),
+    };
+    if !matches!(args[2], Ty::Prim(p) if p.is_float() || p.is_int())
+        && !matches!(
+            args[2],
+            Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never
+        )
+    {
+        return Err(format!(
+            "std.tensor.masked_fill: argument 3 must be a Float, found `{}`",
+            args[2]
+        ));
+    }
+    let shape = broadcast_dims("std.tensor.masked_fill", &xshape, &mask)?;
     Ok(Ty::Tensor {
-        elem: Box::new(e1),
+        elem: Box::new(elem),
+        shape,
+    })
+}
+
+fn tensor_causal_mask(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    for i in 0..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::Bool)),
+        shape: vec![Dim::Named("R".into()), Dim::Named("C".into())],
+    })
+}
+
+fn tensor_silu(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_float_elem(args, 0, "std.tensor.silu")?;
+    Ok(args[0].clone())
+}
+
+fn tensor_sin_cos(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_float_elem(args, 0, "std.tensor.sin")?;
+    Ok(args[0].clone())
+}
+
+fn tensor_gelu(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want_float_elem(args, 0, "std.tensor.gelu")?;
+    if args.len() == 2 && !matches!(args[1], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err(format!(
+            "std.tensor.gelu: argument 2 must be a Bool, found `{}`",
+            args[1]
+        ));
+    }
+    Ok(args[0].clone())
+}
+
+fn tensor_norm(args: &[Ty], path: &str, max: usize) -> Result<Ty, String> {
+    if !(2..=max).contains(&args.len()) {
+        return Err(format!(
+            "expected 2 to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    want_float_elem(args, 0, path)?;
+    want_positive_float(args, 1, path, "eps")?;
+    if args.len() >= 3
+        && !matches!(args[2], Ty::Prim(p) if p.is_int())
+        && !matches!(args[2], Ty::IntVar(_) | Ty::Unknown | Ty::Never)
+    {
+        return Err(format!(
+            "{path}: argument 3 must be an Int, found `{}`",
+            args[2]
+        ));
+    }
+    for i in 3..args.len() {
+        match &args[i] {
+            Ty::Tensor { elem, .. } if tensor_elem_prim(elem).is_some() => {}
+            Ty::Option(inner) if matches!(&**inner, Ty::Tensor { elem, .. } if tensor_elem_prim(elem).is_some()) =>
+                {}
+            Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "{path}: argument {} must be a float tensor or None, found `{other}`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_concat(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 1)?;
+    let Ty::Vec(item) = &args[0] else {
+        if is_dynamic(&args[0]) {
+            return Ok(Ty::Unknown);
+        }
+        return Err(format!(
+            "std.tensor.concat: argument 1 must be a list of tensors, found `{}`",
+            args[0]
+        ));
+    };
+    let Some((elem, dims)) = tensor_of(item) else {
+        if is_dynamic(item) {
+            return Ok(Ty::Unknown);
+        }
+        return Err(format!(
+            "std.tensor.concat: the items must be tensors, found `{item}`"
+        ));
+    };
+    if tensor_elem_prim(&elem).is_none() && !is_dynamic(&elem) {
+        return Err(format!(
+            "std.tensor.concat: the items must be float tensors, found Tensor[{elem}, ...]"
+        ));
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(elem),
+        shape: dims,
+    })
+}
+
+fn tensor_transpose(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want_float_elem(args, 0, "std.tensor.transpose")?;
+    for i in 1..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_top_k(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    let (elem, shape) = want_float_elem(args, 0, "std.tensor.top_k")?;
+    if shape.len() != 1 {
+        return Err(format!(
+            "std.tensor.top_k: needs a rank-1 tensor, found {}",
+            shape_str(&shape)
+        ));
+    }
+    want_int(args, 1)?;
+    Ok(Ty::Tuple(vec![
+        Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::I64)),
+            shape: vec![Dim::Named("K".into())],
+        },
+        Ty::Tensor {
+            elem: Box::new(elem),
+            shape: vec![Dim::Named("K".into())],
+        },
+    ]))
+}
+
+fn ml_cfa_loadings(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tensor(args, 0)?;
+    want(args, 1, &vec_of(s()))?;
+    want(args, 2, &s())?;
+    Ok(Ty::Tuple(vec![Ty::Unknown, vec_of(s())]))
+}
+
+fn ml_kmeans(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    for i in 1..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Tuple(vec![
+        Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::I64)),
+            shape: vec![Dim::Named("N".into())],
+        },
+        Ty::Unknown,
+        Ty::Prim(Prim::F64),
+    ]))
+}
+
+fn ml_silhouette(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn ml_kmeans_probs(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want_tensor(args, i)?;
+    }
+    Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+fn ml_medoid(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    Ok(vec_of(Ty::Prim(Prim::F64)))
+}
+
+fn ml_mmr(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    want(args, 2, &Ty::Prim(Prim::F64))?;
+    want_int(args, 3)?;
+    Ok(vec_of(Ty::Prim(Prim::I64)))
+}
+
+fn ml_hdbscan(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    want_int(args, 1)?;
+    if let Some(m) = args.get(2) {
+        want(args, 2, &s())?;
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::I64)),
+        shape: vec![Dim::Named("N".into())],
+    })
+}
+
+fn ml_umap(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    for i in 1..args.len() {
+        want_int(args, i)?;
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(Prim::F64)),
+        shape: vec![Dim::Named("N".into()), Dim::Named("C".into())],
+    })
+}
+
+fn ml_ttest_ind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    Ok(Ty::Tuple(vec![Ty::Prim(Prim::F64), Ty::Prim(Prim::F64)]))
+}
+
+fn tensor_clip(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tensor(args, 0)?;
+    for i in 1..=2 {
+        match &args[i] {
+            Ty::Prim(p) if p.is_float() || p.is_int() => {}
+            Ty::Option(_) | Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "std.tensor.clip: argument {} must be a number or None, found `{other}`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(args[0].clone())
+}
+
+fn tensor_quantile(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    want_positive_float(args, 1, "std.tensor.quantile", "q")?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn tensor_searchsorted(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    want_tensor(args, 1)?;
+    if args.len() == 3 {
+        want(args, 2, &s())?;
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_bincount(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want_tensor(args, 0)?;
+    if args.len() == 2 {
+        want_int(args, 1)?;
+    }
+    Ok(Ty::Unknown)
+}
+
+fn tensor_unique_counts(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_tensor(args, 0)?;
+    Ok(Ty::Tuple(vec![Ty::Unknown, Ty::Unknown]))
+}
+
+fn tensor_pairwise(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_tensor(args, 0)?;
+    Ok(Ty::Unknown)
+}
+
+fn any_to_unknown(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn text_to_int(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::I64))))
+}
+
+fn text_to_float(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::F64))))
+}
+
+fn crypto_rsa_sign_jwt(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(s(), s()))
+}
+
+fn text_to_unknown(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn tensor_from_table(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want_table(args, 0)?;
+    Ok(Ty::Unknown)
+}
+
+fn tensor_reshape_as(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tensor(args, 0)?;
+    elem(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn unit2(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    want_tensor(args, 1)?;
+    Ok(Ty::Unit)
+}
+
+fn tensor_sample(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=5).contains(&args.len()) {
+        return Err(format!("expected 2 to 5 argument(s), found {}", args.len()));
+    }
+    let (_, shape) = want_float_elem(args, 0, "std.tensor.sample")?;
+    if shape.len() != 1 {
+        return Err(format!(
+            "std.tensor.sample: logits must be rank 1, found {}",
+            shape_str(&shape)
+        ));
+    }
+    want(args, 1, &named("Generator"))?;
+    if args.len() >= 3 {
+        want_positive_float(args, 2, "std.tensor.sample", "temperature")?;
+    }
+    if args.len() >= 4 {
+        want_positive_float(args, 3, "std.tensor.sample", "top_p")?;
+    }
+    if args.len() >= 5 {
+        want_int(args, 4)?;
+    }
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn tensor_convert(args: &[Ty], dst: Prim) -> Result<Ty, String> {
+    arity(args, 1)?;
+    let path = format!("std.tensor.{}", dst.name());
+    let Some((elem, shape)) = want_tensor(args, 0)? else {
+        return Ok(Ty::Unknown);
+    };
+    if tensor_elem_prim(&elem).is_none() && !is_dynamic(&elem) {
+        return Err(format!(
+            "{path}: argument 1 must be a float tensor, found Tensor[{elem}, ...]"
+        ));
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(Ty::Prim(dst)),
         shape,
     })
 }
@@ -2508,6 +4006,19 @@ fn tensor_unary(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want_tensor(args, 0)?;
     Ok(args[0].clone())
+}
+
+fn tensor_to_f16(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::F16)
+}
+fn tensor_to_bf16(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::BF16)
+}
+fn tensor_to_f32(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::F32)
+}
+fn tensor_to_f64(args: &[Ty]) -> Result<Ty, String> {
+    tensor_convert(args, Prim::F64)
 }
 
 fn tensor_scale(args: &[Ty]) -> Result<Ty, String> {
@@ -2519,20 +4030,6 @@ fn tensor_scale(args: &[Ty]) -> Result<Ty, String> {
         other => return Err(format!("argument 2 must be a float, found `{other}`")),
     }
     Ok(args[0].clone())
-}
-
-fn tensor_reduce(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    Ok(match want_tensor(args, 0)? {
-        Some((elem, _)) => elem,
-        None => Ty::Unknown,
-    })
-}
-
-fn tensor_argmax(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    want_tensor(args, 0)?;
-    Ok(Ty::Prim(Prim::U64))
 }
 
 fn tensor_dot(args: &[Ty]) -> Result<Ty, String> {
@@ -2549,10 +4046,7 @@ fn tensor_dot(args: &[Ty]) -> Result<Ty, String> {
             s1[0], s2[0]
         ));
     }
-    if !e1.accepts(&e2) {
-        return Err(format!("tensor element types differ: `{e1}` and `{e2}`"));
-    }
-    Ok(e1)
+    Ok(tensor_promote("std.tensor.dot", &e1, &e2)?)
 }
 
 fn tensor_matmul(args: &[Ty]) -> Result<Ty, String> {
@@ -2560,51 +4054,246 @@ fn tensor_matmul(args: &[Ty]) -> Result<Ty, String> {
     let (Some((e1, s1)), Some((e2, s2))) = (want_tensor(args, 0)?, want_tensor(args, 1)?) else {
         return Ok(Ty::Unknown);
     };
-    if !e1.accepts(&e2) {
-        return Err(format!("tensor element types differ: `{e1}` and `{e2}`"));
-    }
-    let inner_ok = |k1: &Dim, k2: &Dim| -> Result<(), String> {
-        if dims_match(k1, k2) {
-            Ok(())
-        } else {
-            Err(format!("`matmul` inner dimensions differ: {k1} and {k2}"))
-        }
-    };
-    match (s1.as_slice(), s2.as_slice()) {
-        ([m, k1], [k2, n]) => {
-            inner_ok(k1, k2)?;
-            Ok(Ty::Tensor {
-                elem: Box::new(e1),
-                shape: vec![m.clone(), n.clone()],
-            })
-        }
-        ([m, k1], [k2]) => {
-            inner_ok(k1, k2)?;
-            Ok(Ty::Tensor {
-                elem: Box::new(e1),
-                shape: vec![m.clone()],
-            })
-        }
-        _ => Err(format!(
-            "`matmul` needs shapes [M, K] x [K, N] or [M, K] x [K], found {} and {}",
+    let elem = tensor_promote("std.tensor.matmul", &e1, &e2)?;
+    if s1.len() < 2 || s2.is_empty() {
+        return Err(format!(
+            "std.tensor.matmul: needs rank >= 2 left and rank >= 1 right operand, found {} and {}",
             shape_str(&s1),
             shape_str(&s2)
-        )),
+        ));
+    }
+    let (m, k1) = (&s1[s1.len() - 2], &s1[s1.len() - 1]);
+    let (k2, n) = if s2.len() >= 2 {
+        (&s2[s2.len() - 2], &s2[s2.len() - 1])
+    } else {
+        (&Dim::Lit(0), &s2[0])
+    };
+    if s2.len() >= 2 && !dims_match(k1, k2) {
+        return Err(format!(
+            "std.tensor.matmul: inner dimensions {k1} and {k2} do not match"
+        ));
+    }
+    let batch = matmul_batch_dims(&s1[..s1.len() - 2], &s2[..s2.len().saturating_sub(2)])?;
+    let mut shape = batch;
+    shape.push(m.clone());
+    if s2.len() >= 2 {
+        shape.push(n.clone());
+    }
+    Ok(Ty::Tensor {
+        elem: Box::new(elem),
+        shape,
+    })
+}
+
+/// Static diagnostic for literal axes that are out of range for a tensor's rank.
+pub(crate) fn tensor_static_axis_error(
+    name: &str,
+    tys: &[Ty],
+    checked: &[crate::hir::Expr],
+) -> Option<String> {
+    use crate::hir::{ExprKind, Lit};
+    let lit_int = |e: &crate::hir::Expr| match &e.kind {
+        ExprKind::Lit(Lit::Int(n)) => Some(*n as i64),
+        _ => None,
+    };
+    let rank = match tys.first() {
+        Some(Ty::Tensor { shape, .. }) => shape.len() as i64,
+        Some(Ty::Vec(item)) => match &**item {
+            Ty::Tensor { shape, .. } => shape.len() as i64,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let bad = |axis: i64, what: &str| {
+        let norm = if axis < 0 { axis + rank } else { axis };
+        if norm < 0 || norm >= rank {
+            Some(format!(
+                "std.tensor.{name}: {what} {axis} is out of range for rank {rank}"
+            ))
+        } else {
+            None
+        }
+    };
+    match name {
+        "sum" | "mean" | "max" | "argmax" | "softmax" | "rms_norm" | "layer_norm" => checked
+            .get(1)
+            .and_then(lit_int)
+            .and_then(|a| bad(a, "axis")),
+        "transpose" => {
+            let a0 = checked.get(1).and_then(lit_int).unwrap_or(-2);
+            let a1 = checked.get(2).and_then(lit_int).unwrap_or(-1);
+            bad(a0, "axis").or_else(|| bad(a1, "axis"))
+        }
+        "concat" => checked
+            .get(2)
+            .and_then(lit_int)
+            .and_then(|a| bad(a, "axis")),
+        _ => None,
     }
 }
 
-fn tensor_transpose(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
-    match want_tensor(args, 0)? {
-        None => Ok(Ty::Unknown),
-        Some((elem, s)) if s.len() == 2 => Ok(Ty::Tensor {
-            elem: Box::new(elem),
-            shape: vec![s[1].clone(), s[0].clone()],
-        }),
-        Some((_, s)) => Err(format!(
-            "`transpose` needs a rank-2 tensor, found {}",
-            shape_str(&s)
-        )),
+/// Refines the result type of `std.tensor` calls whose shape depends on *literal* axis,
+/// `keepdims`, `k` or list-length arguments. Called by the checker with the checked HIR
+/// arguments; returns `None` when the static shape is not known and `Ty::Unknown` is fine.
+pub(crate) fn tensor_precise_result(
+    name: &str,
+    tys: &[Ty],
+    checked: &[crate::hir::Expr],
+) -> Option<Ty> {
+    use crate::hir::{ExprKind, Lit};
+    let lit_int = |e: &crate::hir::Expr| match &e.kind {
+        ExprKind::Lit(Lit::Int(n)) => Some(*n as i64),
+        _ => None,
+    };
+    let lit_bool = |e: &crate::hir::Expr| match &e.kind {
+        ExprKind::Lit(Lit::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    let is_none = |e: &crate::hir::Expr| {
+        matches!(
+            &e.kind,
+            ExprKind::EnumCtor { enum_name, variant, .. } if enum_name == "Option" && variant == "None"
+        )
+    };
+    match name {
+        "sum" | "mean" | "max" | "argmax" => {
+            let Ty::Tensor { elem, shape } = tys.first()? else {
+                return None;
+            };
+            let rank = shape.len() as i64;
+            let axis = match checked.get(1) {
+                None => None,
+                Some(e) if is_none(e) => None,
+                Some(e) => Some(lit_int(e)?),
+            };
+            let keepdims = match checked.get(2) {
+                None => false,
+                Some(e) => lit_bool(e)?,
+            };
+            let is_argmax = name == "argmax";
+            let scalar = || {
+                if is_argmax {
+                    Ty::Prim(Prim::U64)
+                } else {
+                    (**elem).clone()
+                }
+            };
+            let mut dims = shape.clone();
+            match axis {
+                None => {
+                    if !keepdims {
+                        return Some(scalar());
+                    }
+                    dims = vec![Dim::Lit(1); dims.len()];
+                }
+                Some(a) => {
+                    let norm = if a < 0 { a + rank } else { a };
+                    if norm < 0 || norm >= rank {
+                        return Some(Ty::Unknown);
+                    }
+                    let idx = norm as usize;
+                    if keepdims {
+                        dims[idx] = Dim::Lit(1);
+                    } else {
+                        dims.remove(idx);
+                    }
+                    if dims.is_empty() {
+                        return Some(scalar());
+                    }
+                }
+            }
+            let out_elem = if is_argmax {
+                Ty::Prim(Prim::I64)
+            } else {
+                (**elem).clone()
+            };
+            Some(Ty::Tensor {
+                elem: Box::new(out_elem),
+                shape: dims,
+            })
+        }
+        "concat" => {
+            let ExprKind::Array(items) = &checked.first()?.kind else {
+                return None;
+            };
+            let axis = lit_int(checked.get(1)?)?;
+            let Ty::Vec(item) = &tys[0] else { return None };
+            let Ty::Tensor { elem, shape } = &**item else {
+                return None;
+            };
+            let shapes: Vec<Vec<Dim>> = items
+                .iter()
+                .map(|e| match &e.ty {
+                    Ty::Tensor { shape, .. } => Some(shape.clone()),
+                    Ty::Unknown => None,
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let rank = shape.len() as i64;
+            let a = if axis < 0 { axis + rank } else { axis };
+            if a < 0 || a >= rank {
+                return None;
+            }
+            let mut out = shapes[0].clone();
+            for s in &shapes[1..] {
+                if let (Dim::Lit(x), Dim::Lit(y)) = (&out[a as usize], &s[a as usize]) {
+                    out[a as usize] = Dim::Lit(x + y);
+                } else {
+                    out[a as usize] = Dim::Named("N".into());
+                }
+            }
+            Some(Ty::Tensor {
+                elem: elem.clone(),
+                shape: out,
+            })
+        }
+        "transpose" => {
+            let Ty::Tensor { elem, shape } = tys.first()? else {
+                return None;
+            };
+            let rank = shape.len() as i64;
+            let a0 = checked.get(1).and_then(lit_int).unwrap_or(-2);
+            let a1 = checked.get(2).and_then(lit_int).unwrap_or(-1);
+            let norm = |a: i64| if a < 0 { a + rank } else { a };
+            let (i, j) = (norm(a0), norm(a1));
+            if i < 0 || i >= rank || j < 0 || j >= rank {
+                return Some(Ty::Unknown);
+            }
+            let mut dims = shape.clone();
+            dims.swap(i as usize, j as usize);
+            Some(Ty::Tensor {
+                elem: elem.clone(),
+                shape: dims,
+            })
+        }
+        "causal_mask" => {
+            let r = lit_int(checked.get(1)?)?;
+            let c = lit_int(checked.get(2)?)?;
+            Some(Ty::Tensor {
+                elem: Box::new(Ty::Prim(Prim::Bool)),
+                shape: vec![Dim::Lit(r as u64), Dim::Lit(c as u64)],
+            })
+        }
+        "top_k" => {
+            let k = lit_int(checked.get(2)?)?;
+            let Ty::Tensor { elem, .. } = tys.first()? else {
+                return None;
+            };
+            Some(Ty::Tuple(vec![
+                Ty::Tensor {
+                    elem: Box::new(Ty::Prim(Prim::I64)),
+                    shape: vec![Dim::Lit(k as u64)],
+                },
+                Ty::Tensor {
+                    elem: elem.clone(),
+                    shape: vec![Dim::Lit(k as u64)],
+                },
+            ]))
+        }
+        "softmax" | "silu" | "gelu" | "sin" | "cos" | "rms_norm" | "layer_norm" => {
+            Some(tys.first()?.clone())
+        }
+        _ => None,
     }
 }
 
@@ -2825,7 +4514,7 @@ fn from_rows_result(args: &[Ty], expected: &Ty) -> Result<Ty, String> {
         (Ty::Tensor { elem, shape }, Ty::Tensor { elem: got, .. })
             if shape.len() == 2
                 && (elem == got
-                    || (matches!(**elem, Ty::Prim(Prim::F32))
+                    || (tensor_elem_prim(elem).is_some()
                         && matches!(**got, Ty::Prim(Prim::F64)))) =>
         {
             Ok(expected.clone())
@@ -2893,6 +4582,928 @@ fn to_vec(args: &[Ty]) -> Result<Ty, String> {
     Ok(match want_tensor(args, 0)? {
         Some((elem, _)) => vec_of(elem),
         None => vec_of(Ty::Unknown),
+    })
+}
+
+// ---- std.nn: differentiable tensors ----------------------------------------------------------
+
+/// The tape receiver of an operation, or of `var` / `backward`.
+fn want_tape(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Tape" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `std.nn.Tape`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn nn_tape_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(named("Tape"))
+}
+
+fn nn_f32_tensor(args: &[Ty], i: usize) -> Result<(Ty, Vec<Dim>), String> {
+    let (elem, shape) = want_tensor(args, i)?.ok_or_else(|| {
+        format!(
+            "argument {} must be a statically shaped `Tensor[f32, ..]`, found `{}`",
+            i + 1,
+            args[i]
+        )
+    })?;
+    if !Ty::Prim(Prim::F32).accepts(&elem) {
+        return Err(format!(
+            "argument {} must have `f32` elements, found `{elem}`",
+            i + 1
+        ));
+    }
+    Ok((elem, shape))
+}
+
+fn nn_init(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_bind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    want(args, 1, &s())?;
+    nn_f32_tensor(args, 2)?;
+    Ok(args[2].clone())
+}
+
+/// Elementwise operation on two same-shaped tensors, with the tape as the first argument.
+fn nn_elementwise(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    nn_f32_tensor(args, 2)?;
+    elementwise(&args[1..])
+}
+
+fn nn_matmul(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    nn_f32_tensor(args, 2)?;
+    tensor_matmul(&args[1..])
+}
+
+fn nn_unary(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    Ok(args[1].clone())
+}
+
+fn nn_scale(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    match &args[2] {
+        Ty::Prim(p) if p.is_float() => {}
+        Ty::FloatVar(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 3 must be a float, found `{other}`")),
+    }
+    Ok(args[1].clone())
+}
+
+fn nn_reduce(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn nn_linear(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    let (_, w) = nn_f32_tensor(args, 2)?;
+    let (_, b) = nn_f32_tensor(args, 3)?;
+    if w.len() != 2 {
+        return Err(format!(
+            "`std.nn.linear`: weight must be rank 2, found {}",
+            shape_str(&w)
+        ));
+    }
+    if b.is_empty()
+        || b.len() > 2
+        || b.last()
+            .is_none_or(|d| !matches!(d, Dim::Lit(1) | Dim::Named(_)))
+    {
+        return Err(format!(
+            "`std.nn.linear`: bias must have one output value per row, found {}",
+            shape_str(&b)
+        ));
+    }
+    let z = tensor_matmul(&args[1..3])?;
+    if let Ty::Tensor { shape, .. } = &z {
+        let trail = &shape[shape.len().saturating_sub(b.len())..];
+        if trail.len() != b.len() || !trail.iter().zip(&b).all(|(a, d)| dims_match(a, d)) {
+            return Err(format!(
+                "`std.nn.linear`: bias shape {} does not match the product {}",
+                shape_str(&b),
+                shape_str(shape)
+            ));
+        }
+    }
+    Ok(z)
+}
+
+fn nn_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    nn_f32_tensor(args, 1)?;
+    nn_f32_tensor(args, 2)?;
+    elementwise(&args[1..])?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn nn_cross_entropy(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_tape(args, 0)?;
+    let (_, logits) = nn_f32_tensor(args, 1)?;
+    let (_, labels) = nn_f32_tensor(args, 2)?;
+    if logits.len() != 2 || labels.len() != 1 || !dims_match(&logits[0], &labels[0]) {
+        return Err(format!(
+            "`std.nn.cross_entropy`: logits must be [N, C] and labels [N], found {} and {}",
+            shape_str(&logits),
+            shape_str(&labels)
+        ));
+    }
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn nn_backward(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 5)?;
+    au_backward_common(args, 0)
+}
+
+fn nn_grad(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    match &args[0] {
+        Ty::Named(n) if n == "Grads" => {}
+        Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 1 must be `Grads`, found `{other}`")),
+    }
+    want(args, 1, &s())?;
+    // The shape comes from the annotated result, like `std.tensor.from_vec`.
+    Ok(Ty::Unknown)
+}
+
+fn nn_grad_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_tensor(expected, "std.nn::grad")?;
+    Ok(expected.clone())
+}
+
+fn nn_param_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_tensor(expected, "std.nn::param")?;
+    Ok(expected.clone())
+}
+
+fn nn_param(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_tape(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_opt(args: &[Ty], n: usize) -> Result<Ty, String> {
+    arity(args, n)?;
+    for (i, a) in args.iter().enumerate() {
+        match a {
+            Ty::Prim(p) if p.is_float() || p.is_int() => {}
+            Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "argument {} must be a number, found `{other}`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(named("Optimizer"))
+}
+
+fn nn_sgd_new(args: &[Ty]) -> Result<Ty, String> {
+    nn_opt(args, 1)
+}
+
+fn nn_adam_new(args: &[Ty]) -> Result<Ty, String> {
+    nn_opt(args, 4)
+}
+
+fn nn_method_bind(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want(args, 0, &s())?;
+    nn_f32_tensor(args, 1)?;
+    Ok(args[1].clone())
+}
+
+fn nn_method_param(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_grad_get(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn nn_step(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 4)?;
+    au_opt(args, 0)?;
+    au_tape(args, 1)?;
+    for a in args.iter().skip(2) {
+        match a {
+            Ty::Prim(p) if p.is_numeric() => {}
+            Ty::Named(n) if n == "Accumulator" => {}
+            Ty::Option(_) | Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "optional argument must be a step index or Accumulator, found `{other}`"
+                ));
+            }
+        }
+    }
+    Ok(named("StepReport"))
+}
+
+// ---- std.autograd / std.optim (RFC 0051) ----------------------------------------------------------
+
+fn au_tape(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Tape" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Tape`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_var(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Var" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a `Var`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_grads(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Grads" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be `Grads`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_opt(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == "Optimizer" || n == "AdamW" || n == "SGD" || n == "Adam" => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be an optimizer, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_float_tensor(args: &[Ty], i: usize) -> Result<(), String> {
+    match want_tensor(args, i)? {
+        Some((Ty::Prim(p), _)) if p.is_float() => Ok(()),
+        Some((other, _)) => Err(format!(
+            "argument {} must be a floating tensor, found `{other}`",
+            i + 1
+        )),
+        None => Ok(()),
+    }
+}
+
+fn au_opt_bool(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!("argument {} must be Bool, found `{other}`", i + 1)),
+    }
+}
+
+fn au_opt_number(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_numeric() => Ok(()),
+        Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be a number, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_args_range(args: &[Ty], low: usize, high: usize) -> Result<(), String> {
+    if args.len() < low || args.len() > high {
+        Err(format!(
+            "expected {low}..={high} argument(s), found {}",
+            args.len()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn au_tape_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(named("Tape"))
+}
+
+fn au_watch(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 4)?;
+    want(args, 0, &s())?;
+    au_float_tensor(args, 1)?;
+    for i in 2..args.len() {
+        au_opt_bool(args, i)?;
+    }
+    Ok(named("Var"))
+}
+
+fn au_freeze(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    au_var(args, 0)?;
+    Ok(Ty::Unit)
+}
+
+fn au_no_grad(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_tape(args, 0)?;
+    match &args[1] {
+        Ty::Fn(ps, r) if ps.is_empty() => Ok((**r).clone()),
+        Ty::Fn(..) => Err("argument 2 must be a function with no parameters".into()),
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        other => Err(format!("argument 2 must be a function, found `{other}`")),
+    }
+}
+
+fn au_tape_unit(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    au_tape(args, 0)?;
+    Ok(Ty::Unit)
+}
+
+fn au_loss_value(args: &[Ty], i: usize) -> Result<(), String> {
+    match &args[i] {
+        Ty::Prim(p) if p.is_float() => Ok(()),
+        Ty::FloatVar(_) | Ty::Unknown | Ty::Never => Ok(()),
+        _ => au_float_tensor(args, i),
+    }
+}
+
+fn au_backward_common(args: &[Ty], offset: usize) -> Result<Ty, String> {
+    au_tape(args, offset)?;
+    au_loss_value(args, offset + 1)?;
+    if let Some(a) = args.get(offset + 2) {
+        au_opt_bool(&[a.clone()], 0)?;
+    }
+    if let Some(a) = args.get(offset + 3) {
+        au_opt_bool(&[a.clone()], 0)?;
+    }
+    if let Some(a) = args.get(offset + 4) {
+        au_opt_number(&[a.clone()], 0)?;
+    }
+    Ok(named("Grads"))
+}
+
+fn au_backward(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 5)?;
+    au_backward_common(args, 0)
+}
+
+fn au_method_backward(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 1, 4)?;
+    au_loss_value(args, 0)?;
+    for (i, a) in args.iter().enumerate().skip(1) {
+        if i <= 2 {
+            match a {
+                Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never => {}
+                other => return Err(format!("argument {} must be Bool, found `{other}`", i + 1)),
+            }
+        } else {
+            au_opt_number(&[a.clone()], 0)
+                .map_err(|e| e.replace("argument 1", &format!("argument {}", i + 1)))?;
+        }
+    }
+    Ok(named("Grads"))
+}
+
+fn au_grad(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_grads(args, 0)?;
+    au_var(args, 1)?;
+    Ok(Ty::Unknown)
+}
+
+fn au_checkpoint(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_tape(args, 0)?;
+    match &args[1] {
+        Ty::Fn(ps, r) if ps.len() == 1 && named("Tape").accepts(&ps[0]) => Ok((**r).clone()),
+        Ty::Fn(..) => Err("argument 2 must be a function taking a `Tape`".into()),
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        other => Err(format!("argument 2 must be a function, found `{other}`")),
+    }
+}
+
+fn au_method_checkpoint(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match &args[0] {
+        Ty::Fn(ps, r) if ps.len() == 1 && named("Tape").accepts(&ps[0]) => Ok((**r).clone()),
+        Ty::Fn(..) => Err("argument 1 must be a function taking a `Tape`".into()),
+        Ty::Unknown | Ty::Never => Ok(Ty::Unknown),
+        other => Err(format!("argument 1 must be a function, found `{other}`")),
+    }
+}
+
+fn au_var_value(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Unknown)
+}
+
+fn au_no_args_bool(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::bool())
+}
+
+fn au_no_args_text(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(s())
+}
+
+fn au_no_args_int(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn au_no_args_float(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn au_opt_args(args: &[Ty], low: usize, high: usize, numbers: bool) -> Result<Ty, String> {
+    au_args_range(args, low, high)?;
+    if numbers {
+        for a in args {
+            au_opt_number(&[a.clone()], 0)?;
+        }
+    }
+    Ok(named("Optimizer"))
+}
+
+fn au_adamw(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 1, 7)?;
+    for (i, a) in args.iter().enumerate() {
+        if i == 6 {
+            au_opt_bool(&[a.clone()], 0)?;
+        } else {
+            au_opt_number(&[a.clone()], 0)?;
+        }
+    }
+    Ok(named("AdamW"))
+}
+
+fn au_schedule_args(args: &[Ty], low: usize, high: usize) -> Result<Ty, String> {
+    au_args_range(args, low, high)?;
+    for a in args {
+        match a {
+            Ty::Prim(p) if p.is_numeric() => {}
+            Ty::IntVar(_) | Ty::FloatVar(_) | Ty::Unknown | Ty::Never => {}
+            other => return Err(format!("argument must be a number, found `{other}`")),
+        }
+    }
+    Ok(named("Schedule"))
+}
+
+fn au_step(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 4)?;
+    au_opt(args, 0)?;
+    au_tape(args, 1)?;
+    for (i, a) in args.iter().enumerate().skip(2) {
+        match a {
+            Ty::Option(inner) => match &**inner {
+                Ty::Prim(p) if p.is_int() => {}
+                Ty::Named(n) if n == "Accumulator" => {}
+                Ty::Unknown | Ty::Never => {}
+                other => return Err(format!("argument {} has unsupported type `{other}`", i + 1)),
+            },
+            Ty::Prim(p) if p.is_int() => {}
+            Ty::IntVar(_) => {}
+            Ty::Named(n) if n == "Accumulator" => {}
+            Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "argument {} must be an Int or Accumulator, found `{other}`",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(named("StepReport"))
+}
+
+fn au_clip_norm(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 3)?;
+    au_tape(args, 0)?;
+    au_opt_number(args, 1)?;
+    if let Some(a) = args.get(2) {
+        au_opt_number(&[a.clone()], 0)?;
+    }
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn au_clip_value(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_tape(args, 0)?;
+    au_opt_number(args, 1)?;
+    Ok(Ty::Unit)
+}
+
+fn au_accumulate(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match &args[0] {
+        Ty::Prim(p) if p.is_int() => {}
+        Ty::IntVar(_) | Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 1 must be Int, found `{other}`")),
+    }
+    Ok(named("Accumulator"))
+}
+
+fn au_schedule_step(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 0, 1)?;
+    if args.is_empty() {
+        return Ok(Ty::Prim(Prim::F64));
+    }
+    match &args[0] {
+        Ty::Prim(p) if p.is_int() => {}
+        Ty::IntVar(_) | Ty::Unknown | Ty::Never => {}
+        other => return Err(format!("argument 1 must be Int, found `{other}`")),
+    }
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn au_schedule_lr(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn au_set_schedule(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    au_named_type(args, 0, "Schedule")?;
+    Ok(Ty::Unit)
+}
+
+fn au_named_type(args: &[Ty], i: usize, name: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == name => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be `{name}`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn au_opt_method_step(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 0, 3)?;
+    if args.is_empty() {
+        return Ok(Ty::Prim(Prim::I64));
+    }
+    au_tape(args, 0)?;
+    for (i, a) in args.iter().enumerate().skip(1) {
+        match a {
+            Ty::Option(inner) => match &**inner {
+                Ty::Prim(p) if p.is_int() => {}
+                Ty::Named(n) if n == "Accumulator" => {}
+                Ty::Unknown | Ty::Never => {}
+                other => return Err(format!("argument {} has unsupported type `{other}`", i + 2)),
+            },
+            Ty::Prim(p) if p.is_int() => {}
+            Ty::IntVar(_) => {}
+            Ty::Named(n) if n == "Accumulator" => {}
+            Ty::Unknown | Ty::Never => {}
+            other => {
+                return Err(format!(
+                    "argument {} must be an Int or Accumulator, found `{other}`",
+                    i + 2
+                ));
+            }
+        }
+    }
+    Ok(named("StepReport"))
+}
+
+fn au_opt_state(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 0)?;
+    Ok(Ty::Map(Box::new(s()), Box::new(Ty::Unknown)))
+}
+
+fn au_load_state(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    match &args[0] {
+        Ty::Map(k, _) if s().accepts(k) => {}
+        Ty::Unknown | Ty::Never => {}
+        other => {
+            return Err(format!(
+                "argument 1 must be a Map[Text, Tensor], found `{other}`"
+            ));
+        }
+    }
+    Ok(Ty::Result(Box::new(Ty::Unit), Box::new(s())))
+}
+
+fn au_acc_backward(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_tape(args, 0)?;
+    au_float_tensor(args, 1)?;
+    Ok(Ty::Unit)
+}
+
+fn au_expected_tensor(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    if matches!(expected, Ty::Unknown | Ty::Never) {
+        return Ok(Ty::Unknown);
+    }
+    expect_tensor(expected, "std.autograd")?;
+    Ok(expected.clone())
+}
+
+fn au_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    au_float_tensor(args, 0)?;
+    au_float_tensor(args, 1)?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn au_cross_entropy(args: &[Ty]) -> Result<Ty, String> {
+    au_args_range(args, 2, 3)?;
+    au_float_tensor(args, 0)?;
+    au_float_tensor(args, 1)?;
+    if let Some(a) = args.get(2) {
+        au_opt_number(&[a.clone()], 0)?;
+    }
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+// ---- RFC 0053 / RFC 0054: LoRA, NF4, SFT data, checkpoints, eval ----
+
+fn generic_check(args: &[Ty], min: usize, max: usize) -> Result<Ty, String> {
+    if args.len() < min || args.len() > max {
+        return Err(format!(
+            "expected {min} to {max} argument(s), found {}",
+            args.len()
+        ));
+    }
+    Ok(Ty::Unknown)
+}
+
+fn is_named_arg(args: &[Ty], i: usize, name: &str, what: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Named(n) if n == name => Ok(()),
+        Ty::Unknown | Ty::Never => Ok(()),
+        other => Err(format!(
+            "argument {} must be `{what}`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn optional_named(args: &[Ty], i: usize, name: &str) -> Result<(), String> {
+    match args.get(i) {
+        None => Ok(()),
+        Some(Ty::Enum(e)) if e == "None" => Ok(()),
+        Some(Ty::Unknown) | Some(Ty::Never) => Ok(()),
+        Some(Ty::Named(n)) if n == name => Ok(()),
+        Some(Ty::Option(inner)) if matches!(**inner, Ty::Named(ref n) if n == name) => Ok(()),
+        Some(other) => Err(format!(
+            "argument {} must be `{name}?`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn optional_arg(args: &[Ty], i: usize) -> Result<(), String> {
+    match args.get(i) {
+        None | Some(Ty::Unknown) | Some(Ty::Never) => Ok(()),
+        Some(Ty::Enum(e)) if e == "None" => Ok(()),
+        Some(Ty::Option(_)) => Ok(()),
+        Some(Ty::Prim(_)) => Ok(()),
+        Some(Ty::IntVar(_)) | Some(Ty::FloatVar(_)) => Ok(()),
+        Some(other) => Err(format!("argument {} has unexpected type `{other}`", i + 1)),
+    }
+}
+
+fn r53_quantize_nf4(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 4)?;
+    let _ = want_tensor(args, 0)?;
+    optional_arg(args, 1)?;
+    if let Some(Ty::Prim(_) | Ty::IntVar(_) | Ty::Unknown | Ty::Never) = args.get(2) {
+    } else {
+        return Err("argument 3 must be an Int".into());
+    }
+    optional_arg(args, 3)?;
+    Ok(result_of(named("QuantizedTensor"), s()))
+}
+
+fn r53_dequantize_nf4(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "QuantizedTensor", "QuantizedTensor")?;
+    Ok(Ty::Unknown)
+}
+
+fn r53_quantized_matmul(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "QuantizedTensor", "QuantizedTensor")?;
+    Ok(Ty::Unknown)
+}
+
+fn r53_quantize_model_nf4(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 4)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    optional_arg(args, 1)?;
+    Ok(result_of(named("CausalLM"), s()))
+}
+
+fn r53_options_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 5)?;
+    want_int(args, 0)?;
+    Ok(named("Options"))
+}
+
+fn r53_wrap(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 2, 3)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "Options", "Options")?;
+    Ok(result_of(named("LoRAModel"), s()))
+}
+
+fn r53_lora_params(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(Ty::Map(Box::new(s()), Box::new(Ty::Unknown)))
+}
+
+fn r53_lora_set_eval(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(Ty::Unit)
+}
+
+fn r53_lora_unit_result(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn r53_lora_dir_result(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    want(args, 1, &s())?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn r53_merged_model(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    Ok(result_of(named("CausalLM"), s()))
+}
+
+fn r53_sft_loss(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    is_named_arg(args, 1, "Batch", "Batch")?;
+    Ok(f32_tensor(vec![Dim::Lit(1)]))
+}
+
+fn r53_trainer_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 2, 5)?;
+    is_named_arg(args, 0, "LoRAModel", "LoRAModel")?;
+    is_named_arg(args, 1, "AdamW", "AdamW")?;
+    optional_named(args, 2, "Schedule")?;
+    Ok(named("LoraTrainer"))
+}
+
+fn r53_train_step(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 3, 4)?;
+    is_named_arg(args, 0, "LoraTrainer", "LoraTrainer")?;
+    is_named_arg(args, 1, "LoRAModel", "LoRAModel")?;
+    is_named_arg(args, 2, "Batch", "Batch")?;
+    Ok(result_of(option_of(Ty::Prim(Prim::F64)), s()))
+}
+
+fn r53_load_jsonl(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Dataset"), s()))
+}
+
+fn r53_load_parquet(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    for i in 0..3 {
+        want(args, i, &s())?;
+    }
+    Ok(result_of(named("Dataset"), s()))
+}
+
+fn r53_encode_sft(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 3, 4)?;
+    is_named_arg(args, 0, "Dataset", "Dataset")?;
+    is_named_arg(args, 1, "Tokenizer", "Tokenizer")?;
+    want_int(args, 2)?;
+    Ok(result_of(named("EncodedDataset"), s()))
+}
+
+fn r53_batches(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 3, 5)?;
+    is_named_arg(args, 0, "EncodedDataset", "EncodedDataset")?;
+    want_int(args, 1)?;
+    want_int(args, 2)?;
+    Ok(result_of(vec_of(named("Batch")), s()))
+}
+
+fn r54_state_new(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 1, 8)?;
+    optional_named(args, 1, "AdamW")?;
+    optional_named(args, 2, "Schedule")?;
+    optional_named(args, 3, "Generator")?;
+    Ok(named("State"))
+}
+
+fn r54_save(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 2, 3)?;
+    want(args, 0, &s())?;
+    is_named_arg(args, 1, "State", "State")?;
+    Ok(result_of(Ty::Unit, s()))
+}
+
+fn r54_load(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("State"), s()))
+}
+
+fn r54_perplexity(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "EncodedDataset", "EncodedDataset")?;
+    want_int(args, 2)?;
+    Ok(result_of(Ty::Prim(Prim::F64), s()))
+}
+
+fn r54_exact_match(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 4, 6)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "Tokenizer", "Tokenizer")?;
+    Ok(result_of(Ty::Prim(Prim::F64), s()))
+}
+
+fn r54_latency(args: &[Ty]) -> Result<Ty, String> {
+    generic_check(args, 4, 6)?;
+    is_named_arg(args, 0, "CausalLM", "CausalLM")?;
+    is_named_arg(args, 1, "Tokenizer", "Tokenizer")?;
+    Ok(result_of(named("LatencyReport"), s()))
+}
+
+/// Const-generic zero-argument/check-arity method signature for the native opaque types.
+fn fixed<const N: usize, const R: u8>(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, N)?;
+    Ok(match R {
+        0 => Ty::Unit,
+        1 => Ty::Prim(Prim::I64),
+        2 => Ty::Prim(Prim::F64),
+        3 => Ty::bool(),
+        4 => Ty::Unknown,
+        5 => vec_of(Ty::Prim(Prim::I64)),
+        6 => s(),
+        7 => result_of(Ty::Unit, s()),
+        8 => Ty::Map(Box::new(s()), Box::new(Ty::Unknown)),
+        9 => result_of(named("CausalLM"), s()),
+        10 => result_of(named("AdamW"), s()),
+        11 => result_of(named("Schedule"), s()),
+        12 => result_of(named("Generator"), s()),
+        13 => Ty::Map(Box::new(s()), Box::new(s())),
+        15 => vec_of(Ty::Unknown),
+        16 => f32_tensor(vec![Dim::Lit(1)]),
+        17 => named("Value"),
+        18 => result_of(option_of(Ty::Prim(Prim::F64)), s()),
+        19 => named("Generator"),
+        _ => Ty::Unknown,
     })
 }
 
@@ -3023,12 +5634,28 @@ fn frame_columns_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(s()))
 }
 
-/// `std.frame.read_csv(path) -> Result[Frame, Text]` (RFC 0034): a CSV whose schema is read at
-/// run time instead of a declared row type. `frame.column` returns dynamic JSON values rather
-/// than a static `List[T?]` because the frame's schema is not known while the program is checked.
+/// `std.frame.read_csv(path, columns?) -> Result[Frame, Text]` (RFC 0034): a CSV whose schema is
+/// read at run time instead of a declared row type. The optional `columns` names the header the
+/// file must have, so a missing header is reported at read time. `frame.column` returns dynamic
+/// JSON values rather than a static `List[T?]` because the frame's schema is not known while the
+/// program is checked.
 fn frame_read_csv_check(args: &[Ty]) -> Result<Ty, String> {
-    arity(args, 1)?;
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!(
+            "expected 1 or 2 argument(s) for std.frame.read_csv, found {}",
+            args.len()
+        ));
+    }
     want(args, 0, &s())?;
+    if args.len() == 2 {
+        let expected = vec_of(s());
+        if !expected.accepts(&args[1]) {
+            return Err(format!(
+                "argument 2 must be `{expected}`, found `{}`",
+                args[1]
+            ));
+        }
+    }
     Ok(result_of(Ty::Frame, s()))
 }
 
@@ -3038,11 +5665,38 @@ fn frame_rows_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(vec_of(json_value_ty()))
 }
 
+/// `std.frame.from_image_dir(path, classes?, limit?)`. Labels come from the immediate folder name
+/// of `path/<class>/*.jpg` (RFC 0045, #588).
+fn frame_from_image_dir_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=3).contains(&args.len()) {
+        return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() >= 2 {
+        want(args, 1, &vec_of(s()))?;
+    }
+    if args.len() >= 3 {
+        want_int(args, 2)?;
+    }
+    Ok(result_of(Ty::Frame, s()))
+}
+
 fn frame_column_check(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_frame(args, 0)?;
     want(args, 1, &s())?;
     Ok(vec_of(json_value_ty()))
+}
+
+fn read_json_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() == 2 && !matches!(args[1], Ty::Prim(Prim::Bool) | Ty::Unknown | Ty::Never) {
+        return Err("std.table.read_json: argument 2 must be a Bool".into());
+    }
+    Ok(Ty::Unknown)
 }
 
 fn read_check(args: &[Ty]) -> Result<Ty, String> {
@@ -3622,6 +6276,179 @@ fn model_from_bytes(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+/// `std.model.load_safetensors` / `load_sharded` return a `Result[Map[Text, Tensor], Text]`.
+fn model_tensor_map(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(
+        Ty::Map(Box::new(s()), Box::new(Ty::Unknown)),
+        s(),
+    ))
+}
+
+fn named_accepts(args: &[Ty], i: usize, name: &str) -> Result<(), String> {
+    match &args[i] {
+        Ty::Unknown | Ty::Never => Ok(()),
+        t if *t == named(name) => Ok(()),
+        Ty::Option(inner) if **inner == named(name) || **inner == Ty::Unknown => Ok(()),
+        other => Err(format!(
+            "argument {} must be `{name}`, found `{other}`",
+            i + 1
+        )),
+    }
+}
+
+fn transformer_load(args: &[Ty]) -> Result<Ty, String> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(format!("expected 1 to 2 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &s())?;
+    if args.len() == 2 {
+        want(args, 1, &Ty::Prim(Prim::Bool))?;
+    }
+    Ok(result_of(named("CausalLM"), s()))
+}
+
+fn kv_cache_new(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 4)?;
+    want(args, 0, &named("Config"))?;
+    want_int(args, 1)?;
+    want_int(args, 2)?;
+    want(args, 3, &s())?;
+    Ok(named("KVCache"))
+}
+
+fn transformer_forward(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=4).contains(&args.len()) {
+        return Err(format!("expected 2 to 4 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &named("CausalLM"))?;
+    want(
+        args,
+        1,
+        &Ty::Tensor {
+            elem: Box::new(Ty::Prim(Prim::I64)),
+            shape: vec![Dim::Named("B".into()), Dim::Named("T".into())],
+        },
+    )?;
+    if args.len() >= 3 {
+        named_accepts(args, 2, "KVCache")?;
+    }
+    if args.len() >= 4 {
+        match &args[3] {
+            Ty::Unknown | Ty::Never => {}
+            Ty::Option(inner) => match &**inner {
+                Ty::Unknown => {}
+                Ty::Tensor { elem, .. } if matches!(&**elem, Ty::Prim(Prim::Bool)) => {}
+                other => return Err(format!("argument 4 must be a Bool Tensor, found `{other}`")),
+            },
+            other => {
+                return Err(format!(
+                    "argument 4 must be a Bool Tensor or None, found `{other}`"
+                ));
+            }
+        }
+    }
+    Ok(Ty::Tuple(vec![
+        Ty::Unknown,
+        Ty::Option(Box::new(named("KVCache"))),
+    ]))
+}
+
+fn transformer_generate(args: &[Ty]) -> Result<Ty, String> {
+    if !(4..=9).contains(&args.len()) {
+        return Err(format!("expected 4 to 9 argument(s), found {}", args.len()));
+    }
+    want(args, 0, &named("CausalLM"))?;
+    want(args, 1, &named("Tokenizer"))?;
+    want(args, 2, &s())?;
+    want_int(args, 3)?;
+    for i in 4..=5 {
+        if let Some(a) = args.get(i)
+            && !matches!(a, Ty::Unknown | Ty::Never | Ty::Option(_))
+        {
+            want_positive_float(
+                args,
+                i,
+                "std.transformer.generate",
+                if i == 4 { "temperature" } else { "top_p" },
+            )?;
+        }
+    }
+    for i in 6..=7 {
+        if let Some(a) = args.get(i) {
+            want_int(args, i)?;
+            let _ = a;
+        }
+    }
+    if let Some(a) = args.get(8) {
+        named_accepts(args, 8, "KVCache")?;
+        let _ = a;
+    }
+    Ok(s())
+}
+
+fn config_get(_: &[Ty]) -> Result<Ty, String> {
+    Ok(named("Config"))
+}
+
+fn model_params(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Map(Box::new(s()), Box::new(Ty::Unknown)))
+}
+
+fn tf_cache_append(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_int(args, 0)?;
+    Ok(Ty::Unit)
+}
+
+fn tf_cache_slice(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 3)?;
+    want_int(args, 0)?;
+    want_int(args, 1)?;
+    want_int(args, 2)?;
+    Ok(Ty::Tuple(vec![Ty::Unknown, Ty::Unknown]))
+}
+
+fn tf_cache_len(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn tf_cache_clear(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Unit)
+}
+
+/// `std.transformer.Config::from_file(path)`.
+fn config_from_file(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 1)?;
+    want(args, 0, &s())?;
+    Ok(result_of(named("Config"), s()))
+}
+
+fn config_int(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::I64))
+}
+
+fn config_float(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::F64))
+}
+
+fn config_bool(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Prim(Prim::Bool))
+}
+
+fn config_int_opt(_: &[Ty]) -> Result<Ty, String> {
+    Ok(Ty::Option(Box::new(Ty::Prim(Prim::I64))))
+}
+
+fn config_texts(_: &[Ty]) -> Result<Ty, String> {
+    Ok(vec_of(s()))
+}
+
+fn config_value(_: &[Ty]) -> Result<Ty, String> {
+    Ok(named("Value"))
+}
+
 fn model_describe(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want(args, 0, &s())?;
@@ -3670,6 +6497,17 @@ fn sql_check(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+fn explode_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn explode_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    expect_table(expected, "std.table.explode")
+}
+
 fn sql_result(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
     expect_table(expected, "std::table::sql")
 }
@@ -3699,6 +6537,34 @@ fn to_rows(args: &[Ty]) -> Result<Ty, String> {
     })
 }
 
+/// `std.table.sum(t, column)` and `std.table.mean(t, column)`: the result type comes from the
+/// annotation, and defaults to `Int` for `sum` and `Float` for `mean`.
+fn table_reduce_check(args: &[Ty]) -> Result<Ty, String> {
+    arity(args, 2)?;
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    Ok(Ty::Unknown)
+}
+
+fn numeric_expected(name: &str, fallback: Ty, expected: &Ty) -> Result<Ty, String> {
+    match expected {
+        Ty::Unknown => Ok(fallback),
+        Ty::Option(inner) if matches!(&**inner, Ty::Prim(p) if p.is_numeric()) => {
+            Ok(expected.clone())
+        }
+        Ty::Prim(p) if p.is_numeric() => Ok(expected.clone()),
+        other => Err(format!("`{name}` needs a numeric result, found `{other}`")),
+    }
+}
+
+fn sum_expected(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    numeric_expected("sum", int(), expected)
+}
+
+fn mean_expected(_: &[Ty], expected: &Ty) -> Result<Ty, String> {
+    numeric_expected("mean", Ty::Prim(Prim::F64), expected)
+}
+
 fn table_len(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 1)?;
     want_table(args, 0)?;
@@ -3709,6 +6575,22 @@ fn write_table(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want_table(args, 0)?;
     want(args, 1, &s())?;
+    Ok(Ty::Unit)
+}
+
+fn write_parquet_check(args: &[Ty]) -> Result<Ty, String> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(format!("expected 2 to 3 argument(s), found {}", args.len()));
+    }
+    want_table(args, 0)?;
+    want(args, 1, &s())?;
+    if let Some(part) = args.get(2) {
+        match part {
+            Ty::Vec(inner) if s().accepts(inner) || matches!(**inner, Ty::Unknown | Ty::Never) => {}
+            Ty::Unknown | Ty::Never => {}
+            other => return Err(format!("partition_by must be List[Text], found `{other}`")),
+        }
+    }
     Ok(Ty::Unit)
 }
 
@@ -4208,11 +7090,15 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::text::truncate", sig(truncate)),
     ("std::text::normalize", sig(text_text_to_text)),
     ("std::text::remove_chars", sig(text_text_to_text)),
+    ("std::text::to_int", sig(text_to_int)),
+    ("std::text::to_float", sig(text_to_float)),
     ("std::text::matches", sig(text_pattern_to_bool)),
     ("std::text::find", sig(text_pattern_to_option)),
     ("std::text::find_all", sig(text_pattern_to_list)),
     ("std::text::replace_all", sig(text_replace_all)),
     ("std::text::strip_accents", sig(strip_accents)),
+    ("std::text::unescape_html", sig(str_to_str)),
+    ("std::text::remove_emoji", sig(str_to_str)),
     ("std::text::split", sig(split)),
     ("std::string::join", sig(join)),
     ("std::text::join", sig(join)),
@@ -4335,6 +7221,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::iter::append", sig(iter_append)),
     ("std::iter::push_all", sig(iter_append)),
     ("std::iter::unique", sig(iter_unique)),
+    ("std::iter::compact", sig(iter_compact)),
     ("std::iter::flat_map", hinted(iter_flat_map, one_arg_hint)),
     ("std::iter::group_by", hinted(iter_group_by, key_fn_hint)),
     ("std::iter::sort_by", hinted(iter_sort_by, sort_by_hint)),
@@ -4351,14 +7238,22 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::task::run", sig(task_run)),
     ("std::task::spawn", sig(task_spawn)),
     ("std::task::sleep", sig(task_sleep)),
+    ("std::rate::new", sig(rate_new)),
+    ("std::rate::limit_global", sig(rate_limit_global)),
+    ("std::rate::acquire", sig(rate_limiter)),
+    ("std::rate::available", sig(rate_limiter_available)),
     ("std::cache::new", sig_expected(cache_new, cache_new_result)),
     ("std::time::sleep", sig(time_sleep)),
+    ("std::time::sleep_until", sig(time_sleep_until)),
     ("std::time::now", sig(time_now)),
     ("std::time::date", sig(time_date)),
     ("std::time::datetime", sig(time_datetime)),
     ("std::time::add_days", sig(time_add_days)),
     ("std::time::duration", sig(time_duration)),
     ("std::time::add", sig(time_add_duration)),
+    ("std::time::sub", sig(time_sub_duration)),
+    ("std::time::duration_add", sig(time_duration_arithmetic)),
+    ("std::time::duration_sub", sig(time_duration_arithmetic)),
     ("std::time::zone_offset", sig(time_zone_offset)),
     ("std::time::in_zone", sig(time_in_zone)),
     ("std::time::from_zone", sig(time_from_zone)),
@@ -4376,18 +7271,89 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::split_by_time", sig(ml_split_by_time)),
     ("std::ml::k_fold", sig(ml_k_fold)),
     ("std::ml::logistic_objective", sig(ml_logistic_objective)),
+    ("std::ml::fit_logistic", sig(ml_fit_logistic)),
+    ("std::ml::fit_logistic_sgd", sig(ml_fit_logistic_sgd)),
+    (
+        "std::ml::fit_logistic_sgd_batches",
+        sig(ml_fit_logistic_sgd_batches),
+    ),
+    (
+        "std::ml::predict_logistic_sgd",
+        sig(ml_predict_logistic_sgd),
+    ),
     ("std::ml::squared_hinge_objective", sig(ml_hinge_objective)),
     ("std::ml::lda_e_step", sig(ml_lda_e_step)),
+    ("std::ml::medoid", sig(ml_medoid)),
+    ("std::ml::kmeans", sig(ml_kmeans)),
+    ("std::ml::cfa_loadings", sig(ml_cfa_loadings)),
+    ("std::ml::silhouette_score", sig(ml_silhouette)),
+    ("std::ml::silhouette_precomputed", sig(ml_silhouette)),
+    ("std::ml::kmeans_probabilities", sig(ml_kmeans_probs)),
+    ("std::ml::mmr", sig(ml_mmr)),
+    ("std::ml::hdbscan", sig(ml_hdbscan)),
+    ("std::ml::umap", sig(ml_umap)),
+    ("std::ml::ttest_ind", sig(ml_ttest_ind)),
     ("std::ml::grow_forest", sig(ml_grow_forest)),
     ("std::image::load", sig(image_load)),
     ("std::image::decode", sig(image_decode)),
     ("std::image::resize", sig(image_resize)),
     ("std::image::normalize", sig(image_normalize)),
     ("std::onnx::load", sig(onnx_load)),
+    ("std::onnx::providers", sig(onnx_providers)),
     ("std::onnx::ints", sig(onnx_make_ints)),
     ("std::onnx::floats", sig(onnx_make_floats)),
     ("std::onnx::from_tensor", sig(onnx_from_tensor)),
     ("std::tokenize::load", sig(tokenize_load)),
+    ("std::tokenize::encode_batch", sig(tokenize_encode_batch)),
+    ("std::db::sqlite::open", sig(sqlite_open)),
+    ("std::db::sqlite::query", sig(sqlite_call)),
+    ("std::db::sqlite::execute", sig(sqlite_call)),
+    ("std::db::sqlite::exec_raw", sig(sqlite_call)),
+    ("std::db::sqlite::query_raw", sig(sqlite_call)),
+    ("std::infra::plan", sig(infra_plan)),
+    ("std::infra::apply", sig(infra_plan)),
+    ("std::infra::destroy", sig(infra_plan)),
+    ("std::infra::state", sig(infra_plan)),
+    ("std::oidc::verify", sig(oidc_verify)),
+    ("std::docker::ping", sig(infra_zero)),
+    ("std::docker::version", sig(infra_zero)),
+    ("std::docker::images_list", sig(infra_zero)),
+    ("std::docker::containers_list", sig(infra_none_or_bool)),
+    ("std::docker::container_create", sig(infra_create)),
+    ("std::docker::container_start", sig(infra_one_text)),
+    ("std::docker::container_wait", sig(infra_one_text)),
+    ("std::docker::container_remove", sig(infra_one_text)),
+    ("std::docker::container_logs", sig(infra_one_text)),
+    ("std::terraform::version", sig(infra_zero)),
+    ("std::terraform::init", sig(infra_one_text)),
+    ("std::terraform::plan", sig(infra_text_arity2)),
+    ("std::terraform::apply", sig(infra_text_arity2)),
+    ("std::terraform::destroy", sig(infra_text_arity2)),
+    ("std::terraform::output", sig(infra_one_text)),
+    ("std::terraform::state", sig(infra_one_text)),
+    ("std::terraform::plan_summary", sig(infra_one_text)),
+    ("std::gcp::access_token", sig(gcp_access_token)),
+    ("std::gcp::gcs_read", sig(gcp_gcs_read)),
+    ("std::gcp::gcs_write", sig(gcp_gcs_write)),
+    ("std::gcp::bigquery_query", sig(gcp_bigquery_query)),
+    ("std::gcp::bigquery_load", sig(gcp_bigquery_load)),
+    ("std::gcp::gcs_list", sig(gcp_gcs_list)),
+    ("std::gcp::gcs_copy", sig(gcp_gcs_copy)),
+    ("std::gcp::gcs_delete", sig(gcp_gcs_delete)),
+    ("std::gcp::secret_access", sig(gcp_secret_access)),
+    ("std::gcp::pubsub_publish", sig(gcp_pubsub_publish)),
+    ("std::gcp::vertex_generate", sig(gcp_vertex_generate)),
+    ("std::gcp::pubsub_pull", sig(gcp_pubsub_pull)),
+    ("std::gcp::pubsub_ack", sig(gcp_pubsub_ack)),
+    (
+        "std::gcp::bigquery_insert_rows",
+        sig(gcp_bigquery_insert_rows),
+    ),
+    (
+        "std::gcp::bigquery_query_rows",
+        sig(gcp_bigquery_query_rows),
+    ),
+    ("std::gcp::gcs_write_batch", sig(gcp_gcs_write_batch)),
     ("std::tokenize::sentencepiece", sig(tokenize_spm)),
     ("std::ml::lbfgs_direction", sig(ml_lbfgs_direction)),
     ("std::ml::mae", sig(ml_regression)),
@@ -4404,6 +7370,72 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::ml::Scaler::fit", sig(ml_scaler_fit)),
     ("std::ml::LabelEncoder::fit", sig(ml_encoder_fit)),
     ("std::ml::Features::fit", sig(ml_features_fit)),
+    // ---- std.optim (RFC 0051, #624)
+    ("std::optim::SGD::new", sig(|a| au_opt_args(a, 1, 2, true))),
+    ("std::optim::Adam::new", sig(|a| au_opt_args(a, 1, 4, true))),
+    ("std::optim::AdamW::new", sig(au_adamw)),
+    (
+        "std::optim::LinearWarmup::new",
+        sig(|a| au_schedule_args(a, 1, 2)),
+    ),
+    (
+        "std::optim::CosineSchedule::new",
+        sig(|a| au_schedule_args(a, 1, 4)),
+    ),
+    ("std::optim::step", sig(au_step)),
+    ("std::optim::clip_grad_norm", sig(au_clip_norm)),
+    ("std::optim::clip_grad_value", sig(au_clip_value)),
+    ("std::optim::accumulate", sig(au_accumulate)),
+    // ---- std.autograd (RFC 0051, #623)
+    ("std::autograd::Tape::new", sig(au_tape_new)),
+    ("std::autograd::watch", sig(au_watch)),
+    ("std::autograd::freeze", sig(au_freeze)),
+    ("std::autograd::detach", sig(tensor_unary)),
+    ("std::autograd::no_grad", sig(au_no_grad)),
+    ("std::autograd::retain_graph", sig(au_tape_unit)),
+    ("std::autograd::clear", sig(au_tape_unit)),
+    ("std::autograd::backward", sig(au_backward)),
+    (
+        "std::autograd::grad",
+        sig_expected(au_grad, au_expected_tensor),
+    ),
+    ("std::autograd::checkpoint", sig(au_checkpoint)),
+    ("std::autograd::mse", sig(au_loss)),
+    ("std::autograd::bce", sig(au_loss)),
+    ("std::autograd::cross_entropy", sig(au_cross_entropy)),
+    // ---- std.nn
+    ("std::nn::Tape::new", sig(nn_tape_new)),
+    ("std::nn::bind", sig(nn_bind)),
+    ("std::nn::init", sig_expected(nn_init, nn_param_result)),
+    ("std::nn::linear", sig(nn_linear)),
+    ("std::nn::add", sig(nn_elementwise)),
+    ("std::nn::sub", sig(nn_elementwise)),
+    ("std::nn::mul", sig(nn_elementwise)),
+    ("std::nn::matmul", sig(nn_matmul)),
+    ("std::nn::scale", sig(nn_scale)),
+    ("std::nn::relu", sig(nn_unary)),
+    ("std::nn::sigmoid", sig(nn_unary)),
+    ("std::nn::tanh", sig(nn_unary)),
+    ("std::nn::softmax", sig(nn_unary)),
+    ("std::nn::sum", sig(nn_reduce)),
+    ("std::nn::mean", sig(nn_reduce)),
+    ("std::nn::mse", sig(nn_loss)),
+    ("std::nn::bce", sig(nn_loss)),
+    ("std::nn::cross_entropy", sig(nn_cross_entropy)),
+    ("std::nn::backward", sig(nn_backward)),
+    ("std::nn::grad", sig_expected(nn_grad, nn_grad_result)),
+    ("std::nn::param", sig_expected(nn_param, nn_param_result)),
+    ("std::nn::SGD::new", sig(nn_sgd_new)),
+    ("std::nn::Adam::new", sig(nn_adam_new)),
+    ("std::nn::step", sig(nn_step)),
+    ("std::ml::log_loss", sig(ml_log_loss)),
+    ("std::ml::GBDT::fit", sig(gbdt_fit_plain)),
+    ("std::ml::GBDT::fit_valid", sig(gbdt_fit_valid)),
+    ("std::ml::GBDT::predict", sig(gbdt_predict_fn)),
+    (
+        "std::ml::GBDT::predict_proba",
+        sig_expected(gbdt_proba_fn, gbdt_proba_result),
+    ),
     ("std::table::take", sig(table_take)),
     ("std::time::weekday", sig(time_part)),
     ("std::time::hour", sig(time_part)),
@@ -4470,6 +7502,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::math::floor", sig(math_float_fn)),
     ("std::math::ceil", sig(math_float_fn)),
     ("std::math::round", sig(math_float_fn)),
+    ("std::math::round_to", sig(math_round_to)),
     ("std::math::to_float", sig(math_to_float)),
     ("std::math::to_int", sig(math_to_int)),
     ("std::math::checked_add", sig(math_checked_binary)),
@@ -4523,10 +7556,18 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(reshape_check, reshape_result),
     ),
     ("std::tensor::to_vec", sig(to_vec)),
+    ("std::tensor::to_f16", sig(tensor_to_f16)),
+    ("std::tensor::to_bf16", sig(tensor_to_bf16)),
+    ("std::tensor::to_f32", sig(tensor_to_f32)),
+    ("std::tensor::to_f64", sig(tensor_to_f64)),
+    // Device-resident tensors (RFC 0038, #592). The type is unchanged: residency is a runtime
+    // property, not a new language type. Both transfers are explicit; no implicit copy is made.
+    ("std::tensor::to_device", sig(tensor_unary)),
+    ("std::tensor::to_host", sig(tensor_unary)),
     ("std::tensor::add", sig(elementwise)),
-    ("std::tensor::sub", sig(elementwise)),
-    ("std::tensor::mul", sig(elementwise)),
-    ("std::tensor::div", sig(elementwise)),
+    ("std::tensor::sub", sig(tensor_sub)),
+    ("std::tensor::mul", sig(tensor_mul)),
+    ("std::tensor::div", sig(tensor_div)),
     ("std::tensor::scale", sig(tensor_scale)),
     ("std::tensor::relu", sig(tensor_unary)),
     ("std::tensor::sigmoid", sig(tensor_unary)),
@@ -4540,21 +7581,65 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::tensor::tanh", sig(tensor_unary)),
     ("std::tensor::cbrt", sig(tensor_unary)),
     ("std::tensor::sign", sig(tensor_unary)),
-    ("std::tensor::softmax", sig(tensor_unary)),
-    ("std::tensor::sum", sig(tensor_reduce)),
-    ("std::tensor::mean", sig(tensor_reduce)),
-    ("std::tensor::argmax", sig(tensor_argmax)),
+    ("std::tensor::softmax", sig(tensor_softmax)),
+    ("std::tensor::sum", sig(tensor_sum)),
+    ("std::tensor::mean", sig(tensor_mean)),
+    ("std::tensor::max", sig(tensor_max)),
+    ("std::tensor::argmax", sig(tensor_argmax_axis)),
+    ("std::tensor::masked_fill", sig(tensor_masked_fill)),
+    ("std::tensor::causal_mask", sig(tensor_causal_mask)),
+    ("std::tensor::silu", sig(tensor_silu)),
+    ("std::tensor::gelu", sig(tensor_gelu)),
+    ("std::tensor::rms_norm", sig(tensor_rms_norm)),
+    ("std::tensor::layer_norm", sig(tensor_layer_norm)),
+    ("std::tensor::standardize", sig(tensor_standardize)),
+    ("std::tensor::sin", sig(tensor_sin_cos)),
+    ("std::tensor::cos", sig(tensor_sin_cos)),
+    ("std::tensor::concat", sig(tensor_concat)),
     ("std::tensor::dot", sig(tensor_dot)),
     ("std::tensor::matmul", sig(tensor_matmul)),
     ("std::tensor::transpose", sig(tensor_transpose)),
+    ("std::tensor::top_k", sig(tensor_top_k)),
+    ("std::tensor::sample", sig(tensor_sample)),
+    ("std::tensor::sqrt", sig(tensor_unary)),
+    ("std::tensor::cumsum", sig(tensor_unary)),
+    ("std::tensor::clip", sig(tensor_clip)),
+    ("std::tensor::argsort", sig(tensor_pairwise)),
+    ("std::tensor::argmin", sig(tensor_sum)),
+    ("std::tensor::searchsorted", sig(tensor_searchsorted)),
+    ("std::tensor::bincount", sig(tensor_bincount)),
+    ("std::tensor::quantile", sig(tensor_quantile)),
+    ("std::tensor::unique_counts", sig(tensor_unique_counts)),
+    ("std::tensor::pairwise_distances", sig(tensor_pairwise)),
+    ("std::tensor::from_vec_dyn", sig(any_to_unknown)),
+    ("std::tensor::from_table", sig(tensor_from_table)),
+    ("std::tensor::reshape_as", sig(tensor_reshape_as)),
+    ("std::tensor::load_npy", sig(text_to_unknown)),
+    ("std::tensor::save_npy", sig(unit2)),
     (
         "std::table::read_csv",
         sig_expected(read_check, read_result),
+    ),
+    (
+        "std::table::read_json",
+        sig_expected(read_json_check, read_result),
+    ),
+    (
+        "std::table::lazy_csv",
+        sig_expected(lazy_read_check, read_result),
+    ),
+    (
+        "std::table::lazy_parquet",
+        sig_expected(lazy_read_check, read_result),
     ),
     ("std::table::describe", sig(describe_check)),
     ("std::frame::to_json", sig(frame_to_json_check)),
     ("std::frame::columns", sig(frame_columns_check)),
     ("std::frame::read_csv", sig(frame_read_csv_check)),
+    (
+        "std::frame::from_image_dir",
+        sig(frame_from_image_dir_check),
+    ),
     ("std::frame::rows", sig(frame_rows_check)),
     ("std::frame::column", sig(frame_column_check)),
     (
@@ -4582,6 +7667,14 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         sig_expected(batches_check, batches_result),
     ),
     ("std::table::sql", sig_expected(sql_check, sql_result)),
+    (
+        "std::table::explode",
+        sig_expected(explode_check, explode_result),
+    ),
+    (
+        "std::table::explode_outer",
+        sig_expected(explode_check, explode_result),
+    ),
     ("std::test::assert", sig(test_assert)),
     ("std::test::assert_eq", sig(test_assert_eq)),
     ("std::test::assert_msg", sig(test_assert_msg)),
@@ -4615,6 +7708,10 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ),
     ("std::metrics::count", sig(metrics_count)),
     ("std::metrics::set", sig(metrics_set)),
+    ("std::metrics::auc", sig(metrics_auc)),
+    ("std::metrics::rank_sum", sig(metrics_rank_sum)),
+    ("std::metrics::f1", sig(metrics_f1)),
+    ("std::metrics::log_loss", sig(metrics_log_loss)),
     ("std::log::debug", sig(log_write)),
     ("std::log::info", sig(log_write)),
     ("std::log::warn", sig(log_write)),
@@ -4623,7 +7720,12 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::fs::read_bytes", sig(fs_read_bytes)),
     ("std::fs::write_bytes", sig(fs_write_bytes)),
     ("std::bytes::from_text", sig(bytes_from_text)),
+    ("std::bytes::from_floats", sig(bytes_from_floats)),
     ("std::http::client::get", sig(client_no_body)),
+    ("std::http::client::get_batch", sig(client_get_batch)),
+    ("std::http::get", sig(client_no_body)),
+    ("std::http::get_batch", sig(client_get_batch)),
+    ("std::http::post", sig(client_with_body)),
     ("std::http::client::head", sig(client_no_body)),
     ("std::http::client::delete", sig(client_no_body)),
     ("std::http::client::post", sig(client_with_body)),
@@ -4634,6 +7736,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
     ("std::encoding::from_base64", sig(text_to_bytes_result)),
     ("std::crypto::sha256", sig(bytes_to_bytes)),
     ("std::crypto::hmac_sha256", sig(bytes_two_to_bytes)),
+    ("std::crypto::rsa_sign_jwt", sig(crypto_rsa_sign_jwt)),
     ("std::path::join", sig(path_two_to_text)),
     ("std::path::parent", sig(path_one_to_option)),
     ("std::path::file_name", sig(path_one_to_option)),
@@ -4674,16 +7777,65 @@ const FUNCTIONS: &[(&str, Sig)] = &[
         "std::model::from_bytes",
         sig_expected(model_from_bytes, model_load_result),
     ),
+    ("std::model::load_safetensors", sig(model_tensor_map)),
+    ("std::model::load_sharded", sig(model_tensor_map)),
+    ("std::transformer::load", sig(transformer_load)),
+    ("std::transformer::KVCache::new", sig(kv_cache_new)),
+    ("std::transformer::forward", sig(transformer_forward)),
+    ("std::transformer::generate", sig(transformer_generate)),
+    ("std::transformer::Config::from_file", sig(config_from_file)),
     ("std::model::describe", sig(model_describe)),
+    ("std::quantization::quantize_nf4", sig(r53_quantize_nf4)),
+    ("std::quantization::dequantize_nf4", sig(r53_dequantize_nf4)),
+    (
+        "std::quantization::quantized_matmul",
+        sig(r53_quantized_matmul),
+    ),
+    (
+        "std::quantization::quantize_model_nf4",
+        sig(r53_quantize_model_nf4),
+    ),
+    ("std::lora::Options::new", sig(r53_options_new)),
+    ("std::lora::wrap", sig(r53_wrap)),
+    ("std::lora::params", sig(r53_lora_params)),
+    ("std::lora::set_eval", sig(r53_lora_set_eval)),
+    ("std::lora::merge", sig(r53_lora_unit_result)),
+    ("std::lora::unmerge", sig(r53_lora_unit_result)),
+    ("std::lora::merged_model", sig(r53_merged_model)),
+    ("std::lora::save_adapter", sig(r53_lora_dir_result)),
+    ("std::lora::load_adapter", sig(r53_lora_dir_result)),
+    ("std::lora::save_merged", sig(r53_lora_dir_result)),
+    ("std::lora::sft_loss", sig(r53_sft_loss)),
+    ("std::lora::Trainer::new", sig(r53_trainer_new)),
+    ("std::lora::train_step", sig(r53_train_step)),
+    ("std::data::load_jsonl", sig(r53_load_jsonl)),
+    ("std::data::load_parquet", sig(r53_load_parquet)),
+    ("std::data::encode_sft", sig(r53_encode_sft)),
+    ("std::data::batches", sig(r53_batches)),
+    ("std::checkpoint::State::new", sig(r54_state_new)),
+    ("std::checkpoint::save", sig(r54_save)),
+    ("std::checkpoint::load", sig(r54_load)),
+    ("std::eval::perplexity", sig(r54_perplexity)),
+    ("std::eval::exact_match", sig(r54_exact_match)),
+    ("std::eval::latency", sig(r54_latency)),
     ("std::table::from_rows", sig(from_rows)),
     (
         "std::table::from_json",
         sig_expected(table_from_json, table_from_json_result),
     ),
     ("std::table::to_rows", sig(to_rows)),
+    ("std::table::collect", sig(table_collect)),
     ("std::table::len", sig(table_len)),
+    (
+        "std::table::sum",
+        sig_expected(table_reduce_check, sum_expected),
+    ),
+    (
+        "std::table::mean",
+        sig_expected(table_reduce_check, mean_expected),
+    ),
     ("std::table::write_csv", sig(write_table)),
-    ("std::table::write_parquet", sig(write_table)),
+    ("std::table::write_parquet", sig(write_parquet_check)),
     ("std::table::write_ipc", sig(write_table)),
     ("std::table::write_flight", sig(flight_write_check)),
     ("std::table::head", sig(table_head)),
@@ -4734,6 +7886,7 @@ const FUNCTIONS: &[(&str, Sig)] = &[
             from_expected: None,
         },
     ),
+    ("std::table::map", sig(table_map)),
     ("std::io::print", sig(print)),
     ("std::io::println", sig(print)),
     ("std::io::read_stdin", sig(read_stdin)),
@@ -4794,6 +7947,78 @@ const FUNCTIONS: &[(&str, Sig)] = &[
 ];
 
 const METHODS: &[(&str, &str, Sig)] = &[
+    ("Options", "scale", sig(fixed::<0, 2>)),
+    ("Options", "r", sig(fixed::<0, 1>)),
+    ("Options", "alpha", sig(fixed::<0, 2>)),
+    ("Options", "dropout", sig(fixed::<0, 2>)),
+    ("LoRAModel", "set_eval", sig(fixed::<1, 0>)),
+    ("LoRAModel", "merge", sig(fixed::<0, 7>)),
+    ("LoRAModel", "unmerge", sig(fixed::<0, 7>)),
+    ("LoRAModel", "merged_model", sig(fixed::<0, 9>)),
+    ("LoRAModel", "save_adapter", sig(fixed::<1, 7>)),
+    ("LoRAModel", "load_adapter", sig(fixed::<1, 7>)),
+    ("LoRAModel", "save_merged", sig(fixed::<1, 7>)),
+    ("LoRAModel", "forward", sig(fixed::<1, 4>)),
+    ("LoRAModel", "logits", sig(fixed::<1, 4>)),
+    ("LoRAModel", "sft_loss", sig(fixed::<1, 16>)),
+    ("LoraTrainer", "step", sig(fixed::<0, 1>)),
+    ("LoraTrainer", "lr", sig(fixed::<0, 2>)),
+    ("LoraTrainer", "optimizer", sig(fixed::<0, 10>)),
+    ("LoraTrainer", "rng", sig(fixed::<0, 19>)),
+    ("LoraTrainer", "rng_state", sig(fixed::<0, 5>)),
+    ("AdamW", "step", sig(au_opt_method_step)),
+    ("AdamW", "set_schedule", sig(au_set_schedule)),
+    ("AdamW", "state", sig(au_opt_state)),
+    ("AdamW", "load_state", sig(au_load_state)),
+    ("QuantizedTensor", "dequantize", sig(fixed::<0, 4>)),
+    ("QuantizedTensor", "shape", sig(fixed::<0, 5>)),
+    ("QuantizedTensor", "compute_dtype", sig(fixed::<0, 6>)),
+    ("QuantizedTensor", "block_size", sig(fixed::<0, 1>)),
+    ("QuantizedTensor", "double_quant", sig(fixed::<0, 3>)),
+    ("Dataset", "len", sig(fixed::<0, 1>)),
+    ("Dataset", "records", sig(fixed::<0, 15>)),
+    ("EncodedDataset", "len", sig(fixed::<0, 1>)),
+    ("EncodedDataset", "samples", sig(fixed::<0, 15>)),
+    ("EncodedDataset", "eos_token_id", sig(fixed::<0, 1>)),
+    ("EncodedDataset", "pad_token_id", sig(fixed::<0, 1>)),
+    ("Batch", "input_ids", sig(fixed::<0, 4>)),
+    ("Batch", "labels", sig(fixed::<0, 4>)),
+    ("Batch", "attention_mask", sig(fixed::<0, 4>)),
+    ("State", "step", sig(fixed::<0, 1>)),
+    ("State", "epoch", sig(fixed::<0, 1>)),
+    ("State", "seed", sig(fixed::<0, 1>)),
+    ("State", "params", sig(fixed::<0, 8>)),
+    ("State", "meta", sig(fixed::<0, 13>)),
+    ("State", "optimizer", sig(fixed::<0, 10>)),
+    ("State", "schedule", sig(fixed::<0, 11>)),
+    ("State", "rng", sig(fixed::<0, 12>)),
+    ("LatencyReport", "p50_ms", sig(fixed::<0, 2>)),
+    ("LatencyReport", "p95_ms", sig(fixed::<0, 2>)),
+    ("LatencyReport", "ttft_ms", sig(fixed::<0, 2>)),
+    ("LatencyReport", "tokens_per_s", sig(fixed::<0, 2>)),
+    ("LatencyReport", "warmup", sig(fixed::<0, 1>)),
+    ("LatencyReport", "runs", sig(fixed::<0, 1>)),
+    ("LatencyReport", "to_json", sig(fixed::<0, 17>)),
+    ("CausalLM", "config", sig(config_get)),
+    ("CausalLM", "params", sig(model_params)),
+    ("KVCache", "append", sig(tf_cache_append)),
+    ("KVCache", "slice", sig(tf_cache_slice)),
+    ("KVCache", "len", sig(tf_cache_len)),
+    ("KVCache", "clear", sig(tf_cache_clear)),
+    ("Config", "architectures", sig(config_texts)),
+    ("Config", "hidden_size", sig(config_int)),
+    ("Config", "num_hidden_layers", sig(config_int)),
+    ("Config", "num_attention_heads", sig(config_int)),
+    ("Config", "num_key_value_heads", sig(config_int)),
+    ("Config", "intermediate_size", sig(config_int)),
+    ("Config", "head_dim", sig(config_int)),
+    ("Config", "rope_theta", sig(config_float)),
+    ("Config", "rope_scaling", sig(config_value)),
+    ("Config", "vocab_size", sig(config_int)),
+    ("Config", "max_position_embeddings", sig(config_int_opt)),
+    ("Config", "rms_norm_eps", sig(config_float)),
+    ("Config", "tie_word_embeddings", sig(config_bool)),
+    ("Config", "eos_token_id", sig(config_int_opt)),
     ("Response", "status", sig(response_status)),
     ("Response", "header", sig(response_header)),
     ("Response", "set_cookie", sig(response_set_cookie)),
@@ -4822,6 +8047,49 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Features", "names", sig(no_args_texts)),
     ("Features", "width", sig(sparse_int)),
     ("Features", "target", sig(no_args_text)),
+    ("Tape", "bind", sig(nn_method_bind)),
+    ("Tape", "backward", sig(au_method_backward)),
+    (
+        "Tape",
+        "param",
+        sig_expected(nn_method_param, nn_param_result),
+    ),
+    ("Tape", "retain_graph", sig(au_tape_unit)),
+    ("Tape", "clear", sig(au_tape_unit)),
+    ("Tape", "checkpoint", sig(au_method_checkpoint)),
+    (
+        "Var",
+        "value",
+        sig_expected(au_var_value, au_expected_tensor),
+    ),
+    ("Var", "requires_grad", sig(au_no_args_bool)),
+    ("Var", "freeze", sig(au_freeze)),
+    ("Var", "name", sig(au_no_args_text)),
+    ("Grads", "get", sig_expected(nn_grad_get, nn_grad_result)),
+    ("Optimizer", "step", sig(au_opt_method_step)),
+    ("Optimizer", "set_schedule", sig(au_set_schedule)),
+    ("Optimizer", "state", sig(au_opt_state)),
+    ("Optimizer", "load_state", sig(au_load_state)),
+    ("Schedule", "step", sig(au_schedule_step)),
+    ("Schedule", "lr", sig(au_schedule_lr)),
+    ("Accumulator", "backward", sig(au_acc_backward)),
+    ("Accumulator", "ready", sig(au_no_args_bool)),
+    ("StepReport", "step", sig(au_no_args_int)),
+    ("StepReport", "lr", sig(au_no_args_float)),
+    ("StepReport", "grad_norm", sig(au_no_args_float)),
+    ("StepReport", "overflow", sig(au_no_args_bool)),
+    ("GBDT", "predict", sig(gbdt_predict)),
+    (
+        "GBDT",
+        "predict_proba",
+        sig_expected(gbdt_predict, gbdt_proba_result),
+    ),
+    ("GBDT", "importances", sig(gbdt_importances)),
+    ("GBDT", "best_iteration", sig(gbdt_int)),
+    ("GBDT", "n_trees", sig(gbdt_int)),
+    ("GBDT", "classes", sig(gbdt_texts)),
+    ("LogisticSGDModel", "weights", sig(ml_sgd_model_weights)),
+    ("LogisticSGDModel", "bias", sig(ml_sgd_model_bias)),
     ("OnnxModel", "inputs", sig(onnx_io)),
     ("OnnxModel", "outputs", sig(onnx_io)),
     ("OnnxModel", "run", sig(onnx_run)),
@@ -4830,6 +8098,7 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("OnnxValue", "shape", sig(onnx_shape)),
     ("OnnxValue", "kind", sig(onnx_kind)),
     ("OnnxValue", "floats", sig(onnx_floats)),
+    ("OnnxValue", "rows", sig(onnx_rows)),
     ("OnnxValue", "ints", sig(encoding_ids)),
     ("OnnxValue", "top_k", sig(onnx_top_k)),
     ("OnnxValue", "take_rows", sig(onnx_take_rows)),
@@ -4882,6 +8151,11 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Value", "keys", sig(value_keys)),
     ("Value", "values", sig(value_values)),
     ("Value", "len", sig(value_len)),
+    ("TaskHandle", "is_done", sig(task_handle_bool)),
+    ("TaskHandle", "cancel", sig(task_handle_bool)),
+    ("TaskHandle", "wait", sig(task_handle_wait)),
+    ("RateLimiter", "acquire", sig(rate_method)),
+    ("RateLimiter", "available", sig(rate_method)),
     ("Cache", "get", sig(cache_get)),
     ("Cache", "set", sig(cache_set)),
     ("Cache", "remove", sig(cache_get)),
@@ -4890,6 +8164,8 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("Sink", "send", sig(sink_send)),
     ("Sink", "event", sig(sink_event)),
     ("Sink", "comment", sig(sink_comment)),
+    ("SqliteDb", "execute", sig(sqlite_method)),
+    ("SqliteDb", "query", sig(sqlite_method)),
     ("PostgresClient", "execute", sig(pg_execute)),
     (
         "PostgresClient",
@@ -4920,10 +8196,14 @@ const METHODS: &[(&str, &str, Sig)] = &[
     ("OpenAIClient", "temperature", sig(llm_temperature)),
     ("OpenAIClient", "max_tokens", sig(llm_max_tokens)),
     ("OpenAIClient", "stop", sig(llm_stop)),
+    ("OpenAIClient", "with_tools", sig(llm_with_tools)),
+    ("OpenAIClient", "tool_choice", sig(llm_with_text)),
+    ("OpenAIClient", "response_format", sig(llm_with_text)),
     ("LlmReply", "text", sig(request_text)),
     ("LlmReply", "stop_reason", sig(request_text)),
     ("LlmReply", "input_tokens", sig(response_status_code)),
     ("LlmReply", "output_tokens", sig(response_status_code)),
+    ("LlmReply", "tool_calls", sig(request_texts)),
     ("LlmError", "kind", sig(request_text)),
     ("LlmError", "message", sig(request_text)),
     ("LlmError", "retry_after", sig(llm_retry_after)),
@@ -4946,10 +8226,24 @@ const TYPES: &[&str] = &[
     "std::http::Sink",
     "std::http::Next",
     "std::http::Status",
+    "std::task::TaskHandle",
+    "std::rate::RateLimiter",
     "std::cache::Cache",
     "std::random::Generator",
     "std::time::Duration",
     "std::sparse::Sparse",
+    "std::lora::Options",
+    "std::lora::LoRAModel",
+    "std::lora::LoraTrainer",
+    "std::quantization::QuantizedTensor",
+    "std::data::Dataset",
+    "std::data::EncodedDataset",
+    "std::data::Batch",
+    "std::checkpoint::State",
+    "std::eval::LatencyReport",
+    "std::transformer::CausalLM",
+    "std::transformer::KVCache",
+    "std::transformer::Config",
     "std::onnx::OnnxModel",
     "std::onnx::OnnxValue",
     "std::tokenize::Tokenizer",
@@ -4957,6 +8251,21 @@ const TYPES: &[&str] = &[
     "std::ml::Scaler",
     "std::ml::LabelEncoder",
     "std::ml::Features",
+    "std::optim::Optimizer",
+    "std::optim::AdamW",
+    "std::optim::Schedule",
+    "std::optim::Accumulator",
+    "std::optim::StepReport",
+    "std::autograd::Tape",
+    "std::autograd::Var",
+    "std::autograd::Grads",
+    "std::nn::Tape",
+    "std::nn::Grads",
+    "std::nn::SGD",
+    "std::nn::Adam",
+    "std::nn::Optimizer",
+    "std::ml::GBDT",
+    "std::ml::LogisticSGDModel",
     "std::bytes::Bytes",
     "std::json::Value",
     "std::http::client::HttpResponse",
@@ -4964,6 +8273,7 @@ const TYPES: &[&str] = &[
     "std::ai::llm::OpenAIClient",
     "std::ai::llm::LlmReply",
     "std::ai::llm::LlmError",
+    "std::db::sqlite::SqliteDb",
     "std::db::postgres::PostgresClient",
     "std::db::pgvector::PgVectorClient",
     "std::db::pgvector::VectorQuery",
@@ -5201,6 +8511,9 @@ const TABLE_METHODS: &[BuiltinMethod] = &[
         "(query: Text, u: Table, v: Table, w: Table) -> Table",
     ),
     ("filter", "(keep: (row) -> Bool) -> Table"),
+    ("map", "(f: (row) -> row) -> Table"),
+    ("take", "(n: Int) -> Table"),
+    ("collect", "() -> Table"),
     ("head", "(n: Int) -> Table"),
     ("tail", "(n: Int) -> Table"),
     ("sort_by", "(column: Text) -> Table"),

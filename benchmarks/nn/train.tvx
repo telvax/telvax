@@ -1,0 +1,21 @@
+# Small logistic-regression training loop for `std.nn`.
+# Time with: telvax run benchmarks/nn/train.tvx --allow fs.write
+
+fn main() -> Text:
+    let x: Tensor[f32, 4, 2] = std.tensor.from_rows([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+    let y: Tensor[f32, 4, 1] = std.tensor.from_rows([[0.0], [0.0], [0.0], [1.0]])
+    var w: Tensor[f32, 2, 1] = std.nn.init(42, 1)
+    var b: Tensor[f32, 1] = std.nn.init(42, 2)
+    let opt = std.nn.Adam.new(0.1, 0.9, 0.999, 0.00000001)
+    var loss: Tensor[f32, 1] = std.tensor.from_vec([0.0])
+    for epoch in range(0, 1000):
+        let tape = std.nn.Tape.new()
+        std.nn.bind(tape, "w", w)
+        std.nn.bind(tape, "b", b)
+        let p = std.nn.sigmoid(tape, std.nn.linear(tape, x, w, b))
+        loss = std.nn.bce(tape, p, y)
+        tape.backward(loss)
+        opt.step(tape)
+        w = std.nn.param(tape, "w")
+        b = std.nn.param(tape, "b")
+    f"loss {std.tensor.to_vec(loss)}"

@@ -28,6 +28,27 @@ fn text(o: &Output) -> String {
     )
 }
 
+// #586: the version flags print one version line, without the usage banner, and help is unchanged.
+#[test]
+fn version_flags_print_a_single_version_line() {
+    let root = scratch("version");
+    let home = root.join("home");
+    for flag in ["--version", "-V"] {
+        let o = tvpm(&root, &home, &[flag]);
+        assert!(o.status.success(), "{}", text(&o));
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            vec![format!("tvpm {}", env!("CARGO_PKG_VERSION"))],
+            "{out}"
+        );
+        assert!(o.stderr.is_empty(), "{}", text(&o));
+    }
+    let o = tvpm(&root, &home, &["--help"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("usage:"));
+}
+
 #[test]
 fn the_command_line_covers_the_whole_workflow() {
     let root = scratch("workflow");

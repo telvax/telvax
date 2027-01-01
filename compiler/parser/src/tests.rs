@@ -728,8 +728,30 @@ fn mistakes_in_a_function_header_say_what_to_write() {
         errs.iter().any(|e| e.message.contains("`def` is not used")),
         "{errs:?}"
     );
-    let (_, errs) = parse("use util::clamp\n");
-    assert!(errs.iter().any(|e| e.message.contains("from a.b import C")));
+}
+
+#[test]
+fn wildcard_imports() {
+    let p = ok_program("use std.time.*\nuse text.*\n");
+    for i in &p.items {
+        let Item::Import(i) = i else { panic!() };
+        assert!(i.wildcard, "{i:?}");
+        assert!(i.group.is_empty());
+    }
+    let Item::Import(first) = &p.items[0] else {
+        panic!()
+    };
+    assert_eq!(
+        first
+            .path
+            .iter()
+            .map(|s| s.node.as_str())
+            .collect::<Vec<_>>(),
+        vec!["std", "time"]
+    );
+    // A wildcard needs the star: `use std.time` is not an import.
+    let (_, errs) = parse("use std.time\n");
+    assert!(!errs.is_empty(), "{errs:?}");
 }
 
 #[test]
@@ -1181,15 +1203,11 @@ fn several_targets_are_assigned_at_once() {
     let p =
         ok_program("fn f():\n    var a = 1\n    var b = 2\n    a, b = b, a\n    let c, d = 1, 2\n");
     let Item::Fn(f) = &p.items[0] else { panic!() };
-    // The right side is evaluated once into a temporary, then each target is assigned.
-    let Stmt::Expr(e) = &f.body.stmts[2] else {
-        panic!("{:?}", f.body.stmts)
-    };
-    let ExprKind::Block(b) = &e.node else {
-        panic!()
-    };
-    assert_eq!(b.stmts.len(), 3);
-    assert!(matches!(&b.stmts[1], Stmt::Expr(a) if matches!(a.node, ExprKind::Assign { .. })));
+    // The right side is evaluated once into a temporary, then each target is assigned in the
+    // enclosing block, so a bare `a, b = value` can also declare new bindings (#750).
+    assert!(matches!(&f.body.stmts[2], Stmt::Let(l) if l.name.node.starts_with("__assign")));
+    assert!(matches!(&f.body.stmts[3], Stmt::Expr(a) if matches!(a.node, ExprKind::Assign { .. })));
+    assert!(matches!(&f.body.stmts[4], Stmt::Expr(b) if matches!(b.node, ExprKind::Assign { .. })));
 }
 
 #[test]

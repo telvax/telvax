@@ -1,8 +1,6 @@
 name: Site
 
-# Retired Starlight documentation site. The unified site lives in telvax/telvax-site and
-# publishes to https://telvax.github.io/ via telvax/telvax.github.io. Publishing from site/
-# is disabled unless the repository variable PUBLISH_LEGACY_DOCS is set to true.
+# The documentation site (site/, Starlight). Pull requests only build it and check the links.
 #
 # The site is published to the `gh-pages` branch, one folder per version, like the manual of other languages:
 #   /telvax/dev/    the main branch, updated by every push that changes the documentation
@@ -178,7 +176,7 @@ jobs:
 
   publish:
     needs: build
-    if: needs.build.outputs.publish == 'true' && vars.PUBLISH_LEGACY_DOCS == 'true'
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
