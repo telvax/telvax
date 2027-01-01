@@ -17,20 +17,20 @@ const MATMUL: &str = "std.quantization.quantized_matmul";
 /// The canonical 16-entry NF4 codebook (bitsandbytes / QLoRA).
 pub const NF4_CODEBOOK: [f32; 16] = [
     -1.0,
-    -0.6961928009986877,
-    -0.5250730514526367,
-    -0.39491748809814453,
-    -0.28444138169288635,
-    -0.18477343022823334,
-    -0.09105003625154495,
+    -0.696_192_8,
+    -0.525_073_05,
+    -0.394_917_5,
+    -0.284_441_38,
+    -0.184_773_43,
+    -0.091_050_036,
     0.0,
-    0.07958029955625534,
-    0.16093020141124725,
-    0.24611230194568634,
-    0.33791524171829224,
-    0.44070982933044434,
-    0.5626170039176941,
-    0.7229568362236023,
+    0.079_580_3,
+    0.160_930_2,
+    0.246_112_3,
+    0.337_915_24,
+    0.440_709_83,
+    0.562_617,
+    0.722_956_84,
     1.0,
 ];
 
@@ -76,6 +76,7 @@ fn err<T>(msg: impl Into<String>) -> Result<T, RuntimeError> {
 }
 
 /// Nearest NF4 code, ties to the lower index.
+#[allow(clippy::needless_range_loop)]
 pub fn nearest_nf4(u: f32) -> (u8, f32) {
     let mut best = 0u8;
     let mut best_err = (u - NF4_CODEBOOK[0]).abs();
@@ -162,7 +163,7 @@ pub fn quantize_nf4(
         return Err(format!("{QUANT}: block_size must be positive, found 0"));
     }
     let n: usize = w.shape.iter().product();
-    if n % block_size != 0 {
+    if !n.is_multiple_of(block_size) {
         return Err(format!(
             "{QUANT}: block_size must be positive and divide the flattened length {n}"
         ));
@@ -344,9 +345,7 @@ pub(crate) fn dequantize_nf4_value(args: &[Value]) -> Result<Value, RuntimeError
         .first()
         .ok_or_else(|| RuntimeError::new(format!("{QUANT}: missing argument")))?
     else {
-        return err(format!(
-            "std.quantization.dequantize_nf4: expected QuantizedTensor"
-        ));
+        return err("std.quantization.dequantize_nf4: expected QuantizedTensor".to_string());
     };
     Ok(Value::Tensor(Arc::new(q.dequantize())))
 }

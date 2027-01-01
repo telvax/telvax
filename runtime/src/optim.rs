@@ -166,6 +166,7 @@ impl AdamW {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn from_flat_state(
         lr: f64,
         beta1: f64,
@@ -444,9 +445,9 @@ pub(crate) fn call(
     _result: &telvax_hir::Ty,
 ) -> Result<Value, crate::RuntimeError> {
     match path {
-        "std::optim::AdamW::new" => adamw_new(&args),
-        "std::optim::CosineSchedule::new" => cosine_schedule_new(&args),
-        "std::optim::accumulate" => accumulate_new(&args),
+        "std::optim::AdamW::new" => adamw_new(args),
+        "std::optim::CosineSchedule::new" => cosine_schedule_new(args),
+        "std::optim::accumulate" => accumulate_new(args),
         other => Err(crate::RuntimeError::new(format!(
             "std.optim has no function `{other}`"
         ))),

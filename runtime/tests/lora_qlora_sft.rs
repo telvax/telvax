@@ -198,7 +198,7 @@ fn max_abs(a: &[f32], b: &[f32]) -> f32 {
 fn lora_forward_matches_explicit_reference_and_base_at_step_zero() {
     let dir = temp_dir("lora-fwd");
     let raw = write_fixture(&dir, "F32", true);
-    let mut p = load_program();
+    let p = load_program();
     let base = ok(call(
         &p,
         "load_model",
@@ -287,7 +287,7 @@ fn merge_unmerge_round_trip_and_named_errors() {
     for dtype in ["F32", "BF16"] {
         let dir = temp_dir(&format!("merge-{dtype}"));
         write_fixture(&dir, dtype, true);
-        let mut p = load_program();
+        let p = load_program();
         let base = ok(call(
             &p,
             "load_model",
@@ -344,7 +344,7 @@ fn merge_unmerge_round_trip_and_named_errors() {
     // NF4 base cannot be merged.
     let dir = temp_dir("merge-nf4");
     write_fixture(&dir, "F32", true);
-    let mut p = load_program();
+    let p = load_program();
     let base = ok(call(
         &p,
         "load_model",
@@ -372,10 +372,11 @@ fn merge_unmerge_round_trip_and_named_errors() {
 }
 
 #[test]
+#[allow(clippy::unnecessary_to_owned)]
 fn adapter_peft_export_import_merged_dir_and_config_errors() {
     let dir = temp_dir("adapter-io");
     write_fixture(&dir, "F32", true);
-    let mut p = load_program();
+    let p = load_program();
     let base = ok(call(
         &p,
         "load_model",
@@ -488,27 +489,27 @@ fn nf4_codebook_block64_double_quant_packing_and_matmul() {
     // Canonical bitsandbytes NF4 codebook constant.
     let expected: [f32; 16] = [
         -1.0,
-        -0.6961928009986877,
-        -0.5250730514526367,
-        -0.39491748809814453,
-        -0.28444138169288635,
-        -0.18477343022823334,
-        -0.09105003625154495,
+        -0.696_192_8,
+        -0.525_073_05,
+        -0.394_917_5,
+        -0.284_441_38,
+        -0.184_773_43,
+        -0.091_050_036,
         0.0,
-        0.07958029955625534,
-        0.16093020141124725,
-        0.24611230194568634,
-        0.33791524171829224,
-        0.44070982933044434,
-        0.5626170039176941,
-        0.7229568362236023,
+        0.079_580_3,
+        0.160_930_2,
+        0.246_112_3,
+        0.337_915_24,
+        0.440_709_83,
+        0.562_617,
+        0.722_956_84,
         1.0,
     ];
     assert_eq!(NF4_CODEBOOK, expected);
 
     // Normal-distributed tiny weights; deterministic LCG + Box-Muller.
     let rng = telvax_runtime::GeneratorVal::new(42);
-    let mut gauss = || -> f32 {
+    let gauss = || -> f32 {
         let mut u = rng.float();
         let mut v = rng.float();
         while u == 0.0 {
@@ -644,7 +645,7 @@ fn sft_data_jsonl_parquet_masking_and_loss() {
     let pq = dir.join("train.parquet");
     write_parquet(&pq);
     let tok = dir.join("tokenizer.json");
-    let mut p = load_program();
+    let p = load_program();
     let tj = ok(call(
         &p,
         "load_jsonl",
@@ -936,7 +937,7 @@ fn tiny_model_lora_and_qlora_sft_end_to_end() {
         let eval_loss = |p: &mut Interp, m: &Value| -> f32 {
             let mut sum = 0.0_f32;
             let Value::Ok(v) = call(
-                &p,
+                p,
                 "batches",
                 vec![
                     eval.clone(),
@@ -950,7 +951,7 @@ fn tiny_model_lora_and_qlora_sft_end_to_end() {
             };
             let Value::Vec(bs) = *v else { panic!() };
             for b in bs.snapshot().iter() {
-                let l = tensor_f32(&call(&p, "sft_loss", vec![m.clone(), b.clone()]));
+                let l = tensor_f32(&call(p, "sft_loss", vec![m.clone(), b.clone()]));
                 sum += l[0];
             }
             sum / bs.len() as f32

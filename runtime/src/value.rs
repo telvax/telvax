@@ -951,6 +951,7 @@ impl VecVal {
         }
     }
 
+    #[allow(clippy::manual_checked_ops)]
     pub fn len(&self) -> usize {
         match &*self.read() {
             VecStorage::Boxed(xs) => xs.len(),
@@ -1190,6 +1191,7 @@ impl TensorVal {
 
 /// A columnar table; its columns follow the fields of the struct named `schema`.
 #[derive(Debug, Clone)]
+#[allow(clippy::type_complexity)]
 pub struct TableVal {
     pub schema: String,
     batch: Arc<std::sync::OnceLock<Result<arrow::record_batch::RecordBatch, String>>>,

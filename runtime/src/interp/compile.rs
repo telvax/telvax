@@ -835,11 +835,11 @@ fn call(it: &Interp, e: &hir::Expr, callee: &hir::Expr, list: &[hir::Expr]) -> C
                 );
             }
             if path == "std::tensor::from_vec"
-                && let Some(code) = super::tensor_fusion::compile(it, &list, &e.ty)
+                && let Some(code) = super::tensor_fusion::compile(it, list, &e.ty)
             {
                 return code;
             }
-            if let Some(code) = super::checksum_fusion::compile(it, &path, &list, &e.ty) {
+            if let Some(code) = super::checksum_fusion::compile(it, &path, list, &e.ty) {
                 return code;
             }
             if path == "std::math::to_float" {

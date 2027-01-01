@@ -76,7 +76,7 @@ fn half_tensor(h: HalfKind, xs: Vec<f32>) -> Value {
 fn conversion_table_is_exact_and_rounds_ties_to_even() {
     let i = load(PROMOTE);
     // bf16 mantissa has 7 bits: 1.00390625 and 1.01171875 are exact ties.
-    let xs = vec![0.5, 1.5, 3.0, 1.003_906_25, 1.011_718_75, f32::MAX, -0.0];
+    let xs = vec![0.5, 1.5, 3.0, 1.003_906_3, 1.011_718_8, f32::MAX, -0.0];
     let b = tensor(&i, "tobf16", vec![f32_tensor(xs.clone())]);
     assert_eq!(b.half, Some(HalfKind::BF16));
     let back = b.to_f64_vec();
@@ -365,7 +365,7 @@ fn model_save_load_round_trips_half_tensors() {
     let i = load(MODEL);
     let path = std::env::temp_dir().join("telvax-half-model.safetensors");
     let w = half_tensor(HalfKind::F16, vec![0.5, -1.5, 3.0, 65504.0]);
-    let b = half_tensor(HalfKind::BF16, vec![1.003_906_25, 1.011_718_75]);
+    let b = half_tensor(HalfKind::BF16, vec![1.003_906_3, 1.011_718_8]);
     let params = Value::Struct(Arc::new(StructVal {
         name: "Params".into(),
         fields: vec![("w".into(), w.clone()), ("b".into(), b.clone())],

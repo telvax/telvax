@@ -65,6 +65,7 @@ fn string_args(args: &[ColumnarValue], len: usize) -> DfResult<Vec<Arc<StringArr
 }
 
 impl TextUdf {
+    #[allow(clippy::new_ret_no_self)]
     fn new(name: &'static str, n: usize, func: TextFn) -> ScalarUDF {
         ScalarUDF::from(Self {
             name,
@@ -116,6 +117,7 @@ impl std::hash::Hash for IntUdf {
 }
 
 impl IntUdf {
+    #[allow(clippy::new_ret_no_self)]
     fn new(name: &'static str, n: usize, func: IntFn) -> ScalarUDF {
         ScalarUDF::from(Self {
             name,

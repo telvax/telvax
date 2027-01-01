@@ -56,6 +56,7 @@ fn load() -> Interp {
     Interp::new(hir).expect("globals should initialise")
 }
 
+#[allow(clippy::type_complexity)]
 fn batch(
     rows: Vec<(
         i64,

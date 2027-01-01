@@ -376,6 +376,7 @@ fn extern_callee<'a>(e: &'a hir::Expr, path: &str) -> Option<&'a [hir::Expr]> {
 }
 
 /// `range(a, b)` where `a`/`b` are either an integer literal or a local id.
+#[allow(clippy::type_complexity)]
 fn range_ends(
     e: &hir::Expr,
 ) -> Option<(Option<i64>, Option<LocalId>, Option<i64>, Option<LocalId>)> {

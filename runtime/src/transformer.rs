@@ -127,6 +127,7 @@ fn parse_rope_scaling(j: &Json) -> Result<Option<RopeScaling>, String> {
 
 impl Config {
     /// Read `config.json` and validate all geometry needed by the forward equations.
+    #[allow(clippy::manual_checked_ops)]
     pub(crate) fn from_file(path: &str) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("{LOAD_CONFIG}: cannot read {path}: {e}"))?;
@@ -234,7 +235,10 @@ impl Config {
                 self.rms_norm_eps
             ));
         }
-        if self.num_key_value_heads == 0 || self.num_attention_heads % self.num_key_value_heads != 0
+        if self.num_key_value_heads == 0
+            || !self
+                .num_attention_heads
+                .is_multiple_of(self.num_key_value_heads)
         {
             return Err(format!(
                 "{LOAD_CONFIG}: num_attention_heads {} is not divisible by num_key_value_heads {}",
@@ -1059,6 +1063,7 @@ impl SubAcc for f64 {
 }
 
 /// Grouped-query attention for one batch item and head. `k`/`v` are `[B, S, Hkv, D]`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn attention_head<T: Scalar>(
     q: &[T],
     k: &[T],
@@ -1267,8 +1272,8 @@ fn forward_impl<T: Scalar>(
             v_all = vs.into_iter().map(T::from_f64).collect();
         } else {
             // `k_new` and `v_new` are already `[B, T, Hkv, D]`, ready for attention.
-            k_all = k_new.iter().map(|x| *x).collect();
-            v_all = v_new.iter().map(|x| *x).collect();
+            k_all = k_new.to_vec();
+            v_all = v_new.to_vec();
         }
         let mut attn = vec![T::ZERO; b * t_len * h * d];
         for bi in 0..b {

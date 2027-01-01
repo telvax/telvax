@@ -366,6 +366,7 @@ fn finetune_and_eval_and_benchmark_dry_run_on_tiny_cpu_fixture() {
 }
 
 #[test]
+#[allow(clippy::bool_assert_comparison)]
 fn finetune_resume_restores_optimizer_and_continues_steps() {
     let dir = temp_dir("resume");
     let base = dir.join("base");

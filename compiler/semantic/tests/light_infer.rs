@@ -388,7 +388,7 @@ fn main():
             hir::ExprKind::Block(b) => {
                 for s in &b.stmts {
                     match s {
-                        hir::Stmt::Let { local, init } => {
+                        hir::Stmt::Let { local, init: _ } => {
                             out.push((local.name.clone(), local.ty.clone()))
                         }
                         hir::Stmt::Expr(x) => locals_in(x, out),

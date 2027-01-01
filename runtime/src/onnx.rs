@@ -111,6 +111,7 @@ fn want_shape(v: &Value, len: usize, what: &str) -> Result<Vec<usize>, RuntimeEr
 
 /// `std.onnx.ints(values, shape)`, `std.onnx.floats(values, shape)` and
 /// `std.onnx.from_tensor(t, shape?)`: the inputs of a model.
+#[allow(clippy::needless_return)]
 pub fn make(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     match name {
         "from_tensor" => {
@@ -1070,6 +1071,7 @@ mod enabled {
 
     /// Join the first output of consecutive chunks along the first dimension, so a chunked
     /// `run_batch` gives the same rows in the same order as one call over the whole batch (#581).
+    #[allow(clippy::items_after_test_module)]
     fn concat_outputs(values: &[OnnxValue]) -> Result<OnnxValue, RuntimeError> {
         let Some(first) = values.first() else {
             return err("OnnxModel.run_batch: the model produced no output");
@@ -1120,6 +1122,7 @@ mod enabled {
     }
 
     #[cfg(test)]
+    #[allow(clippy::items_after_test_module)]
     mod concat_tests {
         use super::*;
 

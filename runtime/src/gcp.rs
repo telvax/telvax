@@ -45,7 +45,7 @@ fn scopes_of(v: &Value) -> Result<String, crate::RuntimeError> {
         Value::Vec(items) => items
             .snapshot()
             .iter()
-            .map(|s| want_str(s))
+            .map(want_str)
             .collect::<Result<Vec<_>, _>>()
             .map(|xs| xs.join(" ")),
         Value::Str(s) => Ok(s.to_string()),

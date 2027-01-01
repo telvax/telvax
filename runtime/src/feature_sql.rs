@@ -110,7 +110,7 @@ fn vector_horizontal_sum(mut v: [f64; STRIPE]) -> f64 {
 
 fn sum_block_128(block: &[f64]) -> f64 {
     let mut vsum = [0.0f64; STRIPE];
-    for chunk in block.chunks_exact(STRIPE) {
+    for chunk in block.as_chunks::<STRIPE>().0 {
         for j in 0..STRIPE {
             vsum[j] += chunk[j];
         }
@@ -119,7 +119,7 @@ fn sum_block_128(block: &[f64]) -> f64 {
 }
 
 fn pairwise_sum(f: &[f64]) -> f64 {
-    debug_assert!(!f.is_empty() && f.len() % BLOCK == 0);
+    debug_assert!(!f.is_empty() && f.len().is_multiple_of(BLOCK));
     if f.len() == BLOCK {
         return sum_block_128(f);
     }
@@ -143,6 +143,7 @@ pub fn polars_sum(s: &[f64]) -> f64 {
 }
 
 /// Polars-compatible population std (`polars_compute::moment::var`, ddof=0).
+#[allow(clippy::incompatible_msrv)]
 pub fn polars_std(s: &[f64]) -> f64 {
     let mut weight = 0.0f64;
     let mut mean = 0.0f64;
@@ -232,6 +233,7 @@ fn typed_column<'a>(batch: &'a RecordBatch, name: &str, ty: DataType) -> Option<
 /// case, the Arrow-native pipeline can run without re-parsing the 1.2 KB SQL on every call.
 const CANONICAL_QUERY: &str = "WITH cleaned AS (SELECT * FROM t WHERE amount IS NOT NULL AND amount > 0 AND country_code IS NOT NULL), ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY transaction_id ORDER BY row_idx) AS rn FROM cleaned), dedup AS (SELECT * FROM ranked WHERE rn = 1), stats AS (SELECT AVG(amount) AS mean_amount, STDDEV_POP(amount) AS std_amount FROM dedup), cust AS (SELECT customer_id, COUNT(*)::DOUBLE AS customer_count, AVG(amount) AS customer_amount_mean FROM dedup GROUP BY customer_id), merch AS (SELECT merchant_id, COUNT(*)::DOUBLE AS merchant_count FROM dedup GROUP BY merchant_id) SELECT LN(d.amount + 1.0) AS log_amount, CAST(FLOOR(d.transaction_timestamp / 3600.0) AS BIGINT) % 24 AS hour, CASE WHEN d.country_code IN ('NG','RU') THEN 1.0 ELSE 0.0 END AS is_risk_country, CASE WHEN d.payment_method = 'crypto' THEN 1.0 ELSE 0.0 END AS is_crypto, CASE WHEN d.device_id IS NOT NULL AND d.device_id > 300000 THEN 1.0 ELSE 0.0 END AS is_new_device, c.customer_count, c.customer_amount_mean, m.merchant_count, (d.amount - s.mean_amount) / s.std_amount AS amount_z, d.is_fraud FROM dedup d CROSS JOIN stats s LEFT JOIN cust c ON d.customer_id = c.customer_id LEFT JOIN merch m ON d.merchant_id = m.merchant_id ORDER BY d.row_idx";
 
+#[allow(clippy::needless_return)]
 pub fn try_feature_pipeline(
     batch: &RecordBatch,
     query: &str,

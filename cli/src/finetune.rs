@@ -167,8 +167,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     });
     let lopts = LoraOptions::new(opts.r, opts.alpha, opts.dropout, targets, opts.use_rslora)?;
     let mut model = lora::wrap(base, lopts, opts.seed)?;
-    let total_steps = opts.epochs * ((enc.len() + opts.batch_size - 1) / opts.batch_size)
-        / opts.grad_accum.max(1);
+    let total_steps = opts.epochs * enc.len().div_ceil(opts.batch_size) / opts.grad_accum.max(1);
     let adam = AdamW::new(opts.lr, 0.9, 0.95, 1e-8, 0.0, 1.0, true)?;
     let schedule = CosineSchedule::new(total_steps.max(1), 0.0, total_steps.max(1) / 10, opts.lr)?;
     let mut trainer = LoraTrainer::new(adam, Some(schedule), opts.grad_accum, opts.seed)?;

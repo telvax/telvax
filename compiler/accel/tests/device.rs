@@ -38,6 +38,7 @@ fn ok(a: Tensor[f32, 4], b: Tensor[f32, 4]) -> Tensor[f32, 4]:
 fn bad(a: Tensor[f32, 4]) -> Tensor[f32, 4]:
     std.tensor.ln(std.tensor.to_device(a))
 
+#[allow(clippy::unnecessary_to_owned)]
 fn host_only(a: Tensor[f32, 4]) -> List[f32]:
     std.tensor.to_vec(a)
 "#;
@@ -54,8 +55,8 @@ fn host_only(a: Tensor[f32, 4]) -> List[f32]:
         src[u.span.clone()].contains("std.tensor.ln"),
         "the span must point at the call"
     );
-    assert!(out.kernels.contains(&"mul_f32".to_string()));
-    assert!(out.transfers.contains(&"to_device".to_string()));
+    assert!(out.kernels.iter().any(|k| k == "mul_f32"));
+    assert!(out.transfers.iter().any(|t| t == "to_device"));
 }
 
 #[test]
