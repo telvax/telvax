@@ -1199,6 +1199,7 @@ fn a_model_travels_between_programs_and_shows_its_type_as_written() {
 }
 
 #[test]
+#[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 fn infer_and_chat_run_a_tiny_hf_fixture_like_the_library() {
     use std::io::Write;
 
