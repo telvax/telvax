@@ -1886,6 +1886,7 @@ fn sqlite_call(args: &[Ty]) -> Result<Ty, String> {
     Ok(Ty::Unknown)
 }
 
+#[allow(dead_code)]
 fn sqlite_query(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want(args, 0, &s())?;
@@ -1893,6 +1894,7 @@ fn sqlite_query(args: &[Ty]) -> Result<Ty, String> {
     Ok(result_of(s(), s()))
 }
 
+#[allow(dead_code)]
 fn sqlite_execute(args: &[Ty]) -> Result<Ty, String> {
     arity(args, 2)?;
     want(args, 0, &s())?;
@@ -1932,6 +1934,7 @@ fn infra_create(args: &[Ty]) -> Result<Ty, String> {
     Ok(result_of(s(), s()))
 }
 
+#[allow(dead_code)]
 fn infra_text_arity_check(args: &[Ty]) -> Result<Ty, String> {
     if !(1..=3).contains(&args.len()) {
         return Err(format!("expected 1 to 3 argument(s), found {}", args.len()));
@@ -3820,7 +3823,7 @@ fn ml_hdbscan(args: &[Ty]) -> Result<Ty, String> {
     }
     want_tensor(args, 0)?;
     want_int(args, 1)?;
-    if let Some(m) = args.get(2) {
+    if args.get(2).is_some() {
         want(args, 2, &s())?;
     }
     Ok(Ty::Tensor {
