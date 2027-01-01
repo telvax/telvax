@@ -211,6 +211,7 @@ fn param(params: &HashMap<String, f64>, key: &str, default: f64) -> f64 {
 }
 
 /// Grow one tree by choosing, at each node, the split with the largest gain.
+#[allow(clippy::needless_range_loop)]
 fn grow(
     rows: &[usize],
     binned: &[Vec<usize>],
@@ -596,11 +597,7 @@ fn predict_raw(model: &GbdtVal, rows: &[Vec<usize>]) -> Vec<Vec<f64>> {
     }
     for i in 0..n {
         for (t, round) in model.trees.iter().enumerate() {
-            let use_t = if model.best_iteration > 0 && t >= model.best_iteration {
-                false
-            } else {
-                true
-            };
+            let use_t = !(model.best_iteration > 0 && t >= model.best_iteration);
             if !use_t {
                 break;
             }

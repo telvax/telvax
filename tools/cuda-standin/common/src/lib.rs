@@ -1,3 +1,4 @@
+#![allow(clippy::missing_safety_doc)]
 //! Shared stand-in state for `libtelvax_fake_cuda.so` and `libtelvax_fake_cublasLt.so`.
 //!
 //! The two `cdylib`s are independent shared objects, so Rust `static`s are not shared between
@@ -111,6 +112,7 @@ fn shm() -> *mut u8 {
             let path = format!("{record}.state");
             let file = OpenOptions::new()
                 .create(true)
+                .truncate(true)
                 .read(true)
                 .write(true)
                 .open(path)
@@ -196,7 +198,7 @@ pub fn alloc_ptr(bytes: usize) -> u64 {
             break;
         }
         let allocated = unsafe { *entry.add(1) };
-        cursor = cursor.max(BASE + ((allocated as u64 + 255) & !255));
+        cursor = cursor.max(BASE + ((allocated + 255) & !255));
     }
     let ptr = (cursor + 255) & !255;
     assert!(
@@ -252,7 +254,9 @@ pub fn read_f32(ptr: u64, n: usize) -> Option<Vec<f32>> {
     let bytes = read_bytes(ptr, n * 4)?;
     Some(
         bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect(),
     )
@@ -270,7 +274,9 @@ fn read_half_bits(ptr: u64, n: usize, suffix: &str) -> Option<Vec<f32>> {
     let bytes = read_bytes(ptr, n * 2)?;
     Some(
         bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
                 let bits = u16::from_le_bytes([c[0], c[1]]);
                 if suffix == "f16" {
@@ -445,7 +451,7 @@ pub fn execute_kernel(
                         for j in 0..128 {
                             let p = blk * 128 + j;
                             if p < k {
-                                acc = acc + (av[row * k + p] * bv[p * n + col]);
+                                acc += av[row * k + p] * bv[p * n + col];
                             }
                         }
                         totals.push(acc);
@@ -651,7 +657,7 @@ pub fn partial_sum_ref(a: &[f32]) -> Vec<f32> {
         for j in 0..128 {
             let idx = b * 128 + j;
             if idx < a.len() {
-                total = total + a[idx];
+                total += a[idx];
             }
         }
         *slot = total;
@@ -708,6 +714,7 @@ pub fn layout_dims(handle: u64) -> Option<(i32, u64, u64, i64)> {
 }
 
 /// Column-major GEMM with row-major Telvax descriptor mapping (see `runtime/src/cuda/gemm.rs`).
+#[allow(clippy::too_many_arguments)]
 pub fn execute_cublas_matmul(
     a: u64,
     adesc: u64,
@@ -760,7 +767,7 @@ pub fn execute_cublas_matmul(
             for p in 0..k {
                 let av = ac.get(p * lda + row).copied().unwrap_or(0.0);
                 let bv = bc.get(col * ldb + p).copied().unwrap_or(0.0);
-                acc = acc + av * bv;
+                acc += av * bv;
             }
             if let Some(bias) = &bias {
                 acc += bias[row];

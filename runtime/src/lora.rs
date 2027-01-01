@@ -157,6 +157,7 @@ impl LoRAModel {
 
     /// Effective linear projection `x @ (W + scale * B @ A)^T` with optional LoRA dropout and
     /// optional recording of `mid = dropout(x) @ A^T` `[rows, r]`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn effective_linear(
         &self,
         key: &str,
@@ -725,6 +726,7 @@ struct AdapterGrads {
 }
 
 /// Adds `dA = dmid^T @ x` `[r, in]` and `dB = dy^T @ mid` `[out, r]` for one LoRA projection.
+#[allow(clippy::too_many_arguments)]
 fn accumulate_lora_grads(
     out: &mut BTreeMap<String, AdapterGrads>,
     key: &str,

@@ -60,12 +60,14 @@ impl Dataset {
 }
 
 impl EncodedDataset {
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.samples.len()
     }
 }
 
 impl Batch {
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.input_ids.shape.first().copied().unwrap_or(0)
     }

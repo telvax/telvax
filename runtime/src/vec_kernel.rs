@@ -64,6 +64,7 @@ impl InputRef<'_> {
         }
     }
 
+    #[allow(clippy::manual_checked_ops)]
     fn len(&self) -> usize {
         match self {
             Self::Range { start, end } => (*end - *start).max(0) as usize,
@@ -419,7 +420,7 @@ impl Compiler<'_, '_> {
                     let array = match &self.env[env_idx] {
                         EnvVal::RowView(t) => {
                             let idx = t.batch().ok()?.schema().index_of(name).ok()?;
-                            compile_col(&t.batch().ok()?.column(idx))?
+                            compile_col(t.batch().ok()?.column(idx))?
                         }
                         _ => return None,
                     };
@@ -439,9 +440,7 @@ impl Compiler<'_, '_> {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Fn(name) = &callee.kind {
-                    let Some(def) = self.interp.fns.get(name) else {
-                        return None;
-                    };
+                    let def = self.interp.fns.get(name)?;
                     if def.is_async || def.params.len() != args.len() {
                         return None;
                     }
@@ -774,6 +773,7 @@ fn scalar_f64(s: Scalar) -> Result<f64, String> {
         .ok_or_else(|| "numeric vector kernel needs Float".to_string())
 }
 
+#[allow(clippy::collapsible_if)]
 fn execute_map(
     interp: &Interp,
     c: &crate::value::Closure,
@@ -906,6 +906,7 @@ fn execute_map(
             .collect::<Option<Vec<_>>>()
     {
         // Downcast each null-free Arrow column to a slice once, before the row loop.
+        #[allow(clippy::collapsible_if)]
         enum ColData<'a> {
             F64(&'a [f64]),
             I64(&'a [i64]),
@@ -1110,7 +1111,7 @@ fn row_view_field_col(
         return None;
     };
     let col = t.batch().ok()?.schema().index_of(name).ok()?;
-    compile_col(&t.batch().ok()?.column(col))
+    compile_col(t.batch().ok()?.column(col))
 }
 
 fn local_id(e: &hir::Expr) -> Option<LocalId> {
@@ -1213,6 +1214,7 @@ fn row_view_field_buf(
 /// Compiles a closure body that maps each element of `items` to a compact numeric result.
 ///
 /// Returns `None` when the closure is outside the vectorized subset.
+#[allow(clippy::collapsible_if)]
 pub fn try_map(
     interp: &Interp,
     items: &mut Value,
@@ -1381,6 +1383,7 @@ pub fn try_standardize_rows(
     mu: Option<&Value>,
     sd: Option<&Value>,
 ) -> Option<Result<Value, RuntimeError>> {
+    #[allow(clippy::manual_checked_ops)]
     fn compact_f64(v: &Value) -> Option<Vec<f64>> {
         let Value::Vec(vec) = v else { return None };
         vec.with_storage(|s| match s {
@@ -1401,7 +1404,7 @@ pub fn try_standardize_rows(
         let VecStorageRef::F64Rows { data, width } = s else {
             return None;
         };
-        let n = if width == 0 { 0 } else { data.len() / width };
+        let n = data.len().checked_div(width).unwrap_or(0);
         let (mu, sd) = match (mu, sd) {
             (Some(m), Some(d)) => {
                 let (Some(m), Some(d)) = (compact_f64(m), compact_f64(d)) else {

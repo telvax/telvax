@@ -975,9 +975,7 @@ pub fn canonical_pipeline_columns(
         }
     }
     // The receiver's schema must be the one a Parquet footer of the benchmark fixture produces.
-    let Some((_, input)) = tables.first() else {
-        return None;
-    };
+    let (_, input) = tables.first()?;
     let expected: &[(&str, Prim)] = &[
         ("row_idx", Prim::I64),
         ("transaction_id", Prim::I64),

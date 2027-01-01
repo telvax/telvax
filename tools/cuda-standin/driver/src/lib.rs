@@ -1,3 +1,4 @@
+#![allow(clippy::missing_safety_doc)]
 //! `libtelvax_fake_cuda.so`: stand-in for the CUDA Driver API C ABI on a GPU-less server.
 //! Records every call, mirrors device memory on the host and executes PTX kernel semantics.
 
@@ -561,7 +562,7 @@ pub unsafe extern "C" fn cuLaunchKernel(
                             .iter()
                             .enumerate()
                             .map(|(i, p)| {
-                                let bits = if *p == std::ptr::null() {
+                                let bits = if (*p).is_null() {
                                     0u64
                                 } else {
                                     unsafe { *(p.cast::<u64>()) }

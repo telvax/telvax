@@ -47,7 +47,7 @@ fn lcg_fixture(n: usize) -> (Vec<f64>, Vec<i64>) {
     for _ in 0..n {
         let y = if next() < 0.08 { 1 } else { 0 };
         let mut s = 0.02 + 0.35 * y as f64 + (next() - 0.5) * 0.8;
-        s = s.max(1e-9).min(1.0 - 1e-9);
+        s = s.clamp(1e-9, 1.0 - 1e-9);
         scores.push(s);
         labels.push(y);
     }

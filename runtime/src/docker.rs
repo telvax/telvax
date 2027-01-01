@@ -204,7 +204,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, crate::RuntimeEr
             let cmd: Vec<String> = cmd
                 .snapshot()
                 .iter()
-                .map(|v| want_str(v))
+                .map(want_str)
                 .collect::<Result<_, _>>()?;
             let mut env = Vec::new();
             if let Some(Value::Vec(items)) = args.get(2) {

@@ -21,6 +21,7 @@ fn want_str(v: &Value) -> Result<String, crate::RuntimeError> {
 }
 
 /// Inverte uma matriz simétrica positiva definida `a` (n×n) via Gauss-Jordan; devolve `(inv, logdet)`.
+#[allow(clippy::needless_range_loop)]
 fn inv_spd(a: &[Vec<f64>]) -> Option<(Vec<Vec<f64>>, f64)> {
     let n = a.len();
     let mut m = vec![vec![0.0_f64; 2 * n]; n];
@@ -122,6 +123,7 @@ struct Model<'a> {
 }
 
 impl Model<'_> {
+    #[allow(clippy::needless_range_loop)]
     fn unpack(&self, p: &[f64]) -> (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>) {
         let mut lambda = vec![vec![0.0_f64; self.f]; self.d];
         for (k, vars) in self.spec.loadings.iter().enumerate() {
@@ -144,6 +146,7 @@ impl Model<'_> {
         (lambda, psi, chol)
     }
 
+    #[allow(clippy::needless_range_loop)]
     fn objective(&self, p: &[f64]) -> f64 {
         let (lambda, psi, chol) = self.unpack(p);
         let mut phi = vec![vec![0.0_f64; self.f]; self.f];
@@ -195,6 +198,7 @@ fn _softplus(x: f64) -> f64 {
     }
 }
 
+#[allow(clippy::needless_range_loop)]
 fn bfgs(model: &Model<'_>, p0: &[f64], iters: usize) -> Vec<f64> {
     let n = p0.len();
     let mut p = p0.to_vec();
@@ -270,6 +274,8 @@ fn bfgs(model: &Model<'_>, p0: &[f64], iters: usize) -> Vec<f64> {
     p
 }
 
+#[allow(clippy::if_same_then_else)]
+#[allow(clippy::same_item_push)]
 pub(crate) fn call(args: &[Value]) -> Result<Value, crate::RuntimeError> {
     if args.len() != 3 {
         return Err(err("std.ml.cfa_loadings takes x, names and spec"));
@@ -283,7 +289,7 @@ pub(crate) fn call(args: &[Value]) -> Result<Value, crate::RuntimeError> {
     let names: Vec<String> = names
         .snapshot()
         .iter()
-        .map(|v| want_str(v))
+        .map(want_str)
         .collect::<Result<_, _>>()?;
     let spec = parse_spec(&want_str(&args[2])?, &names)?;
     if x.shape.len() != 2 || x.shape[1] != names.len() {

@@ -2167,7 +2167,7 @@ impl Interp {
                 if let Some(v) = self.gpu_chain(path, args, result, ctx)? {
                     return Ok(v);
                 }
-                if let Some(v) = checksum_fusion::try_call(self, &path.joined(), args, ctx) {
+                if let Some(v) = checksum_fusion::try_call(self, path.joined(), args, ctx) {
                     return v;
                 }
                 let mut args = eval_args(self, ctx)?;

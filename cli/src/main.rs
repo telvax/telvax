@@ -145,19 +145,19 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             Ok(())
         }
         ["infer", rest @ ..] => {
-            let args: Vec<&str> = rest.iter().copied().collect();
+            let args: Vec<&str> = rest.to_vec();
             infer::infer(&args).map_err(CliError::Failed)
         }
         ["chat", rest @ ..] => {
-            let args: Vec<&str> = rest.iter().copied().collect();
+            let args: Vec<&str> = rest.to_vec();
             infer::chat(&args).map_err(CliError::Failed)
         }
         ["finetune", rest @ ..] => {
-            let args: Vec<&str> = rest.iter().copied().collect();
+            let args: Vec<&str> = rest.to_vec();
             finetune::run(&args).map_err(CliError::Failed)
         }
         ["eval", rest @ ..] => {
-            let args: Vec<&str> = rest.iter().copied().collect();
+            let args: Vec<&str> = rest.to_vec();
             eval::run(&args).map_err(CliError::Failed)
         }
         [
@@ -1311,7 +1311,7 @@ fn run(file: &str, func: &str, args: &[&str]) -> Result<(), CliError> {
     let usage = RunUsage::of_file(file, func);
     // A plain `telvax run` never needs a deployable image: skip serialising the source bundle
     // and reading embedded files on the startup path. `--workers` does ship the image.
-    let wants_image = args.iter().any(|a| *a == "--workers")
+    let wants_image = args.contains(&"--workers")
         || std::env::var_os("TELVAX_WORKERS").is_some_and(|v| !v.is_empty());
     if wants_image {
         let checked = check_project(file)?;

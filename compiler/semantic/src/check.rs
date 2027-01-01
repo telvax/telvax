@@ -1900,7 +1900,7 @@ impl Checker {
 
     fn result_error_ty(f: &ast::Fn) -> Ty {
         if f.attrs.iter().any(|a| a.name.node == "endpoint") && Self::block_uses_status(&f.body) {
-            std_type("std::http::Status").unwrap_or_else(|| Ty::str())
+            std_type("std::http::Status").unwrap_or_else(Ty::str)
         } else {
             Ty::str()
         }
@@ -2026,6 +2026,7 @@ impl Checker {
     /// Whole-module two-pass fixed point (RFC 0056 §2): defaults and returns first, then probe
     /// bodies in source order, unifying call-site arguments and expected results until nothing
     /// changes, and finally write every resolved type into `fn_sigs` and the anonymous structs.
+    #[allow(clippy::ptr_arg)]
     fn infer_whole_module(&mut self, fns: &mut Vec<(ast::Fn, Option<String>)>) {
         let mut order: Vec<String> = Vec::new();
         for (f, _) in fns.iter() {
@@ -2133,6 +2134,7 @@ impl Checker {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn infer_snapshot(
         &self,
         order: &[String],
@@ -2537,7 +2539,7 @@ impl Checker {
                 || self.traits.contains_key(names[0])
                 || self.aliases.contains_key(names[0]);
             if !shadowed && stdlib::is_type(&short) {
-                return std_type(&short).unwrap_or_else(|| Ty::Named(short));
+                return std_type(&short).unwrap_or(Ty::Named(short));
             }
             self.err(
                 t.span.clone(),
@@ -2931,6 +2933,7 @@ impl Checker {
 
     /// The literal text an argument stands for: a string literal, a local bound to one, a
     /// top-level text constant, or a `main` default string literal (RFC 0056 §3, §4).
+    #[allow(clippy::collapsible_if)]
     fn literal_text_value(&self, e: &hir::Expr, depth: usize) -> Result<String, String> {
         if depth > 8 {
             return Err("write the row type".into());

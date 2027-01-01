@@ -304,7 +304,7 @@ impl TableVal {
                     (idx, self.batch()?.schema().field(idx).clone())
                 }
             };
-        let col = match self.csv_column(&field.name()) {
+        let col = match self.csv_column(field.name()) {
             Some(res) => res?,
             None => self.batch()?.column(idx).clone(),
         };
@@ -689,6 +689,7 @@ fn charge_batch(batch: &RecordBatch) -> Result<(), RuntimeError> {
 
 /// The batches of a source, opened on demand. Reopening on every forcing point keeps the value
 /// re-usable and means an unforsed table holds no file handle or decoded data.
+#[allow(clippy::large_enum_variant)]
 enum LazyBatches {
     Csv {
         path: String,
@@ -1493,7 +1494,7 @@ pub(crate) fn read_csv_column(
                     let lm = nulls.get_or_insert_with(|| vec![true; xs.len()]);
                     lm.extend(rm);
                 } else if let Some(lm) = nulls.as_mut() {
-                    lm.extend(std::iter::repeat(true).take(rx.len()));
+                    lm.extend(std::iter::repeat_n(true, rx.len()));
                 }
                 xs.extend(rx);
                 Some(Arc::new(PrimitiveArray::<Float64Type>::new(
@@ -2095,7 +2096,7 @@ fn run_sql(
         if b.num_rows() == 0 || threads <= 1 {
             return vec![vec![b.clone()]];
         }
-        let size = (b.num_rows() + threads - 1) / threads;
+        let size = b.num_rows().div_ceil(threads);
         (0..b.num_rows())
             .step_by(size.max(1))
             .map(|off| vec![b.slice(off, size.min(b.num_rows() - off))])
@@ -3494,7 +3495,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                         ));
                     }
                 };
-                write_parquet_partitioned(&*t, &path, &parts).map(|()| Value::Unit)
+                write_parquet_partitioned(&t, &path, &parts).map(|()| Value::Unit)
             }
             #[cfg(not(feature = "tables"))]
             {
@@ -3513,7 +3514,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 // RFC 0047 columnar lowering for the typed feature pipeline subset; any other
                 // query continues through DataFusion unchanged.
                 if let Some(out) =
-                    crate::feature_sql::try_feature_pipeline(t.batch()?, &query, &fields)?
+                    crate::feature_sql::try_feature_pipeline(t.batch()?, &query, fields)?
                 {
                     return table(schema.clone(), out);
                 }
@@ -3523,7 +3524,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                     .collect::<Result<Vec<_>, _>>()?;
                 let others: Vec<RecordBatch> = others
                     .iter()
-                    .map(|t| t.batch().map(|b| b.clone()))
+                    .map(|t| t.batch().cloned())
                     .collect::<Result<_, _>>()?;
                 let others: Vec<&RecordBatch> = others.iter().collect();
                 let out = run_sql(t.batch()?, &query, &others)?;
