@@ -629,7 +629,7 @@ impl DeviceTensor {
         {
             let (buf, gpu) = self.managed(what)?;
             let out = gpu.elementwise_buf(op, buf, None, scalar);
-            return Ok(Self {
+            Ok(Self {
                 shape: self.shape.clone(),
                 device: self.device,
                 device_id: self.device_id,
@@ -643,7 +643,7 @@ impl DeviceTensor {
                 #[cfg(feature = "cuda")]
                 cuda: None,
                 owner: None,
-            });
+            })
         }
         #[cfg(not(feature = "gpu"))]
         fail("`{what}` needs a device backend compiled")
@@ -670,7 +670,7 @@ impl DeviceTensor {
                 ));
             }
             let out = gpu.elementwise_buf(op, buf, Some(rhs), 0.0);
-            return Ok(Self {
+            Ok(Self {
                 shape: self.shape.clone(),
                 device: self.device,
                 device_id: self.device_id,
@@ -684,7 +684,7 @@ impl DeviceTensor {
                 #[cfg(feature = "cuda")]
                 cuda: None,
                 owner: None,
-            });
+            })
         }
         #[cfg(not(feature = "gpu"))]
         fail("`{what}` needs a device backend compiled")
@@ -813,7 +813,7 @@ impl DeviceTensor {
             if k != k2 {
                 return fail(format!("`matmul` inner dimensions differ: {k} and {k2}"));
             }
-            return Ok(Self {
+            Ok(Self {
                 shape: if vector { vec![m] } else { vec![m, n] },
                 device: self.device,
                 device_id: self.device_id,
@@ -827,7 +827,7 @@ impl DeviceTensor {
                 #[cfg(feature = "cuda")]
                 cuda: None,
                 owner: None,
-            });
+            })
         }
         #[cfg(not(feature = "gpu"))]
         fail("`matmul` needs a device backend compiled")
@@ -907,11 +907,11 @@ pub fn call(
                         )));
                     }
                 };
-                return Some(
+                Some(
                     DeviceTensor::from_host(&gpu, t.shape.clone(), data)
                         .map(wrap)
                         .map_err(crate::interp::RuntimeError::new),
-                );
+                )
             }
             #[cfg(not(feature = "gpu"))]
             return Some(Err(crate::interp::RuntimeError::new(
@@ -920,13 +920,13 @@ pub fn call(
         }
         "to_host" => {
             let t = device(args.first()?)?;
-            return Some(
+            Some(
                 t.to_host()
                     .map(|data| {
                         Value::Tensor(Arc::new(TensorVal::from_f32(t.shape().to_vec(), data)))
                     })
                     .map_err(crate::interp::RuntimeError::new),
-            );
+            )
         }
         "add" | "sub" | "mul" | "div" | "scale" | "relu" | "sigmoid" | "matmul" | "sum"
         | "mean" | "dot" | "softmax" => {
@@ -1000,7 +1000,7 @@ pub fn call(
                     return None;
                 }
             };
-            return Some(convert(out).map(wrap));
+            Some(convert(out).map(wrap))
         }
         _ => None,
     }
