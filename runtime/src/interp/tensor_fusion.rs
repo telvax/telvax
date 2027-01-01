@@ -15,6 +15,7 @@ use super::{Ctrl, Interp, RuntimeError};
 use crate::std_impl;
 use crate::value::{Args, Value, VecStorageRef};
 
+#[allow(dead_code)]
 fn extern_path(e: &hir::Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Call { callee, .. } => match &callee.kind {
@@ -25,6 +26,7 @@ fn extern_path(e: &hir::Expr) -> Option<&str> {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn compile(it: &Interp, args: &[hir::Expr], result: &Ty) -> Option<Code> {
     let [flat_expr] = args else { return None };
     if extern_path(flat_expr) != Some("std::iter::flat_map") {
