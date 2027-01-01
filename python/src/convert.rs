@@ -148,7 +148,7 @@ pub fn py_to_value(interp: &Interp, obj: &Bound<'_, PyAny>, ty: &Ty) -> PyResult
         }
         Ty::Table(schema) => {
             let batch = match obj.cast::<Table>() {
-                Ok(t) => t.get().inner.batch.clone(),
+                Ok(t) => t.get().inner.batch().map_err(runtime_err)?.clone(),
                 Err(_) => import_batch(obj)?,
             };
             interp.table_from_batch(schema, &batch).map_err(runtime_err)
@@ -200,6 +200,11 @@ fn infer(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// Converts a runtime value to Python. `Err(Status)` results raise `StatusError`.
 pub fn value_to_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
     Ok(match v {
+        Value::LazyTable(_) => {
+            return Err(TelvaxError::new_err(
+                "a lazy table must be collected with std.table.collect before converting to Python",
+            ))
+        }
         Value::Unit => py.None(),
         Value::Bool(b) => PyBool::new(py, b).to_owned().into_any().unbind(),
         Value::Int(i) => i.into_pyobject(py)?.into_any().unbind(),

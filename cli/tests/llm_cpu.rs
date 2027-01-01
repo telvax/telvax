@@ -1,3 +1,4 @@
+#![cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
 //! RFC 0054 / #629: CLI `telvax finetune` / `telvax eval` and `benchmarks/llm-3b/` CPU dry run.
 //! Tiny synthetic Qwen2 fixture, no GPU, no 3B weights, no Python/PyTorch in the training path.
 

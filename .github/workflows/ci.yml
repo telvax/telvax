@@ -110,6 +110,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y llvm-22-dev libmlir-22-dev mlir-22-tools libzstd-dev libpolly-22-dev
       - run: . scripts/llvm-env.sh && cargo clippy --workspace --all-targets --features llvm
+      - run: cargo build -p telvax_runtime
       - run: . scripts/llvm-env.sh && cargo test --workspace --features llvm
 
   # The GPU backend compiles everywhere; running its tests needs a GPU adapter, which hosted

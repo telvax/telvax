@@ -70,7 +70,7 @@ impl Table {
 
     #[getter]
     fn columns(&self) -> Vec<String> {
-        self.inner.batch.schema().fields().iter().map(|f| f.name().clone()).collect()
+        self.inner.batch().map(|b| b.schema().fields().iter().map(|f| f.name().clone()).collect()).unwrap_or_default()
     }
 
     fn __len__(&self) -> usize {
@@ -98,12 +98,12 @@ impl Table {
         requested_schema: Option<Bound<'py, PyAny>>,
     ) -> PyResult<(Bound<'py, PyCapsule>, Bound<'py, PyCapsule>)> {
         let _ = requested_schema;
-        let array: arrow::array::ArrayRef = Arc::new(StructArray::from(self.inner.batch.clone()));
+        let array: arrow::array::ArrayRef = Arc::new(StructArray::from(self.inner.batch().map_err(crate::runtime_err)?.clone()));
         export_capsules(py, &array)
     }
 
     fn __repr__(&self) -> String {
-        format!("<telvax.Table {}: {} rows x {} columns>", self.inner.schema, self.inner.rows(), self.inner.batch.num_columns())
+        format!("<telvax.Table {}: {} rows x {} columns>", self.inner.schema, self.inner.rows(), self.inner.batch().map(|b| b.num_columns()).unwrap_or(0))
     }
 }
 
@@ -112,7 +112,7 @@ impl Table {
 #[pyo3(signature = (obj, schema = "Row"))]
 pub fn table(obj: &Bound<'_, PyAny>, schema: &str) -> PyResult<Table> {
     let batch = required_unless_empty(import_batch(obj)?)?;
-    Ok(Table { inner: Arc::new(TableVal { schema: schema.to_string(), batch }) })
+    Ok(Table { inner: Arc::new(TableVal::new(schema.to_string(), batch)) })
 }
 
 #[allow(dead_code)]
