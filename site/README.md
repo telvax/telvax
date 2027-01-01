@@ -1,12 +1,6 @@
-# Documentation site (retired)
+# Documentation site
 
-This Starlight site at <https://telvax.github.io/telvax/> was replaced by the unified site in
-[telvax/telvax-site](https://github.com/telvax/telvax-site), published at <https://telvax.github.io/docs/>.
-`gh-pages` now only redirects the old URLs; the Markdown in `docs/` is still the source read at build time by
-`telvax-site`, together with the translations in `docs-pt-br`, `docs-es` and `docs-zh-cn`.
-Publishing from this directory is disabled by default in `.github/workflows/site.yml`.
-
-The notes below are kept for reference.
+The site at <https://telvax.github.io/telvax/>, built with [Starlight](https://starlight.astro.build) (Astro).
 
 The pages are not written here (the translated ones come from other repositories, see [Translations](#translations)). `npm run sync` copies `docs/guide/*.md`, `docs/reference/std.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 `CODE_OF_CONDUCT.md` and the two licenses into `src/content/docs/`, adds the title Starlight needs and rewrites the links (to other pages, or to the
@@ -43,7 +37,7 @@ it as the description of the page.
 
 | Page on the site | File in the repository of the language |
 |---|---|
-| `guide/tour`, `guide/use-cases`, `guide/stability`, `guide/deploy`, `guide/compatibility` | `docs/guide/<name>.md` |
+| `guide/install`, `guide/tour`, `guide/use-cases`, `guide/stability`, `guide/deploy`, `guide/compatibility` | `docs/guide/<name>.md` |
 | `reference/std` (the library reference) | `docs/reference/std.json`, a catalog of texts (below) |
 | `reference/cli` | `docs/reference/cli.md` |
 | `whats-new` | `docs/about/whats-new.md`, the releases translated so far (below) |
@@ -53,6 +47,16 @@ it as the description of the page.
 The site takes the pages that a language has, one at a time (`localePages` in `scripts/convert.mjs`): a page that is not in
 the repository is left out (with a line in the log), the language shows the English page with Starlight's notice, and the
 links of a translated page go to the page of the language when it has it and to the English one when it does not.
+
+**Automatic translation sync.** `scripts/doc-sync.mjs` (run by `.github/workflows/docs-auto-sync.yml`
+on the self-hosted server) compares each translation's source-note commit with the current English docs.
+Unchanged sections keep their translation; changed or new sections are translated locally with
+`scripts/local-translate.py` — NLLB-200 distilled 600M int8 (CTranslate2) for `pt-br` and `es`,
+Qwen3 1.7B Q4 (Ollama) for `zh-cn` — with code spans, flags, paths and identifiers shielded, and a
+local disk cache. A translated section carries a review notice; if the model is unavailable, the
+English original with a localized notice is used instead. No external translation service or
+credentials are needed. The models live under `/home/ubuntu/.local/telvax-translate/` and
+`/home/ubuntu/.ollama/`, and `TELVAX_TRANSLATE_HOME` / `OLLAMA_HOST` override their locations.
 
 **The library reference** is written from the code with every change of the standard library, so it is not translated as a
 page. The generator also writes `docs/reference/std.segments.json`: the page cut into the Markdown that stays the same (the

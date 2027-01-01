@@ -1,0 +1,16 @@
+[package]
+name = "telvax_cuda_standin_common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+half = "2.7.1"
+libc = "0.2"
+serde_json = "1"

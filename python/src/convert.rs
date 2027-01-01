@@ -6,7 +6,7 @@ use arrow::array::{Array, ArrayRef};
 use arrow::compute::cast;
 use arrow::datatypes::DataType;
 use telvax_hir::{Dim, Prim, Ty};
-use telvax_runtime::{Interp, StructVal, TableVal, TensorVal, Value};
+use telvax_runtime::{Interp, Native, StructVal, TableVal, TensorVal, Value};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -33,6 +33,38 @@ fn arrow_elem(ty: &Ty) -> Option<DataType> {
 }
 
 fn tensor_to_value(obj: &Bound<'_, PyAny>, elem: &Ty, shape: &[Dim]) -> PyResult<Value> {
+    // A device tensor crosses into the interpreter as the native device value, carrying its
+    // pointer and shape; no host buffer is allocated and no copy is made on the way in.
+    if let Ok(d) = obj.cast::<crate::cuda::DeviceTensor>() {
+        let n = d.get();
+        if n.typestr != "<f4" {
+            return Err(TelvaxError::new_err(format!(
+                "device tensors must be float32, got typestr {}",
+                n.typestr
+            )));
+        }
+        if n.shape.len() != shape.len() {
+            return Err(TelvaxError::new_err(format!(
+                "expected a tensor of rank {}, got shape {:?}",
+                shape.len(),
+                n.shape
+            )));
+        }
+        for (got, want) in n.shape.iter().zip(shape) {
+            if let Dim::Lit(k) = want
+                && *got as u64 != *k
+            {
+                return Err(TelvaxError::new_err(format!(
+                    "expected shape {shape:?}, got {:?}",
+                    n.shape
+                )));
+            }
+        }
+        let native = n
+            .native()
+            .ok_or_else(|| TelvaxError::new_err("the DeviceTensor has no native buffer"))?;
+        return Ok(Value::Native(Native::DeviceTensor(native)));
+    }
     let t: Arc<TensorVal> = if let Ok(t) = obj.cast::<Tensor>() {
         t.get().inner.clone()
     } else if obj.hasattr("__cuda_array_interface__")? {
@@ -139,6 +171,12 @@ fn infer(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         Ok(Value::str(obj.extract::<String>()?))
     } else if let Ok(t) = obj.cast::<Tensor>() {
         Ok(Value::Tensor(t.get().inner.clone()))
+    } else if let Ok(d) = obj.cast::<crate::cuda::DeviceTensor>() {
+        let native = d
+            .get()
+            .native()
+            .ok_or_else(|| TelvaxError::new_err("the DeviceTensor has no native buffer"))?;
+        Ok(Value::Native(Native::DeviceTensor(native)))
     } else if let Ok(t) = obj.cast::<Table>() {
         Ok(Value::Table(t.get().inner.clone()))
     } else if let Ok(list) = obj.cast::<PyList>() {
@@ -211,6 +249,16 @@ pub fn value_to_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
             pyo3::types::PyTuple::new(py, parts)?.into_any().unbind()
         }
         Value::Tensor(t) => Py::new(py, Tensor { inner: t })?.into_any(),
+        Value::Native(Native::DeviceTensor(t)) => {
+            // Keep the producer alive across the round trip: the owner token was attached when
+            // the pointer was adopted, so the exported DeviceTensor has the same device pointer.
+            let owner = t
+                .owner()
+                .and_then(|o| o.downcast_ref::<crate::cuda::PyOwner>())
+                .map(|o| o.0.clone_ref(py))
+                .unwrap_or_else(|| py.None());
+            Py::new(py, crate::cuda::DeviceTensor::from_native(owner, t))?.into_any()
+        }
         Value::Table(t) => Py::new(py, Table { inner: t })?.into_any(),
         Value::Ok(v) => value_to_py(py, *v)?,
         Value::Err(e) => {

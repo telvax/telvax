@@ -39,10 +39,14 @@ fn main() {
     let src = r#"
         struct Event { id: i64, user: i64, amount: f32, label: String }
         fn read_csv(p: String) -> Table<Event> { std::table::read_csv(p) }
+        fn lazy_csv(p: String) -> Table<Event> { std.table::lazy_csv(p, 65536) }
+        fn lazy_sample(t: Table<Event>) -> Table<Event> { t |> std.table::filter(e => e.amount > 90.0) |> std.table::take(100000) }
         fn read_pq(p: String) -> Table<Event> { std::table::read_parquet(p) }
         fn write_pq(t: Table<Event>, p: String) { std::table::write_parquet(t, p); }
         fn rows(t: Table<Event>) -> u64 { t.len() }
         fn mean_amount(t: Table<Event>) -> f32 { std::tensor::mean(t.amount) }
+        fn total_users(t: Table<Event>) -> Int { std.table.sum(t, "user") }
+        fn mean_amount_col(t: Table<Event>) -> Float { std.table.mean(t, "amount") }
         fn big(t: Table<Event>) -> Table<Event> { t |> std::table::sql("SELECT * FROM t WHERE amount > 90.0") }
         fn totals(t: Table<Event>) -> Table<Event> {
             t |> std::table::sql("SELECT min(id) AS id, user, sum(amount) AS amount, 'sum' AS label FROM t GROUP BY user")
@@ -81,6 +85,25 @@ fn main() {
         &format!("  {:.0} MB/s", mb / secs),
     );
 
+    // The lazy path reads only the batches a bounded filter/take needs; `len` counts by streaming
+    // instead of materialising the sampled rows.
+    let t = Instant::now();
+    let lazy = i
+        .call("lazy_csv", vec![Value::str(csv.to_string_lossy().as_ref())])
+        .unwrap();
+    let sample = i.call("lazy_sample", vec![lazy]).unwrap();
+    let sampled = match i.call("rows", vec![sample]).unwrap() {
+        Value::Int(n) => n as f64,
+        _ => 0.0,
+    };
+    rate(
+        "lazy CSV filter+take -> len",
+        sampled,
+        "rows",
+        t.elapsed().as_secs_f64(),
+        "",
+    );
+
     let pq = dir.join("events.parquet");
     let t = Instant::now();
     i.call(
@@ -117,6 +140,25 @@ fn main() {
         "rows",
         t.elapsed().as_secs_f64(),
         &format!("  mean={mean}"),
+    );
+
+    let t = Instant::now();
+    let total = i.call("total_users", vec![table.clone()]).unwrap();
+    rate(
+        "typed column sum (std.table.sum)",
+        rows as f64,
+        "rows",
+        t.elapsed().as_secs_f64(),
+        &format!("  total={total}"),
+    );
+    let t = Instant::now();
+    let avg = i.call("mean_amount_col", vec![table.clone()]).unwrap();
+    rate(
+        "typed column mean (std.table.mean)",
+        rows as f64,
+        "rows",
+        t.elapsed().as_secs_f64(),
+        &format!("  mean={avg}"),
     );
 
     let t = Instant::now();

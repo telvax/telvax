@@ -8,6 +8,7 @@ use arrow::array::{Array, ArrayRef, AsArray, UInt64Array};
 use arrow::compute::{cast, take_record_batch};
 use arrow::datatypes::{DataType, Int32Type, Int64Type, TimeUnit};
 
+use crate::Interp;
 use crate::RuntimeError;
 use crate::value::{GeneratorVal, Native, TableVal, TensorVal, Value};
 
@@ -64,9 +65,10 @@ fn want_texts(v: &Value) -> Result<Vec<String>, RuntimeError> {
     want_vec(v)?.iter().map(want_str).collect()
 }
 
-fn want_table(v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
+fn want_table(interp: &Interp, v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
     match v {
         Value::Table(t) => Ok(t.clone()),
+        Value::LazyTable(l) => crate::table::force_table(interp, l),
         other => err(format!("expected a Table, found {}", other.type_name())),
     }
 }
@@ -126,12 +128,12 @@ fn shuffle(g: &GeneratorVal, xs: &mut [u64]) {
 }
 
 fn take(t: &TableVal, rows: Vec<u64>) -> Result<Value, RuntimeError> {
-    let batch = take_record_batch(&t.batch, &UInt64Array::from(rows))
+    let batch = take_record_batch(t.batch()?, &UInt64Array::from(rows))
         .map_err(|e| RuntimeError::new(format!("taking rows: {e}")))?;
-    Ok(Value::Table(Arc::new(TableVal {
-        schema: t.schema.clone(),
+    Ok(Value::Table(Arc::new(TableVal::new(
+        t.schema.clone(),
         batch,
-    })))
+    ))))
 }
 
 fn split_pair(
@@ -497,7 +499,7 @@ impl FeaturesVal {
         categorical: Vec<String>,
     ) -> Result<Self, RuntimeError> {
         let what = "Features.fit";
-        column(&t.batch, &target, what)?;
+        column(t.batch()?, &target, what)?;
         let mut seen = BTreeSet::new();
         for name in numeric.iter().chain(&categorical) {
             if *name == target {
@@ -515,14 +517,14 @@ impl FeaturesVal {
         let numeric = numeric
             .into_iter()
             .map(|n| {
-                let xs = numbers(&column(&t.batch, &n, what)?, &n)?;
+                let xs = numbers(&column(t.batch()?, &n, what)?, &n)?;
                 Ok((n, fit_scaler(&xs)?))
             })
             .collect::<Result<_, RuntimeError>>()?;
         let categorical = categorical
             .into_iter()
             .map(|n| {
-                let col = column(&t.batch, &n, what)?;
+                let col = column(t.batch()?, &n, what)?;
                 let values = labels_of(&col)?;
                 Ok((n, sorted_labels(values.iter())))
             })
@@ -540,14 +542,14 @@ impl FeaturesVal {
         let (rows, width) = (t.rows(), self.width());
         let mut out = vec![0f32; rows * width];
         for (j, (name, s)) in self.numeric.iter().enumerate() {
-            let xs = numbers(&column(&t.batch, name, "Features.transform")?, name)?;
+            let xs = numbers(&column(t.batch()?, name, "Features.transform")?, name)?;
             for (r, x) in xs.iter().enumerate() {
                 out[r * width + j] = s.apply(*x) as f32;
             }
         }
         let mut base = self.numeric.len();
         for (name, classes) in &self.categorical {
-            let values = labels_of(&column(&t.batch, name, "Features.transform")?)?;
+            let values = labels_of(&column(t.batch()?, name, "Features.transform")?)?;
             let at: HashMap<&String, usize> =
                 classes.iter().enumerate().map(|(i, c)| (c, i)).collect();
             for (r, v) in values.iter().enumerate() {
@@ -590,21 +592,21 @@ fn row_of(m: &crate::sparse::SparseVal, r: usize) -> impl Iterator<Item = (usize
     (m.indptr[r]..m.indptr[r + 1]).map(move |p| (m.indices[p] as usize, f64::from(m.data[p])))
 }
 
-/// The mean multinomial log loss plus `|W|^2 / (2 c n)` and its gradient. `theta` is the weights feature by feature
+/// The mean multinomial log loss plus `|W|^2 / (2 c n)` and its gradient, in plain numbers so that both the
+/// objective kernel and the fit kernel run the same arithmetic. `theta` is the weights feature by feature
 /// (`features * classes`), then the `classes` intercepts, which are not penalized.
-fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
-    let x = want_sparse(&args[0])?;
-    let y: Vec<i64> = want_vec(&args[1])?
-        .iter()
-        .map(want_i64)
-        .collect::<Result<_, _>>()?;
-    let theta = want_floats(&args[2])?;
-    let k = want_count(&args[3], "the number of classes")?;
-    let c = want_f64(&args[4])?;
+fn objective_f64(
+    x: &crate::sparse::SparseVal,
+    y: &[i64],
+    theta: &[f64],
+    k: usize,
+    c: f64,
+    what: &str,
+) -> Result<(f64, Vec<f64>), RuntimeError> {
     let (n, f) = (x.rows, x.cols);
     if y.len() != n || theta.len() != f * k + k {
         return err(format!(
-            "logistic_objective: {} labels and {} parameters for {n} rows, {f} features and {k} classes; it needs {n} and {}",
+            "{what}: {} labels and {} parameters for {n} rows, {f} features and {k} classes; it needs {n} and {}",
             y.len(),
             theta.len(),
             f * k + k
@@ -617,12 +619,12 @@ fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
     for (r, &t) in y.iter().enumerate() {
         if t < 0 || t as usize >= k {
             return err(format!(
-                "logistic_objective: the label of row {r} is {t}; it is from 0 to {}",
+                "{what}: the label of row {r} is {t}; it is from 0 to {}",
                 k - 1
             ));
         }
         z.copy_from_slice(&theta[f * k..]);
-        for (j, v) in row_of(&x, r) {
+        for (j, v) in row_of(x, r) {
             for (cl, zc) in z.iter_mut().enumerate() {
                 *zc += v * theta[j * k + cl];
             }
@@ -636,7 +638,7 @@ fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
             }
             let d = (p - if cl == t as usize { 1.0 } else { 0.0 }) / nf;
             grad[f * k + cl] += d;
-            for (j, v) in row_of(&x, r) {
+            for (j, v) in row_of(x, r) {
                 grad[j * k + cl] += v * d;
             }
         }
@@ -646,7 +648,21 @@ fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
         grad[i] += theta[i] / (c * nf);
         penalty += theta[i] * theta[i];
     }
-    Ok(objective_value(loss / nf + penalty / (2.0 * c * nf), grad))
+    Ok((loss / nf + penalty / (2.0 * c * nf), grad))
+}
+
+/// The mean multinomial log loss plus `|W|^2 / (2 c n)` and its gradient.
+fn logistic_objective(args: &[Value]) -> Result<Value, RuntimeError> {
+    let x = want_sparse(&args[0])?;
+    let y: Vec<i64> = want_vec(&args[1])?
+        .iter()
+        .map(want_i64)
+        .collect::<Result<_, _>>()?;
+    let theta = want_floats(&args[2])?;
+    let k = want_count(&args[3], "the number of classes")?;
+    let c = want_f64(&args[4])?;
+    let (loss, grad) = objective_f64(&x, &y, &theta, k, c, "logistic_objective")?;
+    Ok(objective_value(loss, grad))
 }
 
 /// `|w|^2 / 2 + c * sum of max(0, 1 - y (w x + b))^2` and its gradient, for `y` in {-1, 1}. `w` ends with the intercept,
@@ -754,30 +770,19 @@ fn lda_e_step(args: &[Value]) -> Result<Value, RuntimeError> {
     Ok(pair(floats(shares), floats(stats)))
 }
 
+/// Dot product in the order of `learn.optimize.dot`: part by part, starting from zero.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    let mut s = 0.0;
+    for (i, &v) in a.iter().enumerate() {
+        s += v * b[i];
+    }
+    s
 }
 
-/// The search direction of L-BFGS (the two-loop recursion of Nocedal) for the gradient `g` and the last corrections
-/// `s` (steps) and `y` (changes of the gradient), oldest first. With no correction it is minus the gradient scaled to at
-/// most 1 per coordinate, the first step of scipy's L-BFGS.
-fn lbfgs_direction(args: &[Value]) -> Result<Value, RuntimeError> {
-    let g = want_floats(&args[0])?;
-    let ss: Vec<Vec<f64>> = want_vec(&args[1])?
-        .iter()
-        .map(want_floats)
-        .collect::<Result<_, _>>()?;
-    let ys: Vec<Vec<f64>> = want_vec(&args[2])?
-        .iter()
-        .map(want_floats)
-        .collect::<Result<_, _>>()?;
-    if ss.len() != ys.len() || ss.iter().chain(&ys).any(|v| v.len() != g.len()) {
-        return err(
-            "lbfgs_direction: the steps and the gradient changes must be as many, each as long as the gradient",
-        );
-    }
+/// The two-loop recursion of Nocedal in plain numbers, shared with the fit kernel.
+fn lbfgs_direction_f64(g: &[f64], ss: &[Vec<f64>], ys: &[Vec<f64>]) -> Vec<f64> {
     let h = ss.len();
-    let mut q = g.clone();
+    let mut q = g.to_vec();
     let mut alphas = vec![0f64; h];
     for i in (0..h).rev() {
         let a = dot(&ss[i], &q) / dot(&ys[i], &ss[i]);
@@ -800,7 +805,128 @@ fn lbfgs_direction(args: &[Value]) -> Result<Value, RuntimeError> {
             *qj += (alphas[i] - b) * sj;
         }
     }
-    Ok(floats(q.into_iter().map(|v| -v).collect()))
+    q.into_iter().map(|v| -v).collect()
+}
+
+/// The search direction of L-BFGS (the two-loop recursion of Nocedal) for the gradient `g` and the last corrections
+/// `s` (steps) and `y` (changes of the gradient), oldest first. With no correction it is minus the gradient scaled to at
+/// most 1 per coordinate, the first step of scipy's L-BFGS.
+fn lbfgs_direction(args: &[Value]) -> Result<Value, RuntimeError> {
+    let g = want_floats(&args[0])?;
+    let ss: Vec<Vec<f64>> = want_vec(&args[1])?
+        .iter()
+        .map(want_floats)
+        .collect::<Result<_, _>>()?;
+    let ys: Vec<Vec<f64>> = want_vec(&args[2])?
+        .iter()
+        .map(want_floats)
+        .collect::<Result<_, _>>()?;
+    if ss.len() != ys.len() || ss.iter().chain(&ys).any(|v| v.len() != g.len()) {
+        return err(
+            "lbfgs_direction: the steps and the gradient changes must be as many, each as long as the gradient",
+        );
+    }
+    Ok(floats(lbfgs_direction_f64(&g, &ss, &ys)))
+}
+
+// ---- the whole linear head fit (#582) ----------------------------------------------------------------------------
+
+/// `a + k b`, in the order of `learn.optimize.axpy`.
+fn axpy(a: &[f64], k: f64, b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(v, w)| v + k * w).collect()
+}
+
+/// The largest part of a gradient, in the order of `learn.optimize.largest`: it starts at zero.
+fn largest(g: &[f64]) -> f64 {
+    let mut m: f64 = 0.0;
+    for &v in g {
+        m = m.max(v.abs());
+    }
+    m
+}
+
+/// Fits a multinomial logistic head with the L-BFGS of `learn.optimize.minimize`, entirely in native code. `theta`
+/// (the result) has the layout of `std.ml.logistic_objective`: `features * classes` weights, then `classes` intercepts.
+/// The arithmetic is the interpreted path moved into Rust, so delegating `learn.linear.fit_logistic` to it does not
+/// change the numbers.
+fn fit_logistic(args: &[Value]) -> Result<Value, RuntimeError> {
+    let x = want_sparse(&args[0])?;
+    let y: Vec<i64> = want_vec(&args[1])?
+        .iter()
+        .map(want_i64)
+        .collect::<Result<_, _>>()?;
+    let k = want_count(&args[2], "the number of classes")?;
+    let c = want_f64(&args[3])?;
+    if !c.is_finite() || c <= 0.0 {
+        return err(format!(
+            "fit_logistic: c is {c}; it must be finite and above 0"
+        ));
+    }
+    let iterations = match &args[4] {
+        Value::Int(it) if *it >= 0 => *it as usize,
+        other => err(format!(
+            "fit_logistic: iterations is {other}; it must be an Int of at least 0"
+        ))?,
+    };
+    if y.len() != x.rows {
+        return err(format!(
+            "fit_logistic: {} labels for {} rows; they must be as many",
+            y.len(),
+            x.rows
+        ));
+    }
+
+    let mut theta = vec![0f64; x.cols * k + k];
+    let (mut fx, mut g) = objective_f64(&x, &y, &theta, k, c, "fit_logistic")?;
+    let stop = 1.0e-6 * largest(&g).max(1.0);
+    let mut ss: Vec<Vec<f64>> = Vec::new();
+    let mut ys: Vec<Vec<f64>> = Vec::new();
+    for _ in 0..iterations {
+        if largest(&g) < stop {
+            break;
+        }
+        let mut dir = lbfgs_direction_f64(&g, &ss, &ys);
+        let mut slope = dot(&g, &dir);
+        if slope >= 0.0 {
+            dir = g.iter().map(|v| -v).collect();
+            slope = dot(&g, &dir);
+            ss.clear();
+            ys.clear();
+        }
+        let mut step = 1.0f64;
+        let mut next = axpy(&theta, step, &dir);
+        let (mut fn_, mut gn) = objective_f64(&x, &y, &next, k, c, "fit_logistic")?;
+        let mut tries = 0;
+        while fn_ > fx + 1.0e-4 * step * slope && tries < 40 {
+            step /= 2.0;
+            next = axpy(&theta, step, &dir);
+            let (a, b) = objective_f64(&x, &y, &next, k, c, "fit_logistic")?;
+            fn_ = a;
+            gn = b;
+            tries += 1;
+        }
+        if fn_ > fx + 1.0e-4 * step * slope {
+            break;
+        }
+        let s = axpy(&next, -1.0, &theta);
+        let yv = axpy(&gn, -1.0, &g);
+        if dot(&s, &yv) > 1.0e-12 {
+            ss.push(s);
+            ys.push(yv);
+            if ss.len() > 10 {
+                ss.remove(0);
+                ys.remove(0);
+            }
+        }
+        theta = next;
+        let moved = (fx - fn_) / fx.abs().max(fn_.abs()).max(1.0);
+        fx = fn_;
+        g = gn;
+        if moved <= 2.2e-9 {
+            break;
+        }
+    }
+    Ok(floats(theta))
 }
 
 // ---- random forests (#409) ---------------------------------------------------------------------------------------
@@ -1032,16 +1158,682 @@ fn grow_forest(args: &[Value]) -> Result<Value, RuntimeError> {
     ))
 }
 
-pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+/// MT19937 compatível com `numpy.random.RandomState(seed)` (usado pelo `KMeans(random_state=42)`
+/// do scikit-learn para k-means++). Reproduzir a sequência exata permite paridade de `best_k`.
+struct Mt19937 {
+    mt: [u32; 624],
+    idx: usize,
+}
+
+impl Mt19937 {
+    fn new(seed: u32) -> Self {
+        let mut s = Self {
+            mt: [0; 624],
+            idx: 624,
+        };
+        s.mt[0] = seed;
+        for i in 1..624 {
+            s.mt[i] = 1812433253u32
+                .wrapping_mul(s.mt[i - 1] ^ (s.mt[i - 1] >> 30))
+                .wrapping_add(i as u32);
+        }
+        s
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        if self.idx >= 624 {
+            for i in 0..624 {
+                let y = (self.mt[i] & 0x8000_0000) | (self.mt[(i + 1) % 624] & 0x7FFF_FFFF);
+                self.mt[i] =
+                    self.mt[(i + 397) % 624] ^ (y >> 1) ^ if y & 1 != 0 { 0x9908_B0DF } else { 0 };
+            }
+            self.idx = 0;
+        }
+        let mut y = self.mt[self.idx];
+        self.idx += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9D2C_5680;
+        y ^= (y << 15) & 0xEFC6_0000;
+        y ^= y >> 18;
+        y
+    }
+
+    /// `RandomState.random_sample()`: 53 bits de precisão.
+    fn random_sample(&mut self) -> f64 {
+        let a = (self.next_u32() >> 5) as u64;
+        let b = (self.next_u32() >> 6) as u64;
+        ((a << 26) | b) as f64 / ((1u64 << 53) as f64)
+    }
+}
+
+/// Transpõe uma matriz `[rows, cols]` row-major para `[cols, rows]` (col-major).
+fn transpose(p: &[f64], rows: usize, cols: usize) -> Vec<f64> {
+    let mut t = vec![0.0_f64; rows * cols];
+    for c in 0..cols {
+        for r in 0..rows {
+            t[c * rows + r] = p[r * cols + c];
+        }
+    }
+    t
+}
+
+/// Pairwise Euclidean distances of an `[N, D]` flat row-major matrix via GEMM com `p` transposta
+/// (`||x_i - x_j||² = ||x_i||² + ||x_j||² - 2 x_i·x_j`, o mesmo caminho do sklearn).
+pub(crate) fn pairwise_euclidean(p: &[f64], n: usize, d: usize) -> Vec<f64> {
+    let mut norm2 = vec![0.0_f64; n];
+    for i in 0..n {
+        norm2[i] = p[i * d..(i + 1) * d].iter().map(|v| v * v).sum::<f64>();
+    }
+    let pt = transpose(p, n, d);
+    let mut dist = vec![0.0_f64; n * n];
+    const B: usize = 128;
+    for jb in (0..n).step_by(B) {
+        let j_end = (jb + B).min(n);
+        let width = j_end - jb;
+        for i in 0..n {
+            let mut dot = vec![0.0_f64; width];
+            for k in 0..d {
+                let a = p[i * d + k];
+                let col = &pt[k * n + jb..k * n + j_end];
+                for j in 0..width {
+                    dot[j] += a * col[j];
+                }
+            }
+            for j in 0..width {
+                let sq = (norm2[i] + norm2[jb + j] - 2.0 * dot[j]).max(0.0);
+                dist[i * n + jb + j] = sq.sqrt();
+            }
+        }
+    }
+    dist
+}
+
+/// Lloyd's k-means with k-means++ seeding (`n_init` restarts, deterministic `seed`).
+#[allow(clippy::needless_range_loop)]
+fn kmeans(args: &[Value]) -> Result<Value, RuntimeError> {
+    if !(2..=4).contains(&args.len()) {
+        return err("std.ml.kmeans: expected 2 to 4 argument(s)");
+    }
+    let Value::Tensor(x) = &args[0] else {
+        return err("std.ml.kmeans: argument 1 must be a Tensor");
+    };
+    if x.shape.len() != 2 {
+        return err("std.ml.kmeans: x must be rank 2 [N, D]");
+    }
+    let (n, d) = (x.shape[0], x.shape[1]);
+    let k = match args[1] {
+        Value::Int(i) if i > 0 => i as usize,
+        _ => return err("std.ml.kmeans: k must be a positive Int"),
+    };
+    if k > n {
+        return err(format!("std.ml.kmeans: k={k} is larger than n={n}"));
+    }
+    let seed = match args.get(2) {
+        Some(Value::Int(i)) => *i as u64,
+        None => 42,
+        Some(_) => return err("std.ml.kmeans: seed must be an Int"),
+    };
+    let n_init = match args.get(3) {
+        Some(Value::Int(i)) if *i > 0 => *i as usize,
+        None => 1,
+        Some(_) => return err("std.ml.kmeans: n_init must be a positive Int"),
+    };
+    let p = x.to_f64_vec();
+    let mut rng = Mt19937::new(seed as u32);
+    let mut best_inertia = f64::INFINITY;
+    let mut best_labels = vec![0_i64; n];
+    let mut best_centers = vec![0.0_f64; k * d];
+
+    for _ in 0..n_init {
+        // k-means++ seeding, mesma sequência de `np.random.RandomState(seed).choice(..., p=...)`.
+        let mut centers = vec![0.0_f64; k * d];
+        let first = ((rng.random_sample() * n as f64).floor() as usize).min(n - 1);
+        centers[..d].copy_from_slice(&p[first * d..(first + 1) * d]);
+        let mut closest = vec![f64::INFINITY; n];
+        for c in 1..k {
+            for i in 0..n {
+                let base = c * d;
+                let mut acc = 0.0_f64;
+                for j in 0..d {
+                    let diff = p[i * d + j] - centers[base + j];
+                    acc += diff * diff;
+                }
+                if acc < closest[i] {
+                    closest[i] = acc;
+                }
+            }
+            let sum: f64 = closest.iter().sum();
+            let pick = if sum > 0.0 {
+                let r = rng.random_sample();
+                let mut cdf = 0.0_f64;
+                let mut chosen = n - 1;
+                for i in 0..n {
+                    cdf += closest[i] / sum;
+                    if i + 1 == n {
+                        cdf = 1.0;
+                    }
+                    if cdf >= r {
+                        chosen = i;
+                        break;
+                    }
+                }
+                chosen
+            } else {
+                ((rng.random_sample() * n as f64).floor() as usize).min(n - 1)
+            };
+            centers[c * d..(c + 1) * d].copy_from_slice(&p[pick * d..(pick + 1) * d]);
+        }
+
+        let mut labels = vec![0_i64; n];
+        let mut x_norm = vec![0.0_f64; n];
+        for i in 0..n {
+            x_norm[i] = p[i * d..(i + 1) * d].iter().map(|v| v * v).sum::<f64>();
+        }
+        for _ in 0..300 {
+            let ct = transpose(&centers, k, d);
+            let c_norm: Vec<f64> = (0..k)
+                .map(|c| {
+                    centers[c * d..(c + 1) * d]
+                        .iter()
+                        .map(|v| v * v)
+                        .sum::<f64>()
+                })
+                .collect();
+            let mut dots = vec![0.0_f64; n * k];
+            for i in 0..n {
+                let out = &mut dots[i * k..(i + 1) * k];
+                for j in 0..d {
+                    let a = p[i * d + j];
+                    let col = &ct[j * k..(j + 1) * k];
+                    for c in 0..k {
+                        out[c] += a * col[c];
+                    }
+                }
+            }
+            let mut changed = false;
+            for i in 0..n {
+                let mut best = 0usize;
+                let mut best_d = f64::INFINITY;
+                for c in 0..k {
+                    let sq = (x_norm[i] + c_norm[c] - 2.0 * dots[i * k + c]).max(0.0);
+                    if sq < best_d {
+                        best_d = sq;
+                        best = c;
+                    }
+                }
+                if labels[i] != best as i64 {
+                    labels[i] = best as i64;
+                    changed = true;
+                }
+            }
+            let mut sums = vec![0.0_f64; k * d];
+            let mut counts = vec![0usize; k];
+            for i in 0..n {
+                let c = labels[i] as usize;
+                counts[c] += 1;
+                for j in 0..d {
+                    sums[c * d + j] += p[i * d + j];
+                }
+            }
+            let mut shift = 0.0_f64;
+            for c in 0..k {
+                if counts[c] > 0 {
+                    let inv = 1.0 / counts[c] as f64;
+                    for j in 0..d {
+                        let next = sums[c * d + j] * inv;
+                        let diff = next - centers[c * d + j];
+                        shift += diff * diff;
+                        centers[c * d + j] = next;
+                    }
+                }
+            }
+            if shift <= 1e-8 || !changed {
+                break;
+            }
+        }
+        let mut inertia = 0.0_f64;
+        for i in 0..n {
+            let c = labels[i] as usize;
+            for j in 0..d {
+                let diff = p[i * d + j] - centers[c * d + j];
+                inertia += diff * diff;
+            }
+        }
+        if inertia < best_inertia {
+            best_inertia = inertia;
+            best_labels = labels;
+            best_centers = centers;
+        }
+    }
+    Ok(Value::Tuple(Arc::new(vec![
+        Value::Tensor(Arc::new(TensorVal::from_i64(vec![n], best_labels))),
+        Value::Tensor(Arc::new(TensorVal::from_f64(vec![k, d], best_centers))),
+        Value::Float(best_inertia),
+    ])))
+}
+
+/// Per-sample confidence proxy `1 - ||x_i - c[labels_i]|| / max_dist` (reference `KMeansWrapper.fit`).
+fn kmeans_probabilities(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 3 {
+        return err("std.ml.kmeans_probabilities: expected 3 argument(s)");
+    }
+    let (Value::Tensor(x), Value::Tensor(centers), Value::Tensor(labels)) =
+        (&args[0], &args[1], &args[2])
+    else {
+        return err("std.ml.kmeans_probabilities: all arguments must be Tensors");
+    };
+    if x.shape.len() != 2 || centers.shape.len() != 2 {
+        return err("std.ml.kmeans_probabilities: x and centers must be rank 2");
+    }
+    let (n, d) = (x.shape[0], x.shape[1]);
+    let k = centers.shape[0];
+    if centers.shape[1] != d || labels.len() != n {
+        return err("std.ml.kmeans_probabilities: incompatible shapes");
+    }
+    let p = x.to_f64_vec();
+    let c = centers.to_f64_vec();
+    let l = labels.to_f64_vec();
+    let mut dists = vec![0.0_f64; n];
+    let mut max_dist = 0.0_f64;
+    for i in 0..n {
+        let ci = l[i] as usize;
+        if ci >= k {
+            return err("std.ml.kmeans_probabilities: label outside centers");
+        }
+        let mut sum = 0.0_f64;
+        for j in 0..d {
+            let diff = p[i * d + j] - c[ci * d + j];
+            sum += diff * diff;
+        }
+        let v = sum.sqrt();
+        dists[i] = v;
+        if v > max_dist {
+            max_dist = v;
+        }
+    }
+    let denom = if max_dist > 0.0 { max_dist } else { 1.0 };
+    Ok(Value::f64_vec(
+        dists.into_iter().map(|v| 1.0 - v / denom).collect(),
+    ))
+}
+
+/// Mean silhouette coefficient over a precomputed `[N, N]` distance matrix (sklearn semantics).
+fn silhouette_precomputed(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.silhouette_precomputed: expected 2 argument(s)");
+    }
+    let (Value::Tensor(dmat), Value::Tensor(lbl)) = (&args[0], &args[1]) else {
+        return err("std.ml.silhouette_precomputed: both arguments must be Tensors");
+    };
+    if dmat.shape.len() != 2 || dmat.shape[0] != dmat.shape[1] {
+        return err("std.ml.silhouette_precomputed: distances must be a square [N, N] Tensor");
+    }
+    let n = dmat.shape[0];
+    if lbl.len() != n {
+        return err(format!(
+            "std.ml.silhouette_precomputed: labels has {} element(s) but distances has {n} row(s)",
+            lbl.len()
+        ));
+    }
+    let labels: Vec<i64> = lbl.to_f64_vec().into_iter().map(|v| v as i64).collect();
+    let mut counts: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for &l in &labels {
+        *counts.entry(l).or_insert(0) += 1;
+    }
+    if counts.len() <= 1 || counts.len() >= n {
+        return Ok(Value::Float(-1.0));
+    }
+    let dist = dmat.to_f64_vec();
+    let mut total = 0.0_f64;
+    for i in 0..n {
+        let mut within_sum = 0.0_f64;
+        let mut within_n = 0usize;
+        let mut between: std::collections::BTreeMap<i64, (f64, usize)> =
+            std::collections::BTreeMap::new();
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let dv = dist[i * n + j];
+            if labels[j] == labels[i] {
+                within_sum += dv;
+                within_n += 1;
+            } else {
+                let e = between.entry(labels[j]).or_insert((0.0, 0));
+                e.0 += dv;
+                e.1 += 1;
+            }
+        }
+        let a = if within_n > 0 {
+            within_sum / within_n as f64
+        } else {
+            0.0
+        };
+        let b = between
+            .values()
+            .map(|(sum, cnt)| sum / *cnt as f64)
+            .fold(f64::INFINITY, f64::min);
+        let denom = a.max(b);
+        total += if denom > 0.0 { (b - a) / denom } else { 0.0 };
+    }
+    Ok(Value::Float(total / n as f64))
+}
+
+/// Mean silhouette coefficient over Euclidean distances (sklearn semantics).
+fn silhouette_score(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.silhouette_score: expected 2 argument(s)");
+    }
+    let Value::Tensor(x) = &args[0] else {
+        return err("std.ml.silhouette_score: argument 1 must be a Tensor");
+    };
+    if x.shape.len() != 2 {
+        return err("std.ml.silhouette_score: x must be rank 2 [N, D]");
+    }
+    let (n, d) = (x.shape[0], x.shape[1]);
+    let p = x.to_f64_vec();
+    let dist = pairwise_euclidean(&p, n, d);
+    silhouette_precomputed(&[
+        Value::Tensor(Arc::new(TensorVal::from_f64(vec![n, n], dist))),
+        args[1].clone(),
+    ])
+}
+
+/// Maximum Marginal Relevance over cosine similarities: greedily picks `top_k` document
+/// indices balancing relevance to `query` against redundancy with already picked documents.
+/// `lambda` in `[0, 1]` weights relevance (`1` = pure relevance, `0` = pure diversity).
+fn mmr(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 4 {
+        return err("std.ml.mmr: expected 4 argument(s)");
+    }
+    let Value::Tensor(docs) = &args[0] else {
+        return err("std.ml.mmr: argument 1 must be a Tensor");
+    };
+    let Value::Tensor(query) = &args[1] else {
+        return err("std.ml.mmr: argument 2 must be a Tensor");
+    };
+    let lambda = want_f64(&args[2])?;
+    if !(0.0..=1.0).contains(&lambda) {
+        return err("std.ml.mmr: lambda must be between 0 and 1");
+    }
+    let top_k = want_i64(&args[3])?;
+    if top_k < 0 {
+        return err("std.ml.mmr: top_k must be non-negative");
+    }
+    if docs.shape.len() != 2 || query.shape.len() != 1 {
+        return err("std.ml.mmr: docs must be [N, D] and query [D]");
+    }
+    let (n, d) = (docs.shape[0], docs.shape[1]);
+    if query.shape[0] != d {
+        return err("std.ml.mmr: query dimension must match docs");
+    }
+    let x = docs.to_f64_vec();
+    let q = query.to_f64_vec();
+    let norm = |v: &[f64]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let qn = norm(&q);
+    let mut rel = vec![0.0_f64; n];
+    let mut doc_norms = vec![0.0_f64; n];
+    for i in 0..n {
+        let row = &x[i * d..(i + 1) * d];
+        let dn = norm(row);
+        doc_norms[i] = dn;
+        if dn > 0.0 && qn > 0.0 {
+            let dot: f64 = row.iter().zip(q.iter()).map(|(a, b)| a * b).sum();
+            rel[i] = dot / (dn * qn);
+        }
+    }
+    let cos = |i: usize, j: usize| -> f64 {
+        if doc_norms[i] == 0.0 || doc_norms[j] == 0.0 {
+            return 0.0;
+        }
+        let a = &x[i * d..(i + 1) * d];
+        let b = &x[j * d..(j + 1) * d];
+        let dot: f64 = a.iter().zip(b.iter()).map(|(u, v)| u * v).sum();
+        dot / (doc_norms[i] * doc_norms[j])
+    };
+    let mut selected: Vec<usize> = Vec::new();
+    let mut taken = vec![false; n];
+    let count = (top_k as usize).min(n);
+    for _ in 0..count {
+        let mut best: Option<(usize, f64)> = None;
+        for i in 0..n {
+            if taken[i] {
+                continue;
+            }
+            let red = selected.iter().map(|&j| cos(i, j)).fold(0.0_f64, f64::max);
+            let score = lambda * rel[i] - (1.0 - lambda) * red;
+            if best.is_none_or(|(_, s)| score > s) {
+                best = Some((i, score));
+            }
+        }
+        let Some((i, _)) = best else { break };
+        taken[i] = true;
+        selected.push(i);
+    }
+    Ok(Value::vec(
+        selected.into_iter().map(|i| Value::Int(i as i64)).collect(),
+    ))
+}
+
+/// Regularized incomplete beta `I_x(a, b)` via the continued fraction of the incomplete
+/// beta function (Lentz's method), used for the Student-t two-sided p-value.
+fn betainc(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    // Lanczos log-gamma (g=7, 9 coefficients), stable for a, b > 0 without nightly float_gamma.
+    let ln = |v: f64| -> f64 {
+        const G: f64 = 7.0;
+        const C: [f64; 9] = [
+            0.999_999_999_999_809_9,
+            676.5203681218851,
+            -1259.1392167224028,
+            771.323_428_777_653_1,
+            -176.615_029_162_140_6,
+            12.507343278686905,
+            -0.13857109526572012,
+            9.984_369_578_019_572e-6,
+            1.5056327351493116e-7,
+        ];
+        let z = v - 1.0;
+        let mut x = C[0];
+        for (i, c) in C.iter().enumerate().skip(1) {
+            x += c / (z + i as f64);
+        }
+        let t = z + G + 0.5;
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + x.ln()
+    };
+    let front = (ln(a + b) - ln(a) - ln(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        front * betacf(a, b, x) / a
+    } else {
+        1.0 - front * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const EPS: f64 = 3e-12;
+    const FPMIN: f64 = 1e-300;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..300 {
+        let m2 = 2 * m;
+        let aa = m as f64 * (b - m as f64) * x / ((qam + m2 as f64) * (a + m2 as f64));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + m as f64) * (qab + m as f64) * x / ((a + m2 as f64) * (qap + m2 as f64));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// Welch's two-sample t-test: returns `(t_statistic, two_sided_p_value)`.
+fn ttest_ind(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.ttest_ind: expected 2 argument(s)");
+    }
+    let mut groups = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        let Value::Tensor(t) = arg else {
+            return err(format!(
+                "std.ml.ttest_ind: argument {} must be a Tensor",
+                i + 1
+            ));
+        };
+        if t.shape.len() != 1 || t.shape[0] < 2 {
+            return err(
+                "std.ml.ttest_ind: each sample must be a rank-1 Tensor with at least 2 values",
+            );
+        }
+        groups.push(t.to_f64_vec());
+    }
+    let stats = |v: &[f64]| -> (f64, f64, usize) {
+        let n = v.len();
+        let mean = v.iter().sum::<f64>() / n as f64;
+        let var = v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        (mean, var, n)
+    };
+    let (m1, v1, n1) = stats(&groups[0]);
+    let (m2, v2, n2) = stats(&groups[1]);
+    let s1 = v1 / n1 as f64;
+    let s2 = v2 / n2 as f64;
+    let se = (s1 + s2).sqrt();
+    let (t, p) = if se == 0.0 {
+        if m1 == m2 {
+            (0.0, 1.0)
+        } else if m1 > m2 {
+            (f64::INFINITY, 0.0)
+        } else {
+            (f64::NEG_INFINITY, 0.0)
+        }
+    } else {
+        let t = (m1 - m2) / se;
+        let denom = s1.powi(2) / (n1 - 1) as f64 + s2.powi(2) / (n2 - 1) as f64;
+        let df = if denom == 0.0 {
+            (n1 + n2 - 2) as f64
+        } else {
+            (s1 + s2).powi(2) / denom
+        };
+        let p = betainc(df / 2.0, 0.5, df / (df + t * t));
+        (t, p.clamp(0.0, 1.0))
+    };
+    Ok(Value::Tuple(Arc::new(vec![
+        Value::Float(t),
+        Value::Float(p),
+    ])))
+}
+
+/// Weighted medoid over an `[N, D]` point tensor: argmin_i sum_j w[j] * ||p[i] - p[j]||.
+/// Fused O(N^2 D) kernel with O(N) scratch (no `[N, N]` distance matrix).
+fn medoid(args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return err("std.ml.medoid: expected 2 argument(s)");
+    }
+    let Value::Tensor(points) = &args[0] else {
+        return err("std.ml.medoid: argument 1 must be a Tensor");
+    };
+    let Value::Tensor(weights) = &args[1] else {
+        return err("std.ml.medoid: argument 2 must be a Tensor");
+    };
+    if points.shape.len() != 2 {
+        return err("std.ml.medoid: points must be rank 2 [N, D]");
+    }
+    let (n, d) = (points.shape[0], points.shape[1]);
+    if weights.len() != n {
+        return err(format!(
+            "std.ml.medoid: weights has {} element(s) but points has {n} row(s)",
+            weights.len()
+        ));
+    }
+    let p = points.to_f64_vec();
+    let w = weights.to_f64_vec();
+    // dist(i, j) == dist(j, i): metade dos pares e dos `sqrt`, acumulando em ambos os lados.
+    let mut totals = vec![0.0_f64; n];
+    for i in 0..n {
+        let pi = i * d;
+        for j in i + 1..n {
+            let pj = j * d;
+            let mut sum = 0.0_f64;
+            for k in 0..d {
+                let diff = p[pi + k] - p[pj + k];
+                sum += diff * diff;
+            }
+            let dv = sum.sqrt();
+            totals[i] += dv * w[j];
+            totals[j] += dv * w[i];
+        }
+    }
+    let mut best = 0usize;
+    let mut best_total = f64::INFINITY;
+    for (i, &t) in totals.iter().enumerate() {
+        if t < best_total {
+            best_total = t;
+            best = i;
+        }
+    }
+    Ok(Value::f64_vec(p[best * d..(best + 1) * d].to_vec()))
+}
+
+#[allow(clippy::needless_return)]
+pub(crate) fn call(interp: &Interp, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     let f = name.strip_prefix("std::ml::").unwrap_or(name);
     match f {
+        "fit_logistic_sgd" | "fit_logistic_sgd_batches" | "predict_logistic_sgd" => {
+            return crate::sgd::call(interp, f, args);
+        }
+        "medoid" => medoid(args),
+        #[cfg(feature = "tables")]
+        "cfa_loadings" => crate::cfa::call(args),
+        #[cfg(not(feature = "tables"))]
+        "cfa_loadings" => err("std.ml.cfa_loadings needs the `tables` feature"),
+        "kmeans" => kmeans(args),
+        "kmeans_probabilities" => kmeans_probabilities(args),
+        "hdbscan" => crate::clustering::call(name, args),
+        "umap" => crate::clustering::call(name, args),
+        "mmr" => mmr(args),
+        "ttest_ind" => ttest_ind(args),
+        "silhouette_score" => silhouette_score(args),
+        "silhouette_precomputed" => silhouette_precomputed(args),
         "lbfgs_direction" => lbfgs_direction(args),
         "logistic_objective" => logistic_objective(args),
+        "fit_logistic" => fit_logistic(args),
         "squared_hinge_objective" => squared_hinge_objective(args),
         "lda_e_step" => lda_e_step(args),
         "grow_forest" => grow_forest(args),
         "split" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let share = test_size(&args[1], "split")?;
             let g = GeneratorVal::new(want_i64(&args[2])?);
             let mut order: Vec<u64> = (0..t.rows() as u64).collect();
@@ -1051,8 +1843,8 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
             split_pair(&t, train, order, "split")
         }
         "split_stratified" => {
-            let t = want_table(&args[0])?;
-            let col = column(&t.batch, &want_str(&args[1])?, "split_stratified")?;
+            let t = want_table(interp, &args[0])?;
+            let col = column(t.batch()?, &want_str(&args[1])?, "split_stratified")?;
             let share = test_size(&args[2], "split_stratified")?;
             let g = GeneratorVal::new(want_i64(&args[3])?);
             let values = labels_of(&col)?;
@@ -1075,7 +1867,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
             split_pair(&t, train, test, "split_stratified")
         }
         "split_by_time" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let share = test_size(&args[1], "split_by_time")?;
             let n = t.rows() as u64;
             let n_test = (share * n as f64).ceil() as u64;
@@ -1137,6 +1929,22 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         }
         "classification_report" => Ok(Value::str(counts(args, f)?.report())),
         "roc_auc" => roc_auc(args),
+        "log_loss" => {
+            let y = want_floats(&args[0])?;
+            let p = want_floats(&args[1])?;
+            same_length(y.len(), p.len(), "log_loss")?;
+            let n = y.len().max(1) as f64;
+            let loss: f64 = y
+                .iter()
+                .zip(&p)
+                .map(|(y, p)| {
+                    let q = p.clamp(1e-12, 1.0 - 1e-12);
+                    -(y * q.ln() + (1.0 - y) * (1.0 - q).ln())
+                })
+                .sum::<f64>()
+                / n;
+            Ok(Value::Float(loss))
+        }
         "Scaler::fit" => Ok(Value::Native(Native::Scaler(Arc::new(fit_scaler(
             &want_floats(&args[0])?,
         )?)))),
@@ -1150,7 +1958,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
             }))))
         }
         "Features::fit" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let fitted = FeaturesVal::fit(
                 &t,
                 want_str(&args[1])?,
@@ -1230,17 +2038,72 @@ pub(crate) fn encoder_method(
 }
 
 pub(crate) fn features_method(
+    interp: &Interp,
     f: &FeaturesVal,
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     match name {
         "transform" => Ok(Value::Tensor(Arc::new(
-            f.transform(&*want_table(&args[0])?)?,
+            f.transform(&*want_table(interp, &args[0])?)?,
         ))),
         "names" => Ok(texts(&f.names())),
         "width" => Ok(Value::Int(f.width() as i64)),
         "target" => Ok(Value::str(f.target.as_str())),
         _ => err(format!("Features has no method `{name}`")),
+    }
+}
+
+#[cfg(test)]
+mod mmr_stats_tests {
+    use super::*;
+
+    #[test]
+    fn mmr_balances_relevance_and_diversity() {
+        let docs = Value::Tensor(Arc::new(TensorVal::from_f64(
+            vec![3, 2],
+            vec![1.0, 0.0, 0.0, 1.0, 0.9, 0.1],
+        )));
+        let query = Value::Tensor(Arc::new(TensorVal::from_f64(vec![2], vec![1.0, 0.0])));
+        let out = mmr(&[docs, query, Value::Float(0.5), Value::Int(2)]).unwrap();
+        let Value::Vec(v) = out else {
+            panic!("expected List[Int]")
+        };
+        let got: Vec<i64> = v
+            .snapshot()
+            .iter()
+            .map(|x| match x {
+                Value::Int(i) => *i,
+                other => panic!("expected Int, found {}", other.type_name()),
+            })
+            .collect();
+        assert_eq!(got, vec![0, 1]);
+    }
+
+    #[test]
+    fn welch_ttest_separates_and_matches_equal_samples() {
+        let a = Value::Tensor(Arc::new(TensorVal::from_f64(
+            vec![4],
+            vec![1.0, 2.0, 3.0, 4.0],
+        )));
+        let b = Value::Tensor(Arc::new(TensorVal::from_f64(
+            vec![4],
+            vec![10.0, 11.0, 12.0, 13.0],
+        )));
+        let Value::Tuple(res) = ttest_ind(&[a.clone(), b]).unwrap() else {
+            panic!("expected (Float, Float)")
+        };
+        let f = |v: &Value| match v {
+            Value::Float(x) => *x,
+            other => panic!("expected Float, found {}", other.type_name()),
+        };
+        let (t, p) = (f(&res[0]), f(&res[1]));
+        assert!((t + 9.8596).abs() < 1e-3, "t={t}");
+        assert!(p > 0.0 && p < 1e-4, "p={p}");
+        let Value::Tuple(same) = ttest_ind(&[a.clone(), a]).unwrap() else {
+            panic!("expected (Float, Float)")
+        };
+        assert_eq!(f(&same[0]), 0.0);
+        assert_eq!(f(&same[1]), 1.0);
     }
 }

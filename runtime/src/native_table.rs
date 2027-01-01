@@ -165,6 +165,10 @@ fn result_ty(name: &str, defs: &[StructDef]) -> Result<Ty, RuntimeError> {
     Ok(match name {
         "#frame" => Ty::Frame,
         "#unit" => Ty::Unit,
+        "#int" => Ty::Prim(Prim::I64),
+        "#float" => Ty::Prim(Prim::F64),
+        "#int?" => Ty::Option(Box::new(Ty::Prim(Prim::I64))),
+        "#float?" => Ty::Option(Box::new(Ty::Prim(Prim::F64))),
         other => {
             let i: usize = other
                 .parse()
@@ -183,7 +187,7 @@ fn result_ty(name: &str, defs: &[StructDef]) -> Result<Ty, RuntimeError> {
 /// instead of formatting and sorting one string per cell. `frame_summary` and this function are
 /// compared by the differential tests.
 fn fast_summary(t: &TableVal) -> Json {
-    summarize(&t.batch)
+    summarize(t.batch().unwrap_or_else(|e| panic!("{e}")))
 }
 
 /// The distinct non-null cells of `col`, as the exact text `frame_summary` would put in `unique`,
@@ -294,7 +298,7 @@ fn distinct_texts(col: &arrow::array::ArrayRef, rows: usize) -> (usize, BTreeSet
     (nulls, unique)
 }
 
-fn summarize(batch: &RecordBatch) -> Json {
+pub(crate) fn summarize(batch: &RecordBatch) -> Json {
     let schema = batch.schema();
     let rows = batch.num_rows();
     let mut columns = Vec::with_capacity(schema.fields().len());
@@ -377,11 +381,11 @@ fn stream_summary<W: std::io::Write>(batch: &RecordBatch, w: &mut W) -> std::io:
 }
 
 /// Called by `std.frame.to_json` in native code. The interpreter writes the same pretty JSON.
-fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
+pub(crate) fn frame_to_json(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let file = std::fs::File::create(path)
         .map_err(|e| RuntimeError::new(format!("cannot write {path}: {e}")))?;
     let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
-    stream_summary(&t.batch, &mut writer)
+    stream_summary(t.batch()?, &mut writer)
         .map_err(|e| RuntimeError::new(format!("std.frame.to_json: {e}")))?;
     writer
         .flush()
@@ -410,7 +414,7 @@ fn native_group_by(
         .find(|d| d.name == *name)
         .map(|d| d.fields.as_slice())
         .ok_or_else(|| RuntimeError::new(format!("unknown type `{name}`")))?;
-    let batch = &t.batch;
+    let batch = t.batch()?;
     let key_name = keys
         .first()
         .ok_or_else(|| RuntimeError::new("`group_by` needs a key column"))?;
@@ -486,21 +490,28 @@ fn native_group_by(
                     let v = cast(&col, &DataType::Float64)
                         .map_err(|e| RuntimeError::new(format!("grouping: {e}")))?;
                     let v = v.as_any().downcast_ref::<Float64Array>().expect("dtype");
-                    let mut acc: Vec<Option<f64>> = vec![None; groups];
+                    let mut vals: Vec<Vec<f64>> = vec![Vec::new(); groups];
                     let mut n = vec![0u64; groups];
                     for (g, x) in group_of.iter().zip(v.iter()) {
                         let Some(x) = x else { continue };
                         n[*g] += 1;
-                        acc[*g] = Some(match (acc[*g], func) {
-                            (None, _) => x,
-                            (Some(a), "min") => a.min(x),
-                            (Some(a), "max") => a.max(x),
-                            (Some(a), _) => a + x,
-                        });
+                        vals[*g].push(x);
                     }
-                    let values = acc.iter().zip(&n).map(|(a, n)| match (a, func) {
-                        (Some(a), "mean") => Some(a / *n as f64),
-                        (a, _) => *a,
+                    let values = vals.iter().zip(&n).map(|(v, n)| {
+                        if v.is_empty() {
+                            None
+                        } else if func == "min" {
+                            Some(v.iter().copied().fold(f64::INFINITY, f64::min))
+                        } else if func == "max" {
+                            Some(v.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                        } else {
+                            let total = crate::accum::pairwise_sum(v);
+                            Some(if func == "mean" {
+                                total / *n as f64
+                            } else {
+                                total
+                            })
+                        }
                     });
                     Arc::new(Float64Array::from_iter(values))
                 } else {
@@ -531,10 +542,10 @@ fn native_group_by(
     let built =
         RecordBatch::try_from_iter(out).map_err(|e| RuntimeError::new(format!("grouping: {e}")))?;
     let conformed = crate::table::conform(&built, fields)?;
-    Ok(Value::Table(Arc::new(crate::value::TableVal {
-        schema: name.clone(),
-        batch: conformed,
-    })))
+    Ok(Value::Table(Arc::new(crate::value::TableVal::new(
+        name.clone(),
+        conformed,
+    ))))
 }
 
 /// Composite and non-text keys take the interpreter's shared `group_by` implementation.
@@ -673,12 +684,12 @@ fn eval_cexpr(e: &CExpr, t: &TableVal, row: usize) -> Result<Value, RuntimeError
         CExpr::Str(s) => Value::str(s.clone()),
         CExpr::Bool(b) => Value::Bool(*b),
         CExpr::Field(name) => {
-            let schema = t.batch.schema();
+            let schema = t.batch()?.schema();
             let field = schema
                 .field_with_name(name)
                 .map_err(|_| RuntimeError::new(format!("the table has no column `{name}`")))?;
             let i = schema.index_of(name).expect("field by name");
-            field_cell(field, t.batch.column(i), row)?
+            field_cell(field, t.batch()?.column(i), row)?
         }
         CExpr::Un(op, inner) => {
             let v = eval_cexpr(inner, t, row)?;
@@ -739,12 +750,12 @@ fn native_filter(t: &TableVal, ast: &CExpr) -> Result<Value, RuntimeError> {
         }
     }
     let mask = BooleanArray::from(keep);
-    let batch = filter_record_batch(&t.batch, &mask)
+    let batch = filter_record_batch(t.batch()?, &mask)
         .map_err(|e| RuntimeError::new(format!("filtering: {e}")))?;
-    Ok(Value::Table(Arc::new(TableVal {
-        schema: t.schema.clone(),
+    Ok(Value::Table(Arc::new(TableVal::new(
+        t.schema.clone(),
         batch,
-    })))
+    ))))
 }
 
 /// Native `with_column`: the same per-row closure evaluation, then the interpreter's column
@@ -776,7 +787,7 @@ fn native_with_column(
         cells.push(eval_cexpr(ast, t, row)?);
     }
     let added = build_column(ty, &cells)?;
-    let current = t.batch.schema();
+    let current = t.batch()?.schema();
     let mut columns = Vec::with_capacity(fields.len());
     for (field, _) in fields {
         if field == name {
@@ -785,15 +796,15 @@ fn native_with_column(
             let i = current
                 .index_of(field)
                 .map_err(|_| RuntimeError::new(format!("the table has no column `{field}`")))?;
-            columns.push(t.batch.column(i).clone());
+            columns.push(t.batch()?.column(i).clone());
         }
     }
     let batch = RecordBatch::try_new(schema_of(fields)?, columns)
         .map_err(|e| RuntimeError::new(format!("adding the column: {e}")))?;
-    Ok(Value::Table(Arc::new(TableVal {
-        schema: schema_name.clone(),
+    Ok(Value::Table(Arc::new(TableVal::new(
+        schema_name.clone(),
         batch,
-    })))
+    ))))
 }
 
 // ---- capabilities -----------------------------------------------------------------------------
@@ -1000,11 +1011,58 @@ pub unsafe extern "C" fn tv_nt_call(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tv_nt_i64(h: *const c_void) -> i64 {
     match unsafe { borrow(h) } {
+        Ok(Value::Enum(e)) if e.name == "Option" => match e.fields.first() {
+            Some(Value::Int(i)) => *i,
+            _ => 0,
+        },
         Ok(Value::Int(i)) => i,
         Ok(other) => {
             set_error(format!("expected an Int, found {}", other.type_name()));
             0
         }
+        Err(e) => {
+            set_error(e);
+            0
+        }
+    }
+}
+
+/// The floating-point result inside a handle, for reductions such as `std.table.mean`.
+///
+/// # Safety
+///
+/// `h` must be a live handle pointer returned by this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tv_nt_f64(h: *const c_void) -> f64 {
+    match unsafe { borrow(h) } {
+        Ok(Value::Enum(e)) if e.name == "Option" => match e.fields.first() {
+            Some(Value::Float(x)) => *x,
+            Some(Value::Int(i)) => *i as f64,
+            _ => f64::NAN,
+        },
+        Ok(Value::Float(x)) => x,
+        Ok(Value::Int(i)) => i as f64,
+        Ok(other) => {
+            set_error(format!("expected a Float, found {}", other.type_name()));
+            f64::NAN
+        }
+        Err(e) => {
+            set_error(e);
+            f64::NAN
+        }
+    }
+}
+
+/// Whether the handle holds a null scalar (`None`), for nullable reductions.
+///
+/// # Safety
+///
+/// `h` must be a live handle pointer returned by this module.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tv_nt_is_null(h: *const c_void) -> i32 {
+    match unsafe { borrow(h) } {
+        Ok(Value::Enum(e)) if e.name == "Option" && e.variant == "None" => 1,
+        Ok(_) => 0,
         Err(e) => {
             set_error(e);
             0

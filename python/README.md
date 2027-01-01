@@ -47,7 +47,7 @@ prog.call("best", pa.table({"id": [1, 2], "score": pa.array([1.0, 2.0], pa.float
 | Interface | Telvax type | Python side | Cost |
 |---|---|---|---|
 | Arrow PyCapsule (`__arrow_c_array__`, `__arrow_c_stream__`) | `Tensor`, `Table` | PyArrow, Polars, pandas (via Arrow) | zero-copy |
-| DLPack (`__dlpack__`, `telvax.from_dlpack`) | `Tensor` | NumPy, PyTorch, JAX (no NumPy detour) | zero-copy (CPU, C-contiguous) |
+| DLPack (`__dlpack__`, `telvax.from_dlpack`) | `Tensor`, `DeviceTensor` | NumPy, PyTorch, JAX (no NumPy detour); PyTorch on CUDA | zero-copy (CPU or CUDA, C-contiguous) |
 | NumPy array interface (`__array_interface__`) | `Tensor` | NumPy, PyTorch (`torch.from_numpy`) | zero-copy (C-contiguous) |
 | CUDA array interface (`__cuda_array_interface__`) | `DeviceTensor` | PyTorch, CuPy, Numba | GPU pointer passing |
 | PyO3 value conversion | scalars, strings, types you define, `List` | `int`, `float`, `str`, `dict`, `list` | sub-microsecond |
@@ -63,9 +63,13 @@ prog.call("best", pa.table({"id": [1, 2], "score": pa.array([1.0, 2.0], pa.float
   ray.init(); program.set_executor(telvax.ray.RayExecutor(SOURCE)); program.call("process_all", items)
   ```
 * `DeviceTensor` carries a GPU buffer through Telvax by pointer and exposes
-  `__cuda_array_interface__` again so the next framework adopts it as is. Telvax has no GPU
-  kernels yet, so device tensors cannot be passed to Telvax functions (they raise a clear error).
-  The CUDA interface is tested with stand-in objects; it has not run against a physical GPU.
+  `__cuda_array_interface__` again so the next framework adopts it as is. It also speaks DLPack:
+  a CUDA capsule becomes a `DeviceTensor` through `telvax.from_dlpack`, and
+  `DeviceTensor.__dlpack__` hands one back for `torch.from_dlpack`.
+  The pointer is adopted as a native device tensor, so passing a `DeviceTensor` to a program that
+  uses `std.tensor` kernels does not copy it through the host. `telvax.to_host` is the one explicit
+  device-to-host copy. The CUDA protocols are tested with stand-in objects and with a real
+  CUDA PyTorch tensor (and on Windows with an NVIDIA RTX 1000 Ada, see `docs/design/status.md`).
 
 ### DLPack: one buffer, no detour through NumPy
 
@@ -103,10 +107,71 @@ reference to the buffer goes away. If the producer throws away its capsule or
 its array right after the import, the data is still valid until the Telvax
 tensor is done with it.
 
-Only CPU (`kDLCPU`) capsules are imported and C-contiguous data is required;
-non-CPU devices raise a clear error rather than being copied to the host.
-`__dlpack__(stream=...)` is refused on CPU tensors (`BufferError`). CUDA capsules
-with the device kept on the Telvax side are not implemented yet.
+Only CPU (`kDLCPU`) capsules become `Tensor`s and C-contiguous data is required;
+other device types raise a clear error rather than being copied to the host.
+`__dlpack__(stream=...)` is refused on CPU tensors (`BufferError`).
+
+**Device capsules.** `telvax.from_dlpack` also accepts a CUDA DLPack capsule
+(`kDLGPU` or `kDLCUDA`, from a `torch.cuda` tensor or a raw capsule) and returns
+a `DeviceTensor`, not a `Tensor`:
+
+```python
+x = torch.arange(4, dtype=torch.float32, device="cuda")
+d = telvax.from_dlpack(x.__dlpack__())   # or telvax.from_dlpack(x)
+y = torch.from_dlpack(d)                 # same device pointer, no host copy
+assert y.data_ptr() == d.device_ptr == x.data_ptr()
+```
+
+The device pointer, shape, element type and device id are kept as-is, and a
+strong reference to the producer's managed tensor becomes the owner: no host
+buffer is allocated, and the producer's memory stays alive while the
+`DeviceTensor` (or a consumer that adopted its own capsule) needs it. Writes
+through either side are visible on the other. `DeviceTensor.__dlpack__` exports
+a writable `dltensor_versioned` capsule over the same device pointer (legacy
+`dltensor` on request), with a device id matching `__dlpack_device__`. Producers
+using either `kDLGPU` or `kDLCUDA` are re-exported as `kDLGPU` (2), the device
+value CUDA consumers accept on both the legacy and the versioned path.
+
+A `DeviceTensor` does not synchronise streams: a `stream` passed to
+`__dlpack__` is accepted for protocol compatibility and ignored, and the
+producer remains responsible for stream ordering. NumPy and JAX cannot hold a
+CUDA pointer, so the device path is for PyTorch and other CUDA DLPack
+consumers; host tensors keep using the CPU path above. Requests for
+`copy=True`, complex or otherwise unsupported dtypes, non-C-contiguous
+layouts, other device types and a mismatched `dl_device` are refused with clear
+errors instead of silently copying through the host.
+
+### Device kernels from Python
+
+The Python bridge passes the adopted pointer straight into Telvax's native device value, so a
+program using `std.tensor` kernels sees the same buffer. `telvax.to_device` uploads a host tensor
+once (wgpu Vulkan on Windows/Linux, Metal on macOS, DirectX where available) and returns a
+compute-ready `DeviceTensor`; `telvax.to_host` makes the one explicit device-to-host copy:
+
+```python
+import telvax, numpy as np
+
+prog = telvax.compile("""
+fn dchain(a: Tensor[f32, 4, 4], b: Tensor[f32, 4, 4]) -> Tensor[f32, 4, 4]:
+    std.tensor.matmul(std.tensor.scale(std.tensor.add(a, b), 0.5), b)
+""")
+da = telvax.to_device(np.ones((4, 4), np.float32))
+db = telvax.to_device(np.eye(4, dtype=np.float32))
+out = prog.call("dchain", da, db)          # a device tensor; intermediates never cross the bus
+host = np.asarray(telvax.to_host(out))     # the one download
+
+# A CUDA capsule goes through the same value unchanged: pointer equality holds.
+d = telvax.from_dlpack(torch.arange(6, dtype=torch.float32, device="cuda").reshape(2, 3))
+back = prog.call("ident", d)               # fn ident(a: Tensor[f32, 2, 3]) -> Tensor[f32, 2, 3]: a
+assert back.device_ptr == d.device_ptr     # no host copy on either side
+```
+
+A foreign CUDA pointer (`__cuda_array_interface__` or a DLPack capsule) is carried but is not a
+buffer Telvax allocated: kernels refuse to run on it and `to_host` refuses to copy it silently.
+Upload the data explicitly with `telvax.to_device` to compute on it; a managed wgpu buffer is not a
+CUDA address, so its `__cuda_array_interface__` and `__dlpack__` are refused rather than handing a
+framework an opaque handle. Running kernels directly on a CUDA driver buffer needs a CUDA host
+launcher (see `docs/design/status.md`).
 
 ## Notebooks
 

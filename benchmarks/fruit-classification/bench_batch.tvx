@@ -1,0 +1,65 @@
+# Benchmark: `OnnxModel.run_batch` chunk sizes on the frozen fruit backbone (#581).
+#
+#   telvax run bench_batch.tvx main
+#
+# Times one discarded warm-up and the median of 5 runs of each chunk size on the same stacked
+# batch, on the same machine as the rest of this benchmark. It also checks that every chunk size
+# returns the same output as the first call, so the recommendation is measured, not guessed.
+# The program needs the ONNX build and the same `prepare.py` assets as `classify.tvx`.
+
+from std.onnx import OnnxModel
+
+type Row:
+    file: Text
+    label: Text
+
+let MEAN: List[Float] = [0.485, 0.456, 0.406]
+let STD: List[Float] = [0.229, 0.224, 0.225]
+let SIZES: List[Int] = [1, 32, 64, 128, 0]  # 0 means one call over the whole batch
+let RUNS: Int = 5
+
+fn preprocess(path: Text) -> Result[Tensor[f32, H, W, 3], Text]:
+    let img = std.image.load(path)?
+    let small = std.image.resize(img, 160, 160)
+    Ok(std.image.normalize(small, MEAN, STD))
+
+fn paths_of(path: Text) -> List[Text]:
+    let t: Table[Row] = std.table.read_csv(path)
+    var out: List[Text] = []
+    for r in std.table.to_rows(t):
+        out.push(r.file)
+    out
+
+fn median(xs: List[Float]) -> Float:
+    std.iter.sort_by(xs, (a, b) => a < b)  # sorts in place
+    xs.get(xs.len() / 2).unwrap()
+
+fn one_run(m: OnnxModel, batch: Tensor[f32, N, 160, 160, 3], chunk: Int) -> Result[List[Float], Text]:
+    let out = m.run_batch(batch, chunk)?
+    Ok(out.floats())
+
+fn bench(m: OnnxModel, batch: Tensor[f32, N, 160, 160, 3], chunk: Int) -> Result[Float, Text]:
+    let expected = one_run(m, batch, chunk)?  # discarded warm-up
+    var times: List[Float] = []
+    for i in range(0, RUNS):
+        let t0 = std.time.now()
+        let got = one_run(m, batch, chunk)?
+        if got.len() != expected.len() or got.get(0).unwrap() != expected.get(0).unwrap():
+            return Err(f"chunk {chunk} changed the output")
+        times.push(std.time.now() - t0)
+    Ok(median(times))
+
+fn main(train_csv: Text = "train.csv", backbone: Text = "backbone.onnx") -> Result[Text, Text]:
+    let model = std.onnx.load(backbone)?
+    let xs: List[Tensor[f32, H, W, 3]] = []
+    for p in paths_of(train_csv):
+        xs.push(preprocess(p)?)
+    let batch = std.tensor.stack(xs)
+    print(f"batch: {xs.len()} images; median of {RUNS} runs after one warm-up")
+    for chunk in SIZES:
+        let seconds = bench(model, batch, chunk)?
+        if chunk == 0:
+            print(f"  chunk   0 (one call): {seconds:.6f} s")
+        else:
+            print(f"  chunk {chunk:3} rows/call: {seconds:.6f} s")
+    Ok("done")

@@ -298,12 +298,13 @@ impl Tensor {
         dlpack::device(py)
     }
 
-    /// Imports a `dltensor` capsule, or any object with `__dlpack__()`, without
-    /// copying. `copy=True` makes a private copy and releases the producer.
+    /// Imports a DLPack capsule, or any object with `__dlpack__()`, without
+    /// copying. A CPU capsule yields a `Tensor`, a CUDA capsule a
+    /// `DeviceTensor`; `copy=True` makes a private copy of a CPU buffer.
     #[staticmethod]
     #[pyo3(name = "from_dlpack", signature = (obj, *, copy = None))]
-    fn py_from_dlpack(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: Option<bool>) -> PyResult<Tensor> {
-        dlpack::import(py, obj, dlpack::copy_flag(copy))
+    fn py_from_dlpack(py: Python<'_>, obj: &Bound<'_, PyAny>, copy: Option<bool>) -> PyResult<Py<PyAny>> {
+        dlpack::import_any(py, obj, dlpack::copy_flag(copy))
     }
 
     /// Imports any object with `__arrow_c_array__` (PyArrow, Polars, ...) without copying.
@@ -340,18 +341,24 @@ pub fn tensor(py: Python<'_>, obj: &Bound<'_, PyAny>, shape: Option<Vec<usize>>)
         return Ok(Py::new(py, Tensor::from_arrow(obj, shape)?)?.into_any());
     }
     if obj.hasattr("__dlpack__")? {
-        let t = dlpack::import(py, obj, false)?;
-        let t = match shape {
-            None => t,
-            Some(s) => {
-                let count = t.inner.shape.iter().product::<usize>();
-                if s.iter().product::<usize>() != count {
-                    return Err(TelvaxError::new_err(format!("shape {s:?} does not match the {count} elements")));
+        let adopted = dlpack::import_any(py, obj, false)?;
+        // A device capsule is already a `DeviceTensor`; only host buffers can
+        // be reshaped without a copy here.
+        if let Some(t) = adopted.bind(py).cast::<Tensor>().ok() {
+            let inner = t.get().inner.clone();
+            let inner = match shape {
+                None => inner,
+                Some(s) => {
+                    let count = inner.shape.iter().product::<usize>();
+                    if s.iter().product::<usize>() != count {
+                        return Err(TelvaxError::new_err(format!("shape {s:?} does not match the {count} elements")));
+                    }
+                    Arc::new(TensorVal::from_array(s, inner.array.clone()).map_err(crate::runtime_err)?)
                 }
-                Tensor { inner: Arc::new(TensorVal::from_array(s, t.inner.array.clone()).map_err(crate::runtime_err)?) }
-            }
-        };
-        return Ok(Py::new(py, t)?.into_any());
+            };
+            return Ok(Py::new(py, Tensor { inner })?.into_any());
+        }
+        return Ok(adopted);
     }
     if obj.hasattr("__array_interface__")? {
         return Ok(Py::new(py, from_array_interface(obj, shape)?)?.into_any());

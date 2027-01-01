@@ -4,11 +4,16 @@
 //!   it of TPUs.
 //! * `ptx` (feature `llvm`) turns the `std.tensor` operations a program uses into PTX kernels
 //!   through LLVM's NVPTX backend.
+//! * [`device`] describes the device kernels a program needs over device-resident tensors, and
+//!   names the construct that made a function unsupported without needing LLVM or a GPU.
 //!
 //! Neither output is executed by this repository's tests: there is no TPU or NVIDIA GPU on the
 //! development machine. They are checked structurally (StableHLO text, the LLVM verifier and the
 //! PTX header and entry points). Execution on a real GPU in this repository goes through
 //! `telvax_runtime`'s `gpu` feature instead.
+
+mod device;
+pub use device::{DEVICE_KERNELS, DeviceKernels, UnsupportedDevice, device_kernels};
 
 mod stablehlo;
 pub use stablehlo::{StableHlo, stablehlo};
@@ -16,7 +21,7 @@ pub use stablehlo::{StableHlo, stablehlo};
 #[cfg(feature = "llvm")]
 mod ptx;
 #[cfg(feature = "llvm")]
-pub use ptx::{Ptx, ptx, used_ops};
+pub use ptx::{Ptx, all_kernels, all_ptx, ptx, used_ops};
 
 /// Names of the `std.tensor` operations a program calls, in first-use order.
 pub fn tensor_ops(program: &telvax_hir::hir::Program) -> Vec<String> {

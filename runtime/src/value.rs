@@ -123,6 +123,10 @@ impl Env {
         self.0.iter().rev().find(|(k, _)| k == id).map(|(_, v)| v)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &(LocalId, Value)> {
+        self.0.iter()
+    }
+
     pub fn insert(&mut self, id: LocalId, v: Value) {
         match self.0.iter_mut().rev().find(|(k, _)| *k == id) {
             Some(slot) => slot.1 = v,
@@ -159,7 +163,8 @@ pub struct EnumVal {
     pub fields: smallvec::SmallVec<[Value; 1]>,
 }
 
-/// Orders two numbers, strings or bools (numbers compare as numbers, `NaN` last).
+/// Orders two numbers, strings, bools or durations (numbers compare as numbers, `NaN` last;
+/// durations compare by their seconds).
 pub fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
@@ -168,6 +173,9 @@ pub fn compare(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
         (Value::Float(x), Value::Int(y)) => Ok(x.total_cmp(&(*y as f64))),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Ok(x.cmp(y)),
+        (Value::Native(Native::Duration(x)), Value::Native(Native::Duration(y))) => {
+            Ok(x.total_cmp(y))
+        }
         _ => Err(format!(
             "cannot compare {} with {}: this needs numbers, strings or bools",
             a.type_name(),
@@ -789,42 +797,227 @@ impl SetVal {
     }
 }
 
+/// A read-only view of `VecVal`'s storage, used by vectorized numeric kernels (RFC 0047 §4).
+#[derive(Debug)]
+pub enum VecStorageRef<'a> {
+    Boxed(&'a [Value]),
+    F64(&'a [f64]),
+    F64Rows { data: &'a [f64], width: usize },
+    I64(&'a [i64]),
+    RowView(&'a Arc<TableVal>),
+    I64Range { start: i64, end: i64 },
+}
+
+#[derive(Debug)]
+pub(crate) enum VecStorage {
+    Boxed(Vec<Value>),
+    /// Compact `List[Float]` storage: one `f64` per element, no `Value` boxing.
+    F64(Vec<f64>),
+    /// Compact `List[List[Float]]` storage of fixed-width rows, row-major.
+    F64Rows {
+        data: Vec<f64>,
+        width: usize,
+    },
+    /// Compact `List[Int]` storage: one `i64` per element.
+    I64(Vec<i64>),
+    /// Zero-copy `List[Row]` view over the Arrow buffers of a table.
+    RowView(Arc<TableVal>),
+    /// Compact `List[Int]` produced by `range(start, end)`.
+    I64Range {
+        start: i64,
+        end: i64,
+    },
+}
+
+impl Default for VecStorage {
+    fn default() -> Self {
+        Self::Boxed(Vec::new())
+    }
+}
+
 /// Shared, mutable element storage of a `Vec`.
+///
+/// Numeric vectors and Arrow-backed row views use compact storage so bulk pipelines avoid
+/// per-element `Value` boxing. Any mutating operation materialises boxed storage first, so value
+/// semantics are identical to an ordinary `Vec<Value>`.
 #[derive(Debug, Default)]
-pub struct VecVal(RwLock<Vec<Value>>);
+pub struct VecVal(RwLock<VecStorage>);
 
 impl VecVal {
     pub fn new(items: Vec<Value>) -> Self {
-        Self(RwLock::new(items))
+        Self(RwLock::new(VecStorage::Boxed(items)))
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, Vec<Value>> {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, VecStorage> {
         self.0.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn write(&self) -> std::sync::RwLockWriteGuard<'_, VecStorage> {
+        self.0.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether this vector has no other live reference, so a consumer may safely mutate it in
+    /// place instead of allocating a copy.
+    pub(crate) fn is_unique(arc: &Arc<Self>) -> bool {
+        Arc::strong_count(arc) == 1 && Arc::weak_count(arc) == 0
+    }
+
+    /// Borrows the storage once under the read lock, without boxing numeric elements.
+    pub fn with_storage<R>(&self, f: impl FnOnce(VecStorageRef<'_>) -> R) -> R {
+        match &*self.read() {
+            VecStorage::Boxed(xs) => f(VecStorageRef::Boxed(xs)),
+            VecStorage::F64(xs) => f(VecStorageRef::F64(xs)),
+            VecStorage::F64Rows { data, width } => f(VecStorageRef::F64Rows {
+                data,
+                width: *width,
+            }),
+            VecStorage::I64(xs) => f(VecStorageRef::I64(xs)),
+            VecStorage::RowView(t) => f(VecStorageRef::RowView(t)),
+            VecStorage::I64Range { start, end } => f(VecStorageRef::I64Range {
+                start: *start,
+                end: *end,
+            }),
+        }
+    }
+
+    /// Moves the backing `Vec<f64>` out of a uniquely owned compact float vector. Returns the
+    /// original `Value` untouched when it is shared or not compact, so copy-on-write semantics
+    /// stay intact and callers can safely reuse the buffer they own.
+    pub(crate) fn take_f64_vec(v: Value) -> Result<Vec<f64>, Value> {
+        let Value::Vec(arc) = v else {
+            return Err(v);
+        };
+        match Arc::try_unwrap(arc) {
+            Ok(vv) => {
+                let storage = vv.0.into_inner().unwrap_or_else(|e| e.into_inner());
+                match storage {
+                    VecStorage::F64(xs) | VecStorage::F64Rows { data: xs, .. } => Ok(xs),
+                    other => Err(Value::Vec(Arc::new(VecVal(RwLock::new(other))))),
+                }
+            }
+            Err(arc) => Err(Value::Vec(arc)),
+        }
+    }
+
+    pub fn from_f64(items: Vec<f64>) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::F64(items))))
+    }
+
+    pub fn from_f64_rows(data: Vec<f64>, width: usize) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::F64Rows { data, width })))
+    }
+
+    pub fn from_i64(items: Vec<i64>) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::I64(items))))
+    }
+
+    pub fn from_row_view(t: Arc<TableVal>) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::RowView(t))))
+    }
+
+    pub fn from_i64_range(start: i64, end: i64) -> Arc<Self> {
+        Arc::new(Self(RwLock::new(VecStorage::I64Range { start, end })))
+    }
+
+    fn as_boxed_mut(storage: &mut VecStorage) -> &mut Vec<Value> {
+        match storage {
+            VecStorage::Boxed(xs) => xs,
+            other => {
+                let items = std::mem::replace(other, VecStorage::Boxed(Vec::new()));
+                let boxed = match items {
+                    VecStorage::Boxed(xs) => xs,
+                    VecStorage::F64(xs) => xs.into_iter().map(Value::Float).collect(),
+                    VecStorage::I64(xs) => xs.into_iter().map(Value::Int).collect(),
+                    VecStorage::F64Rows { data, width } => {
+                        if width == 0 {
+                            Vec::new()
+                        } else {
+                            data.chunks_exact(width)
+                                .map(|row| Value::f64_vec(row.to_vec()))
+                                .collect()
+                        }
+                    }
+                    VecStorage::RowView(t) => (0..t.rows())
+                        .map(|i| t.row(i).unwrap_or(Value::Unit))
+                        .collect(),
+                    VecStorage::I64Range { start, end } => (start..end).map(Value::Int).collect(),
+                };
+                *other = VecStorage::Boxed(boxed);
+                match other {
+                    VecStorage::Boxed(xs) => xs,
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::manual_checked_ops)]
     pub fn len(&self) -> usize {
-        self.read().len()
+        match &*self.read() {
+            VecStorage::Boxed(xs) => xs.len(),
+            VecStorage::F64(xs) => xs.len(),
+            VecStorage::I64(xs) => xs.len(),
+            VecStorage::F64Rows { data, width } => {
+                if *width == 0 {
+                    0
+                } else {
+                    data.len() / *width
+                }
+            }
+            VecStorage::RowView(t) => t.rows(),
+            VecStorage::I64Range { start, end } => (*end - *start).max(0) as usize,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.read().is_empty()
+        self.len() == 0
     }
 
     pub fn get(&self, i: usize) -> Option<Value> {
-        self.read().get(i).cloned()
+        match &*self.read() {
+            VecStorage::Boxed(xs) => xs.get(i).cloned(),
+            VecStorage::F64(xs) => xs.get(i).copied().map(Value::Float),
+            VecStorage::I64(xs) => xs.get(i).copied().map(Value::Int),
+            VecStorage::F64Rows { data, width } => {
+                if *width == 0 {
+                    return None;
+                }
+                let rows = data.len() / *width;
+                if i >= rows {
+                    return None;
+                }
+                Some(Value::f64_vec(data[i * *width..(i + 1) * *width].to_vec()))
+            }
+            VecStorage::RowView(t) => {
+                if i >= t.rows() {
+                    None
+                } else {
+                    Some(t.row(i).unwrap_or(Value::Unit))
+                }
+            }
+            VecStorage::I64Range { start, end } => {
+                let v = start.checked_add(i64::try_from(i).ok()?)?;
+                if v < *start || v >= *end {
+                    None
+                } else {
+                    Some(Value::Int(v))
+                }
+            }
+        }
     }
 
     pub fn pop(&self) -> Option<Value> {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).pop()
+        Self::as_boxed_mut(&mut self.write()).pop()
     }
 
     pub fn reverse(&self) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).reverse();
+        Self::as_boxed_mut(&mut self.write()).reverse();
     }
 
     /// Sorts numbers or strings in place (numbers compare as numbers, `NaN` last).
     pub fn sort(&self) -> Result<(), String> {
-        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
         let ordering = |a: &Value, b: &Value| match (a, b) {
             (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
             (Value::Float(x), Value::Float(y)) => Ok(x.total_cmp(y)),
@@ -848,30 +1041,62 @@ impl VecVal {
         failure.map_or(Ok(()), Err)
     }
 
-    /// Appends to the shared storage, so every copy of this `Vec` sees the new element.
+    /// Appends owned `items` in place when no other `Value` shares this vector; otherwise returns
+    /// the items back so the caller can build a new list without cloning them.
+    pub fn try_append_owned_in_place(
+        this: &Arc<Self>,
+        items: Vec<Value>,
+    ) -> Result<(), Vec<Value>> {
+        if Arc::strong_count(this) != 1 {
+            return Err(items);
+        }
+        let mut guard = this.write();
+        Self::as_boxed_mut(&mut guard).extend(items);
+        Ok(())
+    }
+
+    /// Appends `items` to the shared storage only when no other `Value` shares this vector.
+    /// When the vector is uniquely owned, appending in place is indistinguishable from building
+    /// a new list with `concat` and gives amortized O(1) append instead of O(n) copying.
+    pub fn try_append_in_place(this: &Arc<Self>, items: &[Value]) -> bool {
+        if Arc::strong_count(this) != 1 {
+            return false;
+        }
+        let mut guard = this.write();
+        Self::as_boxed_mut(&mut guard).extend_from_slice(items);
+        true
+    }
+
     /// Whether some element equals `needle`, looked at in place (no copy of the list).
     pub fn contains(&self, needle: &Value) -> bool {
-        self.read().iter().any(|x| x.equals(needle))
+        self.snapshot().iter().any(|x| x.equals(needle))
     }
 
     pub fn push(&self, v: Value) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).push(v);
+        Self::as_boxed_mut(&mut self.write()).push(v);
     }
 
     /// Replaces element `i`; `false` when out of bounds.
     pub fn set(&self, i: usize, v: Value) -> bool {
-        match self.0.write().unwrap_or_else(|e| e.into_inner()).get_mut(i) {
-            Some(slot) => {
-                *slot = v;
-                true
-            }
-            None => false,
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
+        if let Some(slot) = items.get_mut(i) {
+            *slot = v;
+            true
+        } else {
+            false
         }
+    }
+
+    /// Replaces the whole vector in one lock (used by the native sort fast path).
+    pub fn set_all(&self, items: Vec<Value>) {
+        *self.write() = VecStorage::Boxed(items);
     }
 
     /// Inserts `v` at `i`, shifting the rest; `false` when `i` is past the end.
     pub fn insert_at(&self, i: usize, v: Value) -> bool {
-        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
         if i > items.len() {
             return false;
         }
@@ -881,22 +1106,54 @@ impl VecVal {
 
     /// Removes and returns element `i`; `None` when out of bounds.
     pub fn remove_at(&self, i: usize) -> Option<Value> {
-        let mut items = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.write();
+        let items = Self::as_boxed_mut(&mut guard);
         if i >= items.len() {
             return None;
         }
         Some(items.remove(i))
     }
 
-    /// A copy of the current elements.
     /// Reads the elements without copying the list, for bulk operations.
     pub fn with_slice<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
-        f(&self.read())
+        match &*self.read() {
+            VecStorage::Boxed(xs) => f(xs),
+            other => {
+                let boxed = match other {
+                    VecStorage::Boxed(xs) => xs.clone(),
+                    VecStorage::F64(xs) => xs.iter().copied().map(Value::Float).collect(),
+                    VecStorage::I64(xs) => xs.iter().copied().map(Value::Int).collect(),
+                    VecStorage::F64Rows { data, width } => {
+                        if *width == 0 {
+                            Vec::new()
+                        } else {
+                            data.chunks_exact(*width)
+                                .map(|row| Value::f64_vec(row.to_vec()))
+                                .collect()
+                        }
+                    }
+                    VecStorage::RowView(t) => (0..t.rows())
+                        .map(|i| t.row(i).unwrap_or(Value::Unit))
+                        .collect(),
+                    VecStorage::I64Range { start, end } => (*start..*end).map(Value::Int).collect(),
+                };
+                f(&boxed)
+            }
+        }
     }
 
+    /// A copy of the current elements.
     pub fn snapshot(&self) -> Vec<Value> {
-        self.read().clone()
+        self.with_slice(|xs| xs.to_vec())
     }
+}
+
+/// Half-precision element type of a tensor (RFC 0048). Both formats are packed as 16-bit
+/// little-endian bits in a `UInt16Array`; the tag disambiguates binary16 from bfloat16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HalfKind {
+    F16,
+    BF16,
 }
 
 /// A dense tensor: a flat Arrow array (row-major) plus its shape. Cloning shares the buffer.
@@ -904,13 +1161,177 @@ impl VecVal {
 pub struct TensorVal {
     pub shape: Vec<usize>,
     pub array: arrow::array::ArrayRef,
+    /// `Some` for packed 16-bit `f16`/`bf16` buffers; `None` for ordinary Arrow arrays.
+    pub half: Option<HalfKind>,
+}
+
+impl TensorVal {
+    pub fn into_f64_vec(self) -> Vec<f64> {
+        use arrow::array::Array;
+        use arrow::datatypes::DataType;
+        let Self { shape, array, half } = self;
+        if half.is_none() && *array.data_type() == DataType::Float64 {
+            if Arc::strong_count(&array) == 1 {
+                let (_, len, _, offset, buffers, _) = array.to_data().into_parts();
+                drop(array);
+                if let Some(buf) = buffers.into_iter().next() {
+                    return match buf.into_vec::<f64>() {
+                        Ok(values) if offset == 0 && values.len() == len => values,
+                        Ok(values) => values[offset..offset + len].to_vec(),
+                        Err(buf) => buf.typed_data::<f64>()[offset..offset + len].to_vec(),
+                    };
+                }
+                return Vec::new();
+            }
+            return Self { shape, array, half }.to_f64_vec();
+        }
+        Self { shape, array, half }.to_f64_vec()
+    }
 }
 
 /// A columnar table; its columns follow the fields of the struct named `schema`.
 #[derive(Debug, Clone)]
+#[allow(clippy::type_complexity)]
 pub struct TableVal {
     pub schema: String,
-    pub batch: arrow::record_batch::RecordBatch,
+    batch: Arc<std::sync::OnceLock<Result<arrow::record_batch::RecordBatch, String>>>,
+    /// CSV source of a table returned by `std.table.read_csv`, so a column access can decode
+    /// just that column instead of the whole file.
+    pub(crate) csv_source: Option<(Arc<str>, Vec<(String, Ty)>)>,
+    cols: Arc<Mutex<HashMap<String, arrow::array::ArrayRef>>>,
+}
+
+impl TableVal {
+    pub fn new(schema: String, batch: arrow::record_batch::RecordBatch) -> Self {
+        let cell = Arc::new(std::sync::OnceLock::new());
+        let _ = cell.set(Ok(batch));
+        Self {
+            schema,
+            batch: cell,
+            csv_source: None,
+            cols: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn from_csv(schema: String, path: Arc<str>, fields: Vec<(String, Ty)>) -> Self {
+        Self {
+            schema,
+            batch: Arc::new(std::sync::OnceLock::new()),
+            csv_source: Some((path, fields)),
+            cols: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn batch(&self) -> Result<&arrow::record_batch::RecordBatch, crate::interp::RuntimeError> {
+        let res = self.batch.get_or_init(|| {
+            let Some(_) = &self.csv_source else {
+                return Err("table has no batch".to_string());
+            };
+            // Build the batch from the same cached column arrays `csv_column` returns, so a
+            // column read and a full-batch read share buffers and both validate cell values.
+            let (_, fields) = self.csv_source.as_ref().expect("checked");
+            let schema = crate::table::schema_of(fields).map_err(|e| e.to_string())?;
+            let mut cols = Vec::with_capacity(fields.len());
+            for (name, _) in fields {
+                let col = match self.csv_column(name) {
+                    Some(Ok(col)) => col,
+                    Some(Err(e)) => return Err(e.to_string()),
+                    None => return Err("table has no batch".to_string()),
+                };
+                cols.push(col);
+            }
+            arrow::record_batch::RecordBatch::try_new(schema, cols).map_err(|e| e.to_string())
+        });
+        res.as_ref()
+            .map_err(|e| crate::interp::RuntimeError::new(e.clone()))
+    }
+
+    /// Decode one column straight from the CSV, caching it for repeated reads.
+    pub fn csv_column(
+        &self,
+        name: &str,
+    ) -> Option<Result<arrow::array::ArrayRef, crate::interp::RuntimeError>> {
+        let (path, fields) = self.csv_source.as_ref()?;
+        if let Some(col) = self
+            .cols
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+        {
+            return Some(Ok(col.clone()));
+        }
+        let res = crate::table::read_csv_column(path, fields, name);
+        if let Ok(col) = &res {
+            self.cols
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(name.to_string(), col.clone());
+        }
+        Some(res)
+    }
+}
+
+/// A table whose batches are read from a file only when a result is asked for.
+///
+/// `schema`, `fields` and the source are enough to re-open the stream; `transforms` are applied
+/// batch by batch in order. A forcing point materialises the rows once and keeps them in `rows`.
+#[derive(Debug, Clone)]
+pub struct LazyTableVal {
+    pub schema: String,
+    pub fields: Vec<(String, Ty)>,
+    pub source: LazySource,
+    pub batch_rows: usize,
+    pub transforms: Vec<LazyTransform>,
+    /// The rows produced by the last full forcing point, if there was one.
+    pub rows: Arc<std::sync::Mutex<Option<Vec<Value>>>>,
+    /// The row count of a streaming `len`, if it was already computed.
+    pub count: Arc<std::sync::Mutex<Option<usize>>>,
+}
+
+/// A source a lazy table can re-open without keeping a file handle or decoded data alive.
+#[derive(Debug, Clone)]
+pub enum LazySource {
+    Csv(String),
+    Parquet(String),
+}
+
+impl LazySource {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Csv(p) | Self::Parquet(p) => p,
+        }
+    }
+
+    pub fn is_parquet(&self) -> bool {
+        matches!(self, Self::Parquet(_))
+    }
+}
+
+/// One step of a lazy pipeline. The functions are closures already checked against the row type.
+#[derive(Debug, Clone)]
+pub enum LazyTransform {
+    /// Keep the first `n` surviving rows, stopping the stream as soon as `n` is reached.
+    Take(usize),
+    /// Keep the rows for which the `(Row) -> Bool` closure gives `Bool(true)`.
+    Filter(Value),
+    /// Replace each row with the struct the `(Row) -> Row` closure gives.
+    Map(Value),
+}
+
+impl LazyTableVal {
+    /// A new table with one more transform, leaving the receiver and its cache unchanged.
+    pub fn with_transform(&self, transform: LazyTransform) -> Self {
+        Self {
+            transforms: {
+                let mut out = self.transforms.clone();
+                out.push(transform);
+                out
+            },
+            rows: Arc::new(std::sync::Mutex::new(None)),
+            count: Arc::new(std::sync::Mutex::new(None)),
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -940,6 +1361,9 @@ pub enum Value {
     Tuple(Arc<Vec<Value>>),
     Tensor(Arc<TensorVal>),
     Table(Arc<TableVal>),
+    /// A table that reads its batches on demand. The checker still sees `Table[Row]`; forcing
+    /// turns it into an ordinary `Table`.
+    LazyTable(Arc<LazyTableVal>),
     /// A dynamic data frame backed by an Arrow table (what `Table.describe()` gives).
     Frame(Arc<TableVal>),
     Ok(Box<Value>),
@@ -1137,16 +1561,21 @@ pub struct ChatOptions {
     pub temperature: Option<f64>,
     pub max_tokens: Option<i64>,
     pub stop: Vec<String>,
+    pub tools: Vec<serde_json::Value>,
+    pub tool_choice: Option<String>,
+    pub response_format: Option<serde_json::Value>,
 }
 
 /// The answer of a chat (`client.chat(messages)`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LlmReplyVal {
     pub text: String,
-    /// Why the model stopped: `stop`, `length`, `content_filter`, ...
+    /// Why the model stopped: `stop`, `length`, `content_filter`, `tool_calls`, ...
     pub stop_reason: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    /// Tool/function calls returned by the provider, as JSON objects.
+    pub tool_calls: Vec<serde_json::Value>,
 }
 
 /// Why a chat failed, as a kind the program can test and a message for people.
@@ -1157,6 +1586,43 @@ pub struct LlmErrorVal {
     pub message: String,
     /// For `rate_limit`: the seconds the server asks to wait, when it says.
     pub retry_after: Option<f64>,
+}
+
+/// Cooperative handle to a background task: cancellation is observed at statement boundaries.
+#[derive(Debug)]
+pub struct TaskHandleVal {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done: std::sync::atomic::AtomicBool,
+    join: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl TaskHandleVal {
+    pub fn new() -> Self {
+        Self {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            done: std::sync::atomic::AtomicBool::new(false),
+            join: std::sync::Mutex::new(None),
+        }
+    }
+    pub fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancel.clone()
+    }
+    pub fn is_done(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn set_done(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn request_cancel(&self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn set_join(&self, handle: std::thread::JoinHandle<()>) {
+        *self.join.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
 }
 
 /// Objects provided by the runtime's standard library.
@@ -1174,6 +1640,9 @@ pub enum Native {
     Query(Arc<Query>),
     /// A SQL connection to PostgreSQL (`std.db.postgres.PostgresClient`).
     Postgres(Arc<PgClient>),
+    /// A persistent local SQLite connection (`std.db.sqlite.SqliteDb`, #709).
+    #[cfg(feature = "live")]
+    Sqlite(Arc<std::sync::Mutex<rusqlite::Connection>>),
     /// The request an `@endpoint` function is answering.
     Request(Arc<RequestInfo>),
     /// An answer of an `@endpoint` function with its status and headers.
@@ -1182,6 +1651,11 @@ pub enum Native {
     Sink(SinkVal),
     /// A cache with a size limit and an expiry (`std.cache.new`).
     Cache(Arc<CacheVal>),
+    /// A cache with a size limit and an expiry (`std.cache.new`).
+    /// A shared sliding-window rate limiter (`std.rate.new`).
+    RateLimiter(Arc<RateLimiterVal>),
+    /// A handle to a background task started by `std.task.spawn` (#706).
+    TaskHandle(Arc<TaskHandleVal>),
     /// A random number generator with a seed (`std.random.Generator.new`).
     Generator(Arc<GeneratorVal>),
     /// A length of time in seconds (`std.time.duration`).
@@ -1196,6 +1670,12 @@ pub enum Native {
     OnnxValue(Arc<crate::onnx::OnnxValue>),
     /// A model loaded by ONNX Runtime (`std.onnx.load`, in the telvax-onnx build).
     OnnxModel(Arc<crate::onnx::ModelVal>),
+    /// A native decoder-only causal language model (`std.transformer.load`).
+    CausalLM(Arc<crate::transformer::CausalLM>),
+    /// A key/value cache for autoregressive generation (`std.transformer.KVCache`).
+    KVCache(Arc<crate::transformer::KVCache>),
+    /// A Hugging Face model config (`std.transformer.Config`).
+    TransformerConfig(Arc<crate::transformer::Config>),
     /// A tokenizer (`std.tokenize`).
     Tokenizer(Arc<crate::onnx::TokenizerVal>),
     /// What a tokenizer made of a text.
@@ -1208,12 +1688,72 @@ pub enum Native {
     LabelEncoder(Arc<crate::ml::EncoderVal>),
     /// `std.ml.Features`, fitted on a training table.
     Features(Arc<crate::ml::FeaturesVal>),
+    /// `std.nn.Tape`: the recorded operations of one training step.
+    NnTape(Arc<crate::nn::NnTape>),
+    /// `std.nn.SGD` or `std.nn.Adam`.
+    NnOptimizer(Arc<crate::nn::NnOptimizer>),
+    /// Grads returned by `backward`, keyed by parameter name.
+    NnGrad(Arc<crate::nn::NnGrad>),
+    /// `std.autograd.Tape`: dynamic multi-call reverse-mode graph.
+    AutoTape(Arc<crate::autograd::Tape>),
+    /// `std.autograd.Var`: watched parameter handle.
+    AutoVar(Arc<crate::autograd::VarCell>),
+    /// Grads returned by `std.autograd.backward`.
+    AutoGrad(Arc<crate::autograd::Grads>),
+    /// `std.autograd.Var` over a device-resident tensor (RFC 0049, #622).
+    #[cfg(feature = "cuda")]
+    CudaVar(Arc<crate::cuda::autograd::DeviceVar>),
+    /// Grads returned by `std.autograd.backward` over device tensors.
+    #[cfg(feature = "cuda")]
+    CudaGrads(Arc<crate::cuda::autograd::DeviceGrads>),
+    /// `std.optim` autograd-integrated optimizer handle (RFC 0051).
+    OptV2(Arc<crate::optim_v2::Optimizer>),
+    /// `std.optim` autograd-integrated LR schedule (RFC 0051).
+    ScheduleV2(Arc<crate::optim_v2::Schedule>),
+    /// `std.optim` autograd-integrated gradient accumulator (RFC 0051).
+    AccumulatorV2(Arc<crate::optim_v2::Accumulator>),
+    /// `std.optim` autograd-integrated step report (RFC 0051).
+    StepReportV2(Arc<crate::optim_v2::StepReport>),
+    /// `std.optim.AdamW`: optimizer with FP32 slots.
+    Opt(Arc<std::sync::RwLock<crate::optim::AdamW>>),
+    /// `std.optim.CosineSchedule`: learning-rate schedule.
+    Schedule(Arc<std::sync::RwLock<crate::optim::CosineSchedule>>),
+    /// `std.optim.Accumulator`: gradient accumulation state.
+    Accumulator(Arc<std::sync::RwLock<crate::optim::GradientAccumulator>>),
+    /// `std.optim.StepReport`: what one optimizer step did.
+    StepReport(Arc<crate::optim::StepReport>),
+    /// `std.ml.GBDT`: a fitted histogram gradient booster.
+    Gbdt(Arc<crate::gbdt::GbdtVal>),
+    /// `std.ml.LogisticSGDModel`: weights and bias fitted by streaming logistic SGD (RFC 0050).
+    LogisticSGDModel(Arc<crate::sgd::LogisticSGDModelVal>),
+    /// `std.quantization.QuantizedTensor`: blockwise NF4 codes and absmax (RFC 0053).
+    QuantizedTensor(Arc<crate::quantization::QuantizedTensor>),
+    /// `std.lora.Options`: rank, alpha, dropout and targets (RFC 0053).
+    LoraOptions(Arc<crate::lora::LoraOptions>),
+    /// `std.lora.LoRAModel`: a causal LM with trainable low-rank adapters (RFC 0053).
+    LoRAModel(Arc<std::sync::RwLock<crate::lora::LoRAModel>>),
+    /// `std.lora.LoraTrainer`: optimizer slots, schedule and RNG for a training run.
+    LoraTrainer(Arc<std::sync::RwLock<crate::lora::LoraTrainer>>),
+    /// `std.data.Dataset`.
+    Dataset(Arc<crate::data::Dataset>),
+    /// `std.data.EncodedDataset`.
+    EncodedDataset(Arc<crate::data::EncodedDataset>),
+    /// `std.data.Batch`.
+    Batch(Arc<crate::data::Batch>),
+    /// `std.checkpoint.State`.
+    CheckpointState(Arc<crate::checkpoint::State>),
+    /// `std.eval.LatencyReport`.
+    LatencyReport(Arc<crate::eval::LatencyReport>),
     /// The answer to a request of `std.http.client`.
     HttpResponse(Arc<HttpResponseVal>),
     /// A file of a form (`req.uploads()`).
     Upload(Arc<UploadInfo>),
     /// The rest of the chain, the `next` of a `@middleware` function.
     Next(NextFn),
+    /// A `Tensor[f32, ..]` whose elements live on a GPU buffer (RFC 0038, #592). It is a native
+    /// object, not a host tensor: passing it to an API that expects a tensor needs `to_host`.
+    #[cfg(any(feature = "gpu", feature = "cuda"))]
+    DeviceTensor(Arc<crate::device_tensor::DeviceTensor>),
 }
 
 /// `std.random.Generator.new(seed)`: xoshiro256** (Blackman and Vigna, 2018) with the state filled by
@@ -1271,6 +1811,16 @@ impl GeneratorVal {
     pub fn float(&self) -> f64 {
         (self.next_u64() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
     }
+
+    /// The 4×`u64` xoshiro256** internal state, for resumable checkpoints (RFC 0054).
+    pub fn state(&self) -> [u64; 4] {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Restores a generator from a saved xoshiro256** state.
+    pub fn from_state(state: [u64; 4]) -> Self {
+        Self(Mutex::new(state))
+    }
 }
 
 /// What a request of `std.http.client` got back: the status, the headers (names in lower case, in the order
@@ -1288,6 +1838,79 @@ struct CacheShard {
     entries: HashMap<String, (Value, std::time::Instant, u64)>,
     by_use: std::collections::BTreeMap<u64, String>,
     tick: u64,
+}
+
+/// Named process-wide rate limiters, shared by every request and task (`std.rate.limit_global`).
+pub fn rate_limiter_named(
+    name: &str,
+    max: usize,
+    window: std::time::Duration,
+) -> Arc<RateLimiterVal> {
+    static REGISTRY: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<RateLimiterVal>>>,
+    > = std::sync::OnceLock::new();
+    let mut map = REGISTRY
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(name.to_string())
+        .or_insert_with(|| Arc::new(RateLimiterVal::new(max, window)))
+        .clone()
+}
+
+/// A thread-safe sliding-window rate limiter shared by tasks and `@endpoint` calls
+/// (`std.rate.new(max, window_seconds)`). At most `max` calls pass in any `window`.
+#[derive(Debug)]
+pub struct RateLimiterVal {
+    max: usize,
+    window: std::time::Duration,
+    hits: std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>,
+}
+
+impl RateLimiterVal {
+    pub fn new(max: usize, window: std::time::Duration) -> Self {
+        Self {
+            max: max.max(1),
+            window,
+            hits: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    /// Blocks until a slot is available, then records this call. Shared across all clones.
+    pub fn acquire(&self) {
+        loop {
+            let wait = {
+                let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                while hits
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) >= self.window)
+                {
+                    hits.pop_front();
+                }
+                if hits.len() < self.max {
+                    hits.push_back(now);
+                    return;
+                }
+                self.window
+                    .saturating_sub(now.duration_since(*hits.front().unwrap()))
+            };
+            std::thread::sleep(wait.max(std::time::Duration::from_millis(1)));
+        }
+    }
+
+    /// How many calls are still allowed in the current window.
+    pub fn available(&self) -> usize {
+        let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        while hits
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= self.window)
+        {
+            hits.pop_front();
+        }
+        self.max.saturating_sub(hits.len())
+    }
 }
 
 /// `std.cache.new(max, ttl)`: at most `max` entries, each forgotten `ttl` after it was set. The keys
@@ -1491,6 +2114,31 @@ impl Value {
         Value::Vec(Arc::new(VecVal::new(items)))
     }
 
+    /// A compact `List[Float]` backed by an `f64` buffer, with no per-element `Value` boxing.
+    pub fn f64_vec(items: Vec<f64>) -> Value {
+        Value::Vec(VecVal::from_f64(items))
+    }
+
+    /// A compact `List[List[Float]]` of fixed-width rows, row-major.
+    pub fn f64_rows(data: Vec<f64>, width: usize) -> Value {
+        Value::Vec(VecVal::from_f64_rows(data, width))
+    }
+
+    /// A `List[Row]` view over the Arrow buffers of `t`.
+    pub fn row_view(t: Arc<TableVal>) -> Value {
+        Value::Vec(VecVal::from_row_view(t))
+    }
+
+    /// A compact `List[Int]` for `range(start, end)`.
+    pub fn i64_range(start: i64, end: i64) -> Value {
+        Value::Vec(VecVal::from_i64_range(start, end))
+    }
+
+    /// A compact `List[Int]` backed by an `i64` buffer.
+    pub fn i64_vec(items: Vec<i64>) -> Value {
+        Value::Vec(VecVal::from_i64(items))
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Unit => "None",
@@ -1506,7 +2154,7 @@ impl Value {
             Value::Set(_) => "Set",
             Value::Tuple(_) => "tuple",
             Value::Tensor(_) => "Tensor",
-            Value::Table(_) => "Table",
+            Value::Table(_) | Value::LazyTable(_) => "Table",
             Value::Frame(_) => "Frame",
             Value::Ok(_) | Value::Err(_) => "Result",
             Value::Status(..) => "Status",
@@ -1516,7 +2164,8 @@ impl Value {
         }
     }
 
-    /// Structural equality; closures and native objects are never equal.
+    /// Structural equality; closures and most native objects are never equal, while two
+    /// `Duration`s compare by their seconds.
     pub fn equals(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Unit, Value::Unit) => true,
@@ -1554,10 +2203,22 @@ impl Value {
             }
             (Value::Set(a), Value::Set(b)) => a.items() == b.items(),
             (Value::Tensor(a), Value::Tensor(b)) => a == b,
-            (Value::Table(a), Value::Table(b)) => a.schema == b.schema && a.batch == b.batch,
-            (Value::Frame(a), Value::Frame(b)) => a.schema == b.schema && a.batch == b.batch,
+            (Value::Table(a), Value::Table(b)) => {
+                a.schema == b.schema && a.batch().ok() == b.batch().ok()
+            }
+            (Value::LazyTable(a), Value::LazyTable(b)) => {
+                a.schema == b.schema
+                    && a.source.path() == b.source.path()
+                    && a.source.is_parquet() == b.source.is_parquet()
+                    && a.batch_rows == b.batch_rows
+                    && a.transforms.len() == b.transforms.len()
+            }
+            (Value::Frame(a), Value::Frame(b)) => {
+                a.schema == b.schema && a.batch().ok() == b.batch().ok()
+            }
             (Value::Ok(a), Value::Ok(b)) | (Value::Err(a), Value::Err(b)) => a.equals(b),
             (Value::Status(a, m), Value::Status(b, n)) => a == b && m == n,
+            (Value::Native(Native::Duration(a)), Value::Native(Native::Duration(b))) => a == b,
             _ => false,
         }
     }
@@ -1601,10 +2262,15 @@ impl Value {
                 }),
             },
             Value::Tensor(t) => {
-                let single = matches!(t.dtype(), arrow::datatypes::DataType::Float32);
+                let single =
+                    t.half.is_some() || matches!(t.dtype(), arrow::datatypes::DataType::Float32);
                 tensor_json(&t.shape, &t.to_f64_vec(), single)
             }
             Value::Table(t) => t.to_json(),
+            Value::LazyTable(t) => match t.rows.lock().unwrap().as_ref() {
+                Some(rows) => Json::Array(rows.iter().map(Value::to_json).collect()),
+                None => serde_json::json!({ "table": t.schema, "lazy": true }),
+            },
             Value::Frame(t) => crate::table::frame_summary(t),
             Value::Ok(v) => v.to_json(),
             Value::Err(v) => serde_json::json!({ "error": v.to_json() }),
@@ -1645,9 +2311,10 @@ impl Value {
         match self {
             Value::Tensor(t) => format!("Tensor{:?}", t.shape),
             Value::Table(t) => format!("Table[{} rows]", t.rows()),
+            Value::LazyTable(t) => format!("Table[{} stream]", t.schema),
             Value::Frame(t) => format!(
                 "Frame[{} columns, {} rows]",
-                t.batch.num_columns(),
+                t.batch().map(|b| b.num_columns()).unwrap_or(0),
                 t.rows()
             ),
             Value::Status(code, msg) => format!("{code}: {msg}"),
@@ -1730,6 +2397,9 @@ pub fn from_json(
                 Ty::Prim(Prim::I64) => Arc::new(arrow::array::Int64Array::from(
                     data.iter().map(|x| *x as i64).collect::<Vec<_>>(),
                 )),
+                Ty::Prim(Prim::F16 | Prim::BF16) => {
+                    return Err("half-precision tensors are made with to_f16/to_bf16".into());
+                }
                 _ => Arc::new(arrow::array::Float32Array::from(
                     data.iter().map(|x| *x as f32).collect::<Vec<_>>(),
                 )),
@@ -1748,12 +2418,7 @@ pub fn from_json(
                 .map(|j| from_json(&Ty::Struct(name.clone()), j, structs, enums))
                 .collect::<Result<Vec<_>, _>>()?;
             crate::table::rows_to_batch(fields, &rows)
-                .map(|batch| {
-                    Value::Table(Arc::new(TableVal {
-                        schema: name.clone(),
-                        batch,
-                    }))
-                })
+                .map(|batch| Value::Table(Arc::new(TableVal::new(name.clone(), batch))))
                 .map_err(|e| e.message)
         }
         Ty::Struct(name) => {

@@ -19,27 +19,44 @@ workspace = true
 default = ["tables", "live", "onnx-dynamic"]
 # Run tensor operations on the GPU (Metal, Vulkan or DirectX through wgpu).
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+# Dynamic CUDA Driver API / cuBLASLt launcher (RFC 0049, #621). Independent of `ort/cuda`;
+# needs no CUDA toolkit at build time and no NVIDIA driver to compile.
+cuda = ["dep:libloading"]
 # Arrow tables with CSV / Parquet ingestion and SQL (DataFusion). Off for the Wasm playground.
 # Real Ollama / OpenAI / pgvector backends (`telvax serve --live`).
-live = ["dep:ureq", "dep:postgres"]
+live = ["dep:ureq", "dep:postgres", "dep:base64", "dep:ring", "dep:rusqlite"]
 # `arrow/ipc_compression` reads Feather files compressed with LZ4 or Zstd (what PyArrow writes).
 # Arrow Flight client (`std.table.read_flight`, `write_flight`). Off by default: it adds gRPC (tonic).
 flight = ["dep:arrow-flight", "dep:tonic", "dep:futures", "dep:tokio"]
-tables = ["dep:datafusion", "dep:tokio", "dep:parquet", "arrow/ipc_compression"]
+tables = ["dep:datafusion", "dep:tokio", "dep:parquet", "dep:arrow-json", "arrow/ipc_compression"]
+# Execution providers for `std.onnx.load(path, provider)` and `std.onnx.providers()` (RFC 0038, #487).
+# `lax-feature-matching` lets ort pick the closest prebuilt artifact for the static build: no single artifact
+# bundles every provider. The normal build loads providers from the capability at run time instead.
+onnx-cuda = ["ort/cuda"]
+onnx-tensorrt = ["ort/tensorrt"]
+onnx-directml = ["ort/directml"]
+onnx-coreml = ["ort/coreml"]
+onnx-providers = ["onnx-cuda", "onnx-tensorrt", "onnx-directml", "onnx-coreml", "ort/preload-dylibs"]
 # Pretrained models with ONNX Runtime (`std.onnx`) and their tokenizers (`std.tokenize`): the telvax-onnx build (#398).
 # Static link: ONNX Runtime is downloaded and linked at build time. Kept for the transitional telvax-onnx build.
-onnx = ["dep:ort", "dep:tokenizers", "ort/download-binaries"]
+onnx = ["dep:ort", "dep:tokenizers", "ort/download-binaries", "ort/lax-feature-matching", "onnx-providers"]
 # Normal builds: keep the std.onnx / std.tokenize signatures and load ONNX Runtime at the first call from
 # TELVAX_CAP_PATH or ~/.telvax/caps/<target>/onnx-runtime-<version>/. No library is linked into the binary.
-onnx-dynamic = ["dep:ort", "dep:tokenizers", "ort/load-dynamic"]
+onnx-dynamic = ["dep:ort", "dep:tokenizers", "ort/load-dynamic", "onnx-providers"]
 
 [dependencies]
+libc = "0.2"
+memchr = "2"
 arrow = { version = "59", default-features = false, features = ["csv", "ipc"] }
+arrow-json = { version = "59", optional = true }
 bytes = "1"
+# IEEE 754 binary16 and bfloat16 tensor buffers (RFC 0048).
+half = "2.7.1"
 memmap2 = "0.9"
 datafusion = { version = "55.2.0", default-features = false, features = ["parquet", "sql", "math_expressions", "string_expressions", "datetime_expressions"], optional = true }
 parquet = { version = "59", default-features = false, features = ["arrow"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
+sqlparser = { version = "0.62", default-features = false, features = ["std"] }
 arrow-flight = { version = "59", default-features = false, features = ["tls-ring", "tls-webpki-roots"], optional = true }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-31", "tls-rustls"], optional = true }
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
@@ -48,19 +65,28 @@ futures = { version = "0.3", default-features = false, features = ["std"], optio
 telvax_hir = { path = "../compiler/semantic" }
 chrono = { version = "0.4", default-features = false }
 chrono-tz = "0.10"
+serde = "1"
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.0"
 smallvec = "1"
 ureq = { version = "3", features = ["json"], optional = true }
+# `std.db.sqlite` para o backend pc002 (#709); compila SQLite bundled (sem dep do SO).
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+# ADC / service-account JWT para std.gcp (#700), apenas no build `live`.
+base64 = { version = "0.22", optional = true }
+ring = { version = "0.17", optional = true }
 postgres = { version = "0.19", features = ["with-serde_json-1"], optional = true }
 stacker = "0.1.25"
 unicode-normalization = "0.1"
 regex = { version = "1.13", default-features = false, features = ["std", "unicode", "perf"] }
+# Regex with backreferences and lookaround for `std.text` (#698).
+fancy-regex = "0.17"
 # JPEG/PNG decoding for `std.image`; only these two formats, in pure Rust (also works on wasm32).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-wgpu = { version = "31", default-features = false, features = ["wgsl", "metal", "vulkan-portability"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "metal", "vulkan", "vulkan-portability", "dx12"], optional = true }
 pollster = { version = "1.0.1", optional = true }
 bytemuck = { version = "1.25.2", optional = true }
+libloading = { version = "0.9", optional = true }
 
 [dev-dependencies]
 telvax_parser = { path = "../compiler/parser" }

@@ -8,7 +8,8 @@
 //! A model's inputs and outputs are `OnnxValue`s: tensors kept as ONNX Runtime has them, so an output goes back in as
 //! an input (the key-value cache of a decoder) without passing through Telvax lists. The operations a generation or a
 //! tagger needs on every step are native: `top_k` over the last dimension (a vocabulary of 60,000 at each step of a
-//! beam search) and `take_rows` (the reordering of the beams).
+//! beam search) and `take_rows` (the reordering of the beams). `rows` splits a `run_batch` output into feature rows
+//! straight from the contiguous f32 buffer, without a `floats` + `slice` loop in the interpreter (#580).
 
 use std::sync::Arc;
 
@@ -110,6 +111,7 @@ fn want_shape(v: &Value, len: usize, what: &str) -> Result<Vec<usize>, RuntimeEr
 
 /// `std.onnx.ints(values, shape)`, `std.onnx.floats(values, shape)` and
 /// `std.onnx.from_tensor(t, shape?)`: the inputs of a model.
+#[allow(clippy::needless_return)]
 pub fn make(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     match name {
         "from_tensor" => {
@@ -122,21 +124,33 @@ pub fn make(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
                     args[0].type_name()
                 ));
             };
-            let Some(slice) = t.f32_slice() else {
-                return err(format!(
-                    "std.onnx.from_tensor: the tensor is {}, it has to be Tensor[f32, ..]",
-                    t.dtype()
-                ));
-            };
-            let shape = match args.len() {
-                1 => t.shape.clone(),
-                2 => want_shape(&args[1], slice.len(), "std.onnx.from_tensor")?,
-                _ => unreachable!(),
-            };
-            Ok(value(OnnxValue {
-                shape,
-                data: Data::F32Shared(t.clone()),
-            }))
+            if let Some(slice) = t.f32_slice() {
+                let shape = match args.len() {
+                    1 => t.shape.clone(),
+                    2 => want_shape(&args[1], slice.len(), "std.onnx.from_tensor")?,
+                    _ => unreachable!(),
+                };
+                return Ok(value(OnnxValue {
+                    shape,
+                    data: Data::F32Shared(t.clone()),
+                }));
+            }
+            if let Some(ints) = t.array.as_any().downcast_ref::<arrow::array::Int64Array>() {
+                let data = ints.values().to_vec();
+                let shape = match args.len() {
+                    1 => t.shape.clone(),
+                    2 => want_shape(&args[1], data.len(), "std.onnx.from_tensor")?,
+                    _ => unreachable!(),
+                };
+                return Ok(value(OnnxValue {
+                    shape,
+                    data: Data::I64(Arc::new(data)),
+                }));
+            }
+            return err(format!(
+                "std.onnx.from_tensor: the tensor is {}, it has to be Tensor[f32, ..] or Tensor[i64, ..]",
+                t.dtype()
+            ));
         }
         "ints" => {
             let v = crate::std_impl::want_ints(&args[0])?;
@@ -173,6 +187,10 @@ pub fn value_method(t: &OnnxValue, name: &str, args: &[Value]) -> Result<Value, 
             )),
             None => err(format!("OnnxValue.floats: the tensor is {}", t.kind())),
         },
+        "rows" => {
+            let width = crate::std_impl::want_i64(&args[0])?;
+            rows(t, width)
+        }
         "ints" => match &t.data {
             Data::I64(v) => Ok(ints(v.to_vec())),
             Data::Bool(v) => Ok(ints(v.iter().map(|b| i64::from(*b)).collect())),
@@ -189,6 +207,34 @@ pub fn value_method(t: &OnnxValue, name: &str, args: &[Value]) -> Result<Value, 
         }
         _ => err(format!("OnnxValue has no method `{name}`")),
     }
+}
+
+/// The contiguous f32 buffer as rows of `width` values, in row-major order. This is the native form
+/// of the `out.floats()` + `slice` loop that split a `run_batch` output into feature rows (#580): the
+/// values are read once from the slice the tensor already holds, with one list per row and no
+/// per-element interpreter step.
+fn rows(t: &OnnxValue, width: i64) -> Result<Value, RuntimeError> {
+    let Some(data) = t.f32_slice() else {
+        return err(format!(
+            "OnnxValue.rows: the tensor is {}, it has to be float32",
+            t.kind()
+        ));
+    };
+    if width < 1 {
+        return err("OnnxValue.rows: width has to be 1 or more");
+    }
+    let width = width as usize;
+    if data.len() % width != 0 {
+        return err(format!(
+            "OnnxValue.rows: width {width} does not divide the {} value(s) of the tensor",
+            data.len()
+        ));
+    }
+    Ok(Value::vec(
+        data.chunks(width)
+            .map(|row| Value::vec(row.iter().map(|x| Value::Float(f64::from(*x))).collect()))
+            .collect(),
+    ))
 }
 
 /// For every vector along the last dimension, the `k` largest values and their positions, largest first (a tie goes
@@ -278,6 +324,47 @@ fn take_rows(t: &OnnxValue, rows: &[i64]) -> Result<Value, RuntimeError> {
     Ok(value(OnnxValue { shape, data }))
 }
 
+/// The input budget of one default `run_batch` call: about 16 MB of f32 values. Chunking below
+/// this keeps the stack and the split small; see `auto_chunk` (#581).
+#[allow(dead_code)]
+const CHUNK_BUDGET_FLOATS: usize = 16 * 1024 * 1024 / std::mem::size_of::<f32>();
+
+/// The chunk size picked when `run_batch` is given no hint: rows whose f32 inputs add up to about
+/// `CHUNK_BUDGET_FLOATS`, clamped to 32..=128 and never more than the batch. A 160x160x3 image is
+/// 76,800 f32 values, so the budget gives 54 rows per call; a batch smaller than that stays one
+/// call. This is a starting point, not a promise about a particular model: `run_batch(t, chunk)`
+/// overrides it (#581).
+#[allow(dead_code)]
+fn auto_chunk(n_rows: usize, row_floats: usize) -> usize {
+    if n_rows == 0 {
+        return 1;
+    }
+    let ideal = (CHUNK_BUDGET_FLOATS / row_floats.max(1)).max(1);
+    ideal.clamp(32, 128).min(n_rows)
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::auto_chunk;
+
+    #[test]
+    fn auto_chunk_stays_in_the_32_to_128_starting_range() {
+        // A 160x160x3 image (76,800 f32 values): about 16 MB per call gives 54 rows.
+        assert_eq!(auto_chunk(5000, 160 * 160 * 3), 54);
+        // Tiny rows would give a huge ideal chunk; the upper bound keeps dispatch amortised.
+        assert_eq!(auto_chunk(5000, 4), 128);
+        // A row bigger than the whole budget falls back to the lower bound.
+        assert_eq!(auto_chunk(5000, 2_000_000), 32);
+    }
+
+    #[test]
+    fn auto_chunk_never_uses_more_than_the_batch() {
+        assert_eq!(auto_chunk(10, 160 * 160 * 3), 10);
+        assert_eq!(auto_chunk(1, 4), 1);
+        assert_eq!(auto_chunk(0, 4), 1);
+    }
+}
+
 #[cfg(not(any(feature = "onnx", feature = "onnx-dynamic")))]
 pub use disabled::*;
 #[cfg(any(feature = "onnx", feature = "onnx-dynamic"))]
@@ -292,7 +379,32 @@ mod disabled {
     #[derive(Debug)]
     pub struct ModelVal;
     #[derive(Debug)]
-    pub struct TokenizerVal;
+    pub struct DisabledEncoding;
+    impl DisabledEncoding {
+        pub fn get_ids(&self) -> &[i64] {
+            &[]
+        }
+    }
+    #[derive(Debug)]
+    pub struct DisabledTokenizer;
+    impl DisabledTokenizer {
+        pub fn encode(
+            &self,
+            _text: &str,
+            _add_special_tokens: bool,
+        ) -> Result<DisabledEncoding, RuntimeError> {
+            err(NEEDS)
+        }
+        pub fn decode(
+            &self,
+            _ids: &[u32],
+            _skip_special_tokens: bool,
+        ) -> Result<String, RuntimeError> {
+            err(NEEDS)
+        }
+    }
+    #[derive(Debug)]
+    pub struct TokenizerVal(pub DisabledTokenizer);
     #[derive(Debug)]
     pub struct EncodingVal;
 
@@ -327,6 +439,15 @@ mod enabled {
     use super::*;
     use std::sync::{Mutex, OnceLock};
 
+    #[cfg(feature = "onnx-cuda")]
+    use ort::ep::CUDA;
+    #[cfg(feature = "onnx-coreml")]
+    use ort::ep::CoreML;
+    #[cfg(feature = "onnx-directml")]
+    use ort::ep::DirectML;
+    use ort::ep::ExecutionProviderDispatch;
+    #[cfg(feature = "onnx-tensorrt")]
+    use ort::ep::TensorRT;
     use ort::session::builder::GraphOptimizationLevel;
     use ort::session::{Session, SessionInputValue};
     use ort::value::{DynValue, TensorElementType, TensorRef, ValueType};
@@ -560,18 +681,143 @@ mod enabled {
 
     pub fn call(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         match name {
+            "std::tokenize::encode_batch" => {
+                // Batch encode with padding/truncation, como `AutoTokenizer(texts, padding=True,
+                // truncation=True, max_length=L)` (#697): devolve `(input_ids, attention_mask)`
+                // como `Tensor[i64, N, L]` prontos para `std.onnx.from_tensor` com eixos dinâmicos.
+                if !(3..=4).contains(&args.len()) {
+                    return err(
+                        "std.tokenize.encode_batch takes a Tokenizer, a List[Text], max_length and an optional pad_to_max",
+                    );
+                }
+                let Value::Native(Native::Tokenizer(t)) = &args[0] else {
+                    return err(format!(
+                        "std.tokenize.encode_batch: argument 1 must be a Tokenizer, found {}",
+                        args[0].type_name()
+                    ));
+                };
+                let Value::Vec(texts) = &args[1] else {
+                    return err("std.tokenize.encode_batch: argument 2 must be a List[Text]");
+                };
+                let max_length = match args[2] {
+                    Value::Int(i) if i > 0 => i as usize,
+                    _ => {
+                        return err("std.tokenize.encode_batch: max_length must be a positive Int");
+                    }
+                };
+                let pad_to_max = match args.get(3) {
+                    Some(Value::Bool(b)) => *b,
+                    None => true,
+                    Some(_) => return err("std.tokenize.encode_batch: pad_to_max must be a Bool"),
+                };
+                let mut text_strs = Vec::new();
+                for v in texts.snapshot() {
+                    text_strs.push(crate::std_impl::want_str(&v)?.to_string());
+                }
+                let refs: Vec<&str> = text_strs.iter().map(|s| s.as_str()).collect();
+                let mut tok = (*t.0).clone();
+                tok.with_truncation(Some(tokenizers::TruncationParams {
+                    max_length,
+                    ..Default::default()
+                }))
+                .map_err(|e| RuntimeError::new(format!("cannot configure truncation: {e}")))?;
+                let pad_id = tok.token_to_id("[PAD]").unwrap_or(0);
+                tok.with_padding(Some(tokenizers::PaddingParams {
+                    strategy: tokenizers::PaddingStrategy::BatchLongest,
+                    direction: tokenizers::PaddingDirection::Right,
+                    pad_to_multiple_of: None,
+                    pad_id,
+                    pad_type_id: 0,
+                    pad_token: "[PAD]".to_string(),
+                }));
+                let encodings = tok
+                    .encode_batch(refs, true)
+                    .map_err(|e| RuntimeError::new(format!("cannot encode the batch: {e}")))?;
+                let n = encodings.len();
+                let width = if pad_to_max {
+                    max_length
+                } else {
+                    encodings
+                        .iter()
+                        .map(|e| e.get_ids().len())
+                        .max()
+                        .unwrap_or(0)
+                        .min(max_length)
+                };
+                let mut input_ids = vec![0_i64; n * width];
+                let mut attention_mask = vec![0_i64; n * width];
+                for (i, e) in encodings.iter().enumerate() {
+                    for (j, &id) in e.get_ids().iter().take(width).enumerate() {
+                        input_ids[i * width + j] = i64::from(id);
+                    }
+                    // `encode_batch` já aplica padding ao próprio Encoding: o mask real vem
+                    // de `get_attention_mask()`, não do comprimento de `get_ids()`.
+                    for (j, &m) in e.get_attention_mask().iter().take(width).enumerate() {
+                        attention_mask[i * width + j] = i64::from(m);
+                    }
+                }
+                Ok(Value::Tuple(Arc::new(vec![
+                    Value::Tensor(Arc::new(TensorVal::from_i64(vec![n, width], input_ids))),
+                    Value::Tensor(Arc::new(TensorVal::from_i64(
+                        vec![n, width],
+                        attention_mask,
+                    ))),
+                ])))
+            }
             "std::onnx::load" => {
-                let path = crate::std_impl::want_str(&args[0])?;
+                if !(1..=2).contains(&args.len()) {
+                    return Ok(fail(Value::str(format!(
+                        "std.onnx.load takes a path and an optional provider, found {} argument(s)",
+                        args.len()
+                    ))));
+                }
+                let path = crate::std_impl::want_str(&args[0])?.to_string();
+                let provider = if args.len() == 2 {
+                    crate::std_impl::want_str(&args[1])?.to_string()
+                } else {
+                    "cpu".to_string()
+                };
                 // Check the capability first: a missing library is an Err naming the install command,
                 // not a "cannot load the model" message about a file that was never opened.
                 let env = environment()?;
+                let mut eps: Vec<ExecutionProviderDispatch> = Vec::new();
+                match provider.as_str() {
+                    "cpu" => {}
+                    #[cfg(feature = "onnx-cuda")]
+                    "cuda" => eps.push(CUDA::default().build()),
+                    #[cfg(feature = "onnx-tensorrt")]
+                    "tensorrt" => eps.push(TensorRT::default().build()),
+                    #[cfg(feature = "onnx-directml")]
+                    "directml" => eps.push(DirectML::default().build()),
+                    #[cfg(feature = "onnx-coreml")]
+                    "coreml" => eps.push(CoreML::default().build()),
+                    other => {
+                        let mut names = vec!["cpu"];
+                        #[cfg(feature = "onnx-cuda")]
+                        names.push("cuda");
+                        #[cfg(feature = "onnx-tensorrt")]
+                        names.push("tensorrt");
+                        #[cfg(feature = "onnx-directml")]
+                        names.push("directml");
+                        #[cfg(feature = "onnx-coreml")]
+                        names.push("coreml");
+                        return Ok(fail(Value::str(format!(
+                            "std.onnx.load: provider `{other}` is not in this build; available: {}",
+                            names.join(", ")
+                        ))));
+                    }
+                }
                 let threads = std::thread::available_parallelism().map_or(1, |p| p.get());
                 let built = (|| -> Result<Session, String> {
                     let b = Session::builder(env).map_err(|e| e.to_string())?;
-                    let b = b
+                    let mut b = b
                         .with_optimization_level(GraphOptimizationLevel::Level3)
+                        .map_err(|e| e.to_string())?
+                        .with_intra_threads(threads)
                         .map_err(|e| e.to_string())?;
-                    let mut b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
+                    if !eps.is_empty() {
+                        b = b.with_execution_providers(eps).map_err(|e| e.to_string())?;
+                    }
                     b.commit_from_file(&*path).map_err(|e| e.to_string())
                 })();
                 Ok(match built {
@@ -594,6 +840,23 @@ mod enabled {
                     }
                     Err(e) => fail(Value::str(format!("cannot load the model {path}: {e}"))),
                 })
+            }
+            "std::onnx::providers" => {
+                // The capability has to be present: an empty list would make a health check look healthy
+                // on a machine with no ONNX Runtime at all.
+                let _env = environment()?;
+                let mut names = vec!["cpu".to_string()];
+                #[cfg(feature = "onnx-cuda")]
+                names.push("cuda".to_string());
+                #[cfg(feature = "onnx-tensorrt")]
+                names.push("tensorrt".to_string());
+                #[cfg(feature = "onnx-directml")]
+                names.push("directml".to_string());
+                #[cfg(feature = "onnx-coreml")]
+                names.push("coreml".to_string());
+                Ok(Value::vec(
+                    names.iter().map(|n| Value::str(n.as_str())).collect(),
+                ))
             }
             "std::tokenize::load" => {
                 let path = crate::std_impl::want_str(&args[0])?;
@@ -806,6 +1069,105 @@ mod enabled {
         }
     }
 
+    /// Join the first output of consecutive chunks along the first dimension, so a chunked
+    /// `run_batch` gives the same rows in the same order as one call over the whole batch (#581).
+    #[allow(clippy::items_after_test_module)]
+    fn concat_outputs(values: &[OnnxValue]) -> Result<OnnxValue, RuntimeError> {
+        let Some(first) = values.first() else {
+            return err("OnnxModel.run_batch: the model produced no output");
+        };
+        if first.shape.is_empty() {
+            return err("OnnxModel.run_batch: the output has no batch dimension");
+        }
+        let data = match &first.data {
+            Data::F32(_) | Data::F32Shared(_) => {
+                let mut joined = Vec::new();
+                for v in values {
+                    let Some(s) = v.f32_slice() else {
+                        return err("OnnxModel.run_batch: a chunk output is not float32");
+                    };
+                    joined.extend_from_slice(s);
+                }
+                Data::F32(Arc::new(joined))
+            }
+            Data::I64(_) => {
+                let mut joined = Vec::new();
+                for v in values {
+                    let Data::I64(s) = &v.data else {
+                        return err("OnnxModel.run_batch: chunk outputs have different types");
+                    };
+                    joined.extend_from_slice(s);
+                }
+                Data::I64(Arc::new(joined))
+            }
+            Data::Bool(_) => {
+                let mut joined = Vec::new();
+                for v in values {
+                    let Data::Bool(s) = &v.data else {
+                        return err("OnnxModel.run_batch: chunk outputs have different types");
+                    };
+                    joined.extend_from_slice(s);
+                }
+                Data::Bool(Arc::new(joined))
+            }
+        };
+        let mut shape = first.shape.clone();
+        if let Some(d) = shape.first_mut() {
+            *d = values
+                .iter()
+                .map(|v| v.shape.first().copied().unwrap_or(0))
+                .sum();
+        }
+        Ok(OnnxValue { shape, data })
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::items_after_test_module)]
+    mod concat_tests {
+        use super::*;
+
+        #[test]
+        fn chunk_outputs_join_back_into_one_value() {
+            let a = OnnxValue {
+                shape: vec![2, 2],
+                data: Data::F32(Arc::new(vec![1.0, 2.0, 3.0, 4.0])),
+            };
+            let b = OnnxValue {
+                shape: vec![1, 2],
+                data: Data::F32(Arc::new(vec![5.0, 6.0])),
+            };
+            let joined = concat_outputs(&[a, b]).expect("concat should work");
+            assert_eq!(joined.shape, vec![3, 2]);
+            assert_eq!(joined.f32_slice().unwrap(), &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        }
+
+        #[test]
+        fn chunk_outputs_keep_int_and_bool_data() {
+            let a = OnnxValue {
+                shape: vec![2],
+                data: Data::I64(Arc::new(vec![1, 2])),
+            };
+            let b = OnnxValue {
+                shape: vec![1],
+                data: Data::I64(Arc::new(vec![3])),
+            };
+            let joined = concat_outputs(&[a, b]).expect("concat should work");
+            assert_eq!(joined.shape, vec![3]);
+            assert!(matches!(&joined.data, Data::I64(v) if v.as_slice() == [1, 2, 3]));
+
+            let a = OnnxValue {
+                shape: vec![1],
+                data: Data::Bool(Arc::new(vec![true])),
+            };
+            let b = OnnxValue {
+                shape: vec![1],
+                data: Data::Bool(Arc::new(vec![false])),
+            };
+            let joined = concat_outputs(&[a, b]).expect("concat should work");
+            assert!(matches!(&joined.data, Data::Bool(v) if v.as_slice() == [true, false]));
+        }
+    }
+
     pub fn model_method(m: &ModelVal, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         match name {
             "inputs" => Ok(io_list(&m.inputs)),
@@ -843,8 +1205,9 @@ mod enabled {
                 })
             }
             "run_batch" => {
-                // A batch is one ONNX Runtime call: the tensor keeps its batch dimension, and the
-                // output rows keep the order of the images that made them.
+                // A batch is one or more ONNX Runtime calls over consecutive rows of the tensor.
+                // The output rows keep the order of the images that made them whichever chunk was
+                // used (#581).
                 let Value::Tensor(t) = &args[0] else {
                     return err(format!(
                         "OnnxModel.run_batch takes a Tensor[f32, ..], found {}",
@@ -857,27 +1220,94 @@ mod enabled {
                         t.dtype()
                     ));
                 };
-                let shape: Vec<i64> = t.shape.iter().map(|d| *d as i64).collect();
+                let n_rows = t.shape.first().copied().unwrap_or(0);
+                let row_floats: usize = t.shape.iter().skip(1).product();
+                if n_rows.saturating_mul(row_floats) != slice.len() {
+                    return err(format!(
+                        "OnnxModel.run_batch: the tensor has {} shape and {} value(s)",
+                        t.shape
+                            .iter()
+                            .map(usize::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        slice.len()
+                    ));
+                }
+                let chunk = match args.get(1) {
+                    None => auto_chunk(n_rows, row_floats),
+                    Some(v) => {
+                        let c = crate::std_impl::want_i64(v)?;
+                        if c < 0 {
+                            return err(
+                                "OnnxModel.run_batch: chunk is 0 for one call, or a positive number of rows",
+                            );
+                        }
+                        if c == 0 {
+                            n_rows
+                        } else {
+                            (c as usize).min(n_rows)
+                        }
+                    }
+                };
                 let Some((name, _, _)) = m.inputs.first() else {
                     return err("OnnxModel.run_batch: the model has no input");
                 };
-                let input = TensorRef::from_array_view((shape, slice))
-                    .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
                 let mut session = m.session.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(
-                    match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
-                        Ok(outputs) => match outputs.iter().next() {
-                            Some((name, v)) => match from_ort(name, &v) {
-                                Ok(t) => ok(value(t)),
-                                Err(e) => fail(Value::str(e)),
+                if chunk >= n_rows {
+                    // The whole batch in one call: the fastest path for a small batch.
+                    let shape: Vec<i64> = t.shape.iter().map(|d| *d as i64).collect();
+                    let input = TensorRef::from_array_view((shape, slice))
+                        .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
+                    Ok(
+                        match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
+                            Ok(outputs) => match outputs.iter().next() {
+                                Some((name, v)) => match from_ort(name, &v) {
+                                    Ok(t) => ok(value(t)),
+                                    Err(e) => fail(Value::str(e)),
+                                },
+                                None => fail(Value::str(
+                                    "OnnxModel.run_batch: the model produced no output",
+                                )),
                             },
-                            None => fail(Value::str(
-                                "OnnxModel.run_batch: the model produced no output",
-                            )),
+                            Err(e) => fail(Value::str(format!("the model failed: {e}"))),
                         },
-                        Err(e) => fail(Value::str(format!("the model failed: {e}"))),
-                    },
-                )
+                    )
+                } else {
+                    // Consecutive chunks, one call each; their first outputs are joined back into
+                    // one value so the caller sees the same result as a single call.
+                    let mut outputs = Vec::new();
+                    for start in (0..n_rows).step_by(chunk) {
+                        let end = (start + chunk).min(n_rows);
+                        let part = &slice[start * row_floats..end * row_floats];
+                        let mut shape = t.shape.clone();
+                        if let Some(d) = shape.first_mut() {
+                            *d = end - start;
+                        }
+                        let shape: Vec<i64> = shape.iter().map(|d| *d as i64).collect();
+                        let input = TensorRef::from_array_view((shape, part))
+                            .map_err(|e| RuntimeError::new(format!("OnnxModel.run_batch: {e}")))?;
+                        match session.run(vec![(name.clone(), SessionInputValue::from(input))]) {
+                            Ok(ran) => match ran.iter().next() {
+                                Some((out_name, v)) => match from_ort(out_name, &v) {
+                                    Ok(out) => outputs.push(out),
+                                    Err(e) => return Ok(fail(Value::str(e))),
+                                },
+                                None => {
+                                    return Ok(fail(Value::str(
+                                        "OnnxModel.run_batch: the model produced no output",
+                                    )));
+                                }
+                            },
+                            Err(e) => {
+                                return Ok(fail(Value::str(format!("the model failed: {e}"))));
+                            }
+                        }
+                    }
+                    Ok(match concat_outputs(&outputs) {
+                        Ok(out) => ok(value(out)),
+                        Err(e) => fail(Value::str(e.to_string())),
+                    })
+                }
             }
             _ => err(format!("OnnxModel has no method `{name}`")),
         }

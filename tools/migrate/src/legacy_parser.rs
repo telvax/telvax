@@ -1128,6 +1128,7 @@ where
                 path,
                 group: group.unwrap_or_default(),
                 aliases: Vec::new(),
+                wildcard: false,
                 span: rng(e.span()),
             })
         });

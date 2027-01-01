@@ -43,9 +43,9 @@ pub fn is_infer(t: &Type) -> bool {
 /// `std.image.load` (RFC 0032); kept here so the parser, module loader and checker agree.
 pub const STD_MODULES: &[&str] = &[
     "ai", "bytes", "cache", "collect", "crypto", "db", "debug", "dist", "encoding", "env", "frame",
-    "fs", "http", "image", "io", "iter", "json", "log", "map", "math", "metrics", "ml", "model",
-    "onnx", "option", "path", "plot", "process", "random", "result", "set", "sparse", "string",
-    "table", "task", "tensor", "test", "text", "time", "tokenize", "vecstore",
+    "fs", "gcp", "http", "image", "io", "iter", "json", "log", "map", "math", "metrics", "ml",
+    "model", "onnx", "option", "path", "plot", "process", "random", "rate", "result", "set",
+    "sparse", "string", "table", "task", "tensor", "test", "text", "time", "tokenize", "vecstore",
 ];
 
 /// Whether `name` is a std module that may be written without the `std.` prefix.
@@ -81,15 +81,18 @@ pub struct Serve {
     pub span: Span,
 }
 
-/// `import a.b.C` or `from std.http import Request, Response`, each name optionally `as other`.
+/// `import a.b.C`, `from std.http import Request, Response` or `use std.http.*`, each name
+/// optionally `as other`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Import {
     pub path: Vec<Ident>,
-    /// Empty for a plain import; the names after `import` in `from a import b, c`.
+    /// Empty for a plain or wildcard import; the names after `import` in `from a import b, c`.
     pub group: Vec<Ident>,
     /// The `as` names, one per imported name (`group`, or the last part of `path` for a plain
     /// import). May be empty or shorter than that list: a missing entry means no `as`.
     pub aliases: Vec<Option<Ident>>,
+    /// `use path.*`: bring every public item of the module into the file (RFC 0039).
+    pub wildcard: bool,
     pub span: Span,
 }
 

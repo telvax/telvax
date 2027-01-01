@@ -1,0 +1,13 @@
+# Single manifest for local `tvdev` checks and CI tiers (RFC 0037).
+[checks]
+check_fmt = "cargo fmt --all --check"
+check_build = "cargo check --workspace"
+
+[binaries]
+telvax = { crate = "telvax_cli", bin = "telvax", features = "default" }
+tvpm = { crate = "telvax_pkg", bin = "tvpm", features = "default" }
+
+[tiers]
+develop = ["fmt", "check"]
+pre-release = ["fmt", "check", "test", "bundle"]
+main = ["fmt", "check", "test", "bundle", "release"]

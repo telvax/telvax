@@ -1197,3 +1197,193 @@ fn a_model_travels_between_programs_and_shows_its_type_as_written() {
         "{out}"
     );
 }
+
+#[test]
+fn infer_and_chat_run_a_tiny_hf_fixture_like_the_library() {
+    use std::io::Write;
+
+    let dir = std::env::temp_dir().join(format!(
+        "telvax-tools-infer-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c, l, h, hkv, d, i, v) = (8usize, 1usize, 2usize, 1usize, 4usize, 16usize, 16usize);
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::json!({
+            "architectures": ["Qwen2ForCausalLM"], "hidden_size": c,
+            "num_hidden_layers": l, "num_attention_heads": h, "num_key_value_heads": hkv,
+            "intermediate_size": i, "vocab_size": v, "head_dim": d,
+            "rms_norm_eps": 1e-5, "rope_theta": 10000.0,
+            "max_position_embeddings": 64, "tie_word_embeddings": true, "eos_token_id": 2
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut vocab = serde_json::Map::new();
+    for id in 0..v {
+        let tok = match id {
+            2 => "<|endoftext|>".into(),
+            3 => "▁hello".into(),
+            4 => "▁world".into(),
+            other => format!("▁w{other}"),
+        };
+        vocab.insert(tok, serde_json::json!(id));
+    }
+    std::fs::write(
+        dir.join("tokenizer.json"),
+        serde_json::json!({
+            "version": "1.0", "truncation": null, "padding": null,
+            "added_tokens": [{"id": 2, "content": "<|endoftext|>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true}],
+            "normalizer": null,
+            "pre_tokenizer": {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true},
+            "post_processor": null,
+            "decoder": {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true},
+            "model": {"type": "BPE", "dropout": null, "unk_token": "▁w0", "vocab": vocab, "merges": []}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut seed = 12345u64;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (((seed >> 33) as f32) / ((1u64 << 31) as f32)) * 0.02 - 0.01
+    };
+    let mut entries: Vec<(String, Vec<usize>, Vec<f32>)> = Vec::new();
+    let mut add = |name: &str, shape: Vec<usize>, scale: f32| {
+        let n: usize = shape.iter().product();
+        entries.push((
+            name.to_string(),
+            shape,
+            (0..n).map(|_| next() * scale).collect(),
+        ));
+    };
+    add("model.embed_tokens.weight", vec![v, c], 1.0);
+    add("model.layers.0.input_layernorm.weight", vec![c], 0.01);
+    add(
+        "model.layers.0.self_attn.q_proj.weight",
+        vec![h * d, c],
+        0.5,
+    );
+    add(
+        "model.layers.0.self_attn.k_proj.weight",
+        vec![hkv * d, c],
+        0.5,
+    );
+    add(
+        "model.layers.0.self_attn.v_proj.weight",
+        vec![hkv * d, c],
+        0.5,
+    );
+    add(
+        "model.layers.0.self_attn.o_proj.weight",
+        vec![c, h * d],
+        0.5,
+    );
+    add(
+        "model.layers.0.post_attention_layernorm.weight",
+        vec![c],
+        0.01,
+    );
+    add("model.layers.0.mlp.gate_proj.weight", vec![i, c], 0.5);
+    add("model.layers.0.mlp.up_proj.weight", vec![i, c], 0.5);
+    add("model.layers.0.mlp.down_proj.weight", vec![c, i], 0.5);
+    add("model.norm.weight", vec![c], 0.01);
+    for x in &mut entries {
+        if x.0.ends_with("layernorm.weight") || x.0 == "model.norm.weight" {
+            for f in &mut x.2 {
+                *f += 1.0;
+            }
+        }
+    }
+    let embed_bytes: Vec<u8> = entries[0].2.iter().flat_map(|x| x.to_le_bytes()).collect();
+    entries.push(("lm_head.weight".into(), vec![v, c], vec![]));
+    let mut header = serde_json::Map::new();
+    let mut data: Vec<u8> = Vec::new();
+    for (name, shape, xs) in &entries {
+        let bytes = if name == "lm_head.weight" {
+            embed_bytes.clone()
+        } else {
+            xs.iter().flat_map(|x| x.to_le_bytes()).collect()
+        };
+        let begin = data.len();
+        data.extend_from_slice(&bytes);
+        header.insert(
+            name.clone(),
+            serde_json::json!({"dtype": "F32", "shape": shape, "data_offsets": [begin, data.len()]}),
+        );
+    }
+    let mut head = serde_json::Value::Object(header).to_string().into_bytes();
+    while (head.len() + 8) % 8 != 0 {
+        head.push(b' ');
+    }
+    let mut out = (head.len() as u64).to_le_bytes().to_vec();
+    out.extend_from_slice(&head);
+    out.extend_from_slice(&data);
+    std::fs::write(dir.join("model.safetensors"), out).unwrap();
+
+    let path = dir.to_str().unwrap();
+    let want = telvax_runtime::transformer::infer(path, "hello world", 4, 1.0, 1.0, 0, 0).unwrap();
+    let (ok, got, err) = run(&[
+        "infer",
+        path,
+        "--prompt",
+        "hello world",
+        "--max-new-tokens",
+        "4",
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(got.trim(), want);
+    let (ok, got2, _) = run(&[
+        "infer",
+        path,
+        "--prompt",
+        "hello world",
+        "--max-new-tokens",
+        "4",
+        "--temperature",
+        "0.9",
+        "--top-p",
+        "0.95",
+        "--top-k",
+        "8",
+        "--seed",
+        "42",
+    ]);
+    assert!(ok);
+    let want2 =
+        telvax_runtime::transformer::infer(path, "hello world", 4, 0.9, 0.95, 8, 42).unwrap();
+    assert_eq!(got2.trim(), want2);
+
+    let mut child = Command::new(TELVAX)
+        .arg("chat")
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"hello world\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("telvax chat"), "{text}");
+    assert!(text.contains(&want), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
