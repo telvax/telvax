@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0-rc.29
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.28. Review before publishing. -->
+
+* **Fixes (ci):** pinned toolchain action ref ([#785](https://github.com/telvax/telvax/pull/785))
+* **Fixes:** clippy under gpu and llvm features ([#786](https://github.com/telvax/telvax/pull/786))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
