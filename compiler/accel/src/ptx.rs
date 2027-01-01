@@ -135,7 +135,7 @@ fn binary(name: &str, op: &str, suffix: &str) -> String {
     let ty = storage(suffix);
     header(
         &format!("{name}_{suffix}"),
-        &format!("ptr addrspace(1) %a, ptr addrspace(1) %b, ptr addrspace(1) %out, i32 %n"),
+        "ptr addrspace(1) %a, ptr addrspace(1) %b, ptr addrspace(1) %out, i32 %n",
         "%n",
     ) + &format!(
         "body:

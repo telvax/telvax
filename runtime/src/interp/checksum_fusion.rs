@@ -141,6 +141,7 @@ fn finish(want_hex: bool, digest: Vec<u8>) -> Value {
 }
 
 /// Compile-time fusion for the fast closure-tree interpreter.
+#[allow(dead_code)]
 pub(super) fn compile(it: &Interp, path: &str, args: &[hir::Expr], result: &Ty) -> Option<Code> {
     let chain = recognize(path, args)?;
     if check_caps(it, chain.paths)?.is_err() {
