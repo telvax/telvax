@@ -427,6 +427,9 @@ mod infra_tests {
     #[test]
     fn plan_apply_state_and_destroy_round_trip() {
         let (url, store, handle) = mock();
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("NO_PROXY", "127.0.0.1,localhost") };
         unsafe { std::env::set_var("TELVAX_INFRA_ENDPOINT", &url) };
         unsafe { std::env::set_var("TELVAX_GCP_ACCESS_TOKEN", "test-token") };
         let spec = json!({

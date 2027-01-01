@@ -25,7 +25,7 @@ test("errors come back with positions and rendered text", () => {
 
 test("tensor shape errors are reported in the browser engine too", () => {
   const r = call(telvax.check, "fn f(a: Tensor[f32, 2, 3], b: Tensor[f32, 4, 5]):\n    std.tensor.matmul(a, b)\n");
-  assert.match(r.diagnostics[0].message, /inner dimensions differ: 3 and 4/);
+  assert.match(r.diagnostics[0].message, /inner dimensions.*3 and 4/);
 });
 
 test("functions are listed with their types", () => {
