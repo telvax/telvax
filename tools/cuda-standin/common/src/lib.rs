@@ -1,4 +1,3 @@
-#![allow(non_snake_case)]
 #![cfg(unix)]
 #![allow(clippy::missing_safety_doc)]
 //! Shared stand-in state for `libtelvax_fake_cuda.so` and `libtelvax_fake_cublasLt.so`.
