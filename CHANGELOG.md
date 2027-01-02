@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-rc.30
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.29. Review before publishing. -->
+
+* **Fixes:** align develop with main CI requirements ([#787](https://github.com/telvax/telvax/pull/787))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
