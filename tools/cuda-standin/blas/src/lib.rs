@@ -1,3 +1,5 @@
+#![allow(non_snake_case)]
+#![cfg(unix)]
 #![allow(clippy::missing_safety_doc)]
 //! `libtelvax_fake_cublasLt.so`: stand-in for the cuBLASLt C ABI on a GPU-less server.
 //! Records descriptor attributes, heuristic results and matmul arguments; executes the row-major
