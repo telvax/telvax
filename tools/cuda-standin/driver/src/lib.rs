@@ -1,3 +1,5 @@
+#![allow(non_snake_case)]
+#![cfg(unix)]
 #![allow(clippy::missing_safety_doc)]
 //! `libtelvax_fake_cuda.so`: stand-in for the CUDA Driver API C ABI on a GPU-less server.
 //! Records every call, mirrors device memory on the host and executes PTX kernel semantics.
