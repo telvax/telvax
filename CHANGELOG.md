@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0-rc.41
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.40. Review before publishing. -->
+
+* **Fixes:** harden CLI sandbox tests against ETXTBSY ([#800](https://github.com/telvax/telvax/pull/800))
+
+* **Chore:** sync develop into main (clippy clean, pinned nightly) ([#784](https://github.com/telvax/telvax/pull/784))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
