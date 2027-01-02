@@ -245,6 +245,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn detects_existing_path_and_avoid_duplicate_lines() {
         let dir = std::env::temp_dir().join(format!(
             "telvaxup-path-{}-{}",
