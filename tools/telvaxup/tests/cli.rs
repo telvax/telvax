@@ -1,3 +1,6 @@
+//! POSIX-only end-to-end tests (shell shims and #!/bin/sh fixtures); Windows shims are .cmd/.bat.
+#![cfg(not(windows))]
+
 //! End-to-end tests for `telvaxup` against local `file://` and HTTP mirrors.
 
 use std::fs;
