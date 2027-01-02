@@ -356,7 +356,7 @@ fn lazy_and_batch_readers_infer_their_schemas() {
     );
     let csv = format!(
         "{}/../../examples/dataframe/sales.csv",
-        env!("CARGO_MANIFEST_DIR")
+        env!("CARGO_MANIFEST_DIR").replace('\\', "/")
     );
     let csv = csv.as_str();
     let ipc_path = std::env::temp_dir().join(format!("tvx-rfc0060-{}.feather", std::process::id()));
@@ -369,7 +369,7 @@ fn lazy_and_batch_readers_infer_their_schemas() {
         let mut writer = FileWriter::try_new(file, &schema).unwrap();
         writer.finish().unwrap();
     }
-    let ipc = ipc_path.to_str().unwrap();
+    let ipc = ipc_path.to_string_lossy().replace('\\', "/");
     let src = format!(
         r#"
 fn main():
