@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-rc.39
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.38. Review before publishing. -->
+
+* **Fixes:** Windows telvaxup .cmd shims and POSIX-only test ([#798](https://github.com/telvax/telvax/pull/798))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
