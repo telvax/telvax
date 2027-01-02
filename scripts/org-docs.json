@@ -1,0 +1,52 @@
+{
+  "canonical": {
+    "install_sh": "curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.sh | sh",
+    "install_ps1": "irm https://raw.githubusercontent.com/telvax/telvax/main/scripts/install.ps1 | iex",
+    "install_up_sh": "curl -fsSL https://raw.githubusercontent.com/telvax/telvax/main/scripts/install-telvaxup.sh | sh",
+    "install_up_ps1": "irm https://raw.githubusercontent.com/telvax/telvax/main/scripts/install-telvaxup.ps1 | iex",
+    "channels": "Homebrew (`brew install telvax/tap/telvax`), WinGet (`winget install Telvax.Telvax`), Scoop and the APT / DNF / Arch Linux repositories. Set `TELVAX_METHOD=apt|dnf|pacman|brew|scoop|winget` on `install.sh` to delegate, or use `telvaxup` to keep several compiler versions side by side. See [Installing Telvax](https://github.com/telvax/telvax/blob/develop/docs/guide/install.md)."
+  },
+  "targets": [
+    {
+      "repo": "packages",
+      "file": "README.md",
+      "template": "channels"
+    },
+    {
+      "repo": "registry",
+      "file": "README.md",
+      "template": "package",
+      "package": "registry"
+    },
+    {
+      "repo": "aws",
+      "file": "README.md",
+      "template": "package",
+      "package": "aws"
+    },
+    {
+      "repo": "learn",
+      "file": "README.md",
+      "template": "package",
+      "package": "learn"
+    },
+    {
+      "repo": "mlflow",
+      "file": "README.md",
+      "template": "package",
+      "package": "mlflow"
+    },
+    {
+      "repo": "ner",
+      "file": "README.md",
+      "template": "package",
+      "package": "ner"
+    },
+    {
+      "repo": "marian",
+      "file": "README.md",
+      "template": "package",
+      "package": "marian"
+    }
+  ]
+}

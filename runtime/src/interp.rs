@@ -2,6 +2,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
+thread_local! {
+    static CANCEL_CURRENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::Value as Json;
@@ -13,7 +18,12 @@ use crate::std_impl;
 #[cfg(feature = "gpu")]
 mod gpu_chain;
 
+mod block_fusion;
+mod checksum_fusion;
 mod compile;
+mod native_loops;
+mod native_metrics;
+mod tensor_fusion;
 
 /// The compiled body of a closure, kept by the closure value.
 #[derive(Clone)]
@@ -37,6 +47,8 @@ pub enum Device {
     /// A GPU through `wgpu` (needs the `gpu` feature). Results agree with the CPU path to
     /// single-precision tolerance, not bit for bit.
     Gpu,
+    /// NVIDIA CUDA through the dynamic driver/cuBLASLt launcher (needs the `cuda` feature).
+    Cuda,
 }
 
 /// Runs `std.dist.map` somewhere other than the calling thread: other processes, other machines,
@@ -171,6 +183,8 @@ pub struct Interp {
     me: std::sync::OnceLock<std::sync::Weak<Interp>>,
     /// Background tasks running now.
     background: std::sync::atomic::AtomicUsize,
+    /// Per-interpreter autodiff variables and active tape scope (RFC 0051).
+    pub(crate) autograd: Arc<crate::autograd::AutogradState>,
 }
 
 /// How many `std.task.spawn` tasks may run at once.
@@ -179,6 +193,14 @@ const MAX_BACKGROUND: usize = 256;
 struct Mock {
     replacement: Value,
     calls: i64,
+}
+
+#[cfg(feature = "cuda")]
+impl Drop for Interp {
+    fn drop(&mut self) {
+        // Release CUDA buffers held by watch() vars, optimizer slots and device tapes.
+        self.autograd.cuda.clear_all();
+    }
 }
 
 impl fmt::Debug for Interp {
@@ -497,6 +519,7 @@ impl Interp {
             profiling: std::sync::atomic::AtomicBool::new(false),
             me: std::sync::OnceLock::new(),
             background: std::sync::atomic::AtomicUsize::new(0),
+            autograd: crate::autograd::AutogradState::new(),
         };
         for g in &program.globals {
             let mut ctx = Ctx {
@@ -656,6 +679,11 @@ impl Interp {
         let v = match device {
             Device::Cpu => 0,
             Device::Gpu => 1,
+            Device::Cuda => {
+                #[cfg(feature = "cuda")]
+                crate::cuda::mark_requested();
+                2
+            }
         };
         self.device.store(v, std::sync::atomic::Ordering::Relaxed);
     }
@@ -663,6 +691,7 @@ impl Interp {
     pub(crate) fn device(&self) -> Device {
         match self.device.load(std::sync::atomic::Ordering::Relaxed) {
             1 => Device::Gpu,
+            2 => Device::Cuda,
             _ => Device::Cpu,
         }
     }
@@ -804,7 +833,7 @@ impl Interp {
     }
 
     /// The replacement for `key`, counting the call, when a test mocked it.
-    fn mock_for(&self, key: &str) -> Option<Value> {
+    pub(crate) fn mock_for(&self, key: &str) -> Option<Value> {
         if !self.mocked.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
@@ -882,6 +911,11 @@ impl Interp {
         self.structs.get(name).map(Vec::as_slice)
     }
 
+    /// The names of all functions defined in the program.
+    pub fn fn_names(&self) -> impl Iterator<Item = &str> {
+        self.fns.keys().map(String::as_str)
+    }
+
     /// Parameter names / types and the return type of function `name`.
     pub fn signature(&self, name: &str) -> Option<(Vec<(String, Ty)>, Ty)> {
         self.fns.get(name).map(|f| {
@@ -936,10 +970,10 @@ impl Interp {
             .get(schema)
             .ok_or_else(|| RuntimeError::new(format!("unknown type `{schema}`")))?;
         let batch = crate::table::conform(batch, fields)?;
-        Ok(Value::Table(Arc::new(crate::value::TableVal {
-            schema: schema.to_string(),
+        Ok(Value::Table(Arc::new(crate::value::TableVal::new(
+            schema.to_string(),
             batch,
-        })))
+        ))))
     }
 
     pub fn endpoint_names(&self) -> Vec<String> {
@@ -1031,6 +1065,16 @@ impl Interp {
     /// `std.task.run(task)`: runs a task from code that is not async.
     /// Puts the interpreter in an `Arc`, so that `std.task.spawn` can run a task after the call that
     /// started it has returned. Without it `spawn` waits for the task.
+    /// Shares the top-level globals (including `RateLimiter`, `Cache` and `Db` handles) with
+    /// another interpreter, so a pool of worker interpreters behaves as one program.
+    pub fn share_globals_from(&mut self, other: &Interp) {
+        if let Some(globals) = other.frozen_globals.get() {
+            self.frozen_globals = std::sync::OnceLock::new();
+            let _ = self.frozen_globals.set(globals.clone());
+            self.globals = RwLock::new(HashMap::new());
+        }
+    }
+
     pub fn into_shared(self) -> Arc<Interp> {
         Arc::new_cyclic(|weak| {
             let _ = self.me.set(weak.clone());
@@ -1065,6 +1109,12 @@ impl Interp {
                 (other, _) => other.map(|_| Value::Unit),
             };
         };
+        let handle = Arc::new(crate::value::TaskHandleVal::new());
+        let cancel = handle.cancel_flag();
+        let handle_thread = handle.clone();
+        if handle.cancelled() {
+            return Ok(Value::Native(crate::value::Native::TaskHandle(handle)));
+        }
         use std::sync::atomic::Ordering::SeqCst;
         if self.background.fetch_add(1, SeqCst) >= MAX_BACKGROUND {
             self.background.fetch_sub(1, SeqCst);
@@ -1077,6 +1127,7 @@ impl Interp {
         let spawned = std::thread::Builder::new()
             .name("telvax-task".into())
             .spawn(move || {
+                CANCEL_CURRENT.with(|c| *c.borrow_mut() = Some(cancel.clone()));
                 if let Err(e) = shared.run_task_value(&task) {
                     match &on_error {
                         Some(handler) => {
@@ -1092,10 +1143,14 @@ impl Interp {
                         None => eprintln!("background task failed: {e}"),
                     }
                 }
+                handle_thread.set_done();
                 shared.background.fetch_sub(1, SeqCst);
             });
         match spawned {
-            Ok(_) => Ok(Value::Unit),
+            Ok(join) => {
+                handle.set_join(join);
+                Ok(Value::Native(crate::value::Native::TaskHandle(handle)))
+            }
             Err(e) => {
                 self.background.fetch_sub(1, SeqCst);
                 Err(RuntimeError::new(format!("cannot start a task: {e}")))
@@ -1265,7 +1320,7 @@ impl Interp {
     }
 
     /// Applies a closure or function value (used by std higher-order functions).
-    pub(crate) fn apply(&self, f: &Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
+    pub fn apply(&self, f: &Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
         self.apply_at(f, args.into(), 0).map_err(|c| match c {
             Ctrl::Fail(e) => e,
             Ctrl::Return(v) => RuntimeError::new(format!("stray return of {v}")),
@@ -1448,6 +1503,13 @@ impl Interp {
     fn block(&self, b: &hir::Block, ctx: &mut Ctx) -> Eval {
         for s in &b.stmts {
             self.point(telvax_hir::coverage::stmt_start(s), ctx);
+            if CANCEL_CURRENT.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+            }) {
+                return fail("task cancelled");
+            }
             match s {
                 hir::Stmt::Let { local, init } => {
                     let v = self.eval(init, ctx)?;
@@ -1556,6 +1618,26 @@ impl Interp {
     fn eval_mutation_and_loops(&self, e: &hir::Expr, ctx: &mut Ctx) -> Eval {
         match &e.kind {
             ExprKind::Assign { place, value } => {
+                if let Some(rhs) = append_rhs(place, value) {
+                    let v = self.eval(rhs, ctx)?;
+                    let appended = ctx
+                        .env
+                        .get(&place.local)
+                        .is_some_and(|current| try_in_place_append(current, &v));
+                    if appended {
+                        return Ok(Value::Unit);
+                    }
+                    if let Some(current) = ctx.env.get(&place.local).cloned() {
+                        let joined = crate::std_impl::call_function(
+                            self,
+                            "std::iter::concat",
+                            vec![current, v].into(),
+                            &e.ty,
+                        )?;
+                        ctx.env.insert(place.local, joined);
+                        return Ok(Value::Unit);
+                    }
+                }
                 // Order: the value, then the place's index expressions left to right.
                 let v = self.eval(value, ctx)?;
                 let mut steps = Vec::with_capacity(place.projs.len());
@@ -1639,6 +1721,16 @@ impl Interp {
                                 }
                                 return Ok(Value::Unit);
                             }
+                            Value::LazyTable(l) => {
+                                let t = crate::table::force_table(self, l.as_ref())?;
+                                for i in 0..t.rows() {
+                                    ctx.env.insert(var.id, t.row(i)?);
+                                    if !self.loop_body(body, ctx)? {
+                                        break;
+                                    }
+                                }
+                                return Ok(Value::Unit);
+                            }
                             _ => return fail("`for` needs a Vec or a Table"),
                         };
                         // Live view: element assignments inside the loop are visible to later
@@ -1671,7 +1763,7 @@ impl Interp {
                     owned = b;
                     (&owned, i)
                 };
-                index_value(base, i)
+                index_value(self, base, i)
             }
             ExprKind::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -1694,7 +1786,7 @@ impl Interp {
         crate::show::show(v, Some(ty), &env, quoted)
     }
 
-    fn eval(&self, e: &hir::Expr, ctx: &mut Ctx) -> Eval {
+    pub(crate) fn eval(&self, e: &hir::Expr, ctx: &mut Ctx) -> Eval {
         use std::sync::atomic::Ordering::Relaxed;
         let fuel = self.fuel.load(Relaxed);
         if fuel != u64::MAX {
@@ -1788,6 +1880,9 @@ impl Interp {
                             )))
                         }),
                     Some(Value::Table(t)) => Ok(t.column(name)?),
+                    Some(Value::LazyTable(l)) => {
+                        Ok(crate::table::force_table(self, l.as_ref())?.column(name)?)
+                    }
                     Some(Value::Tuple(items)) => name
                         .parse::<usize>()
                         .ok()
@@ -1807,6 +1902,9 @@ impl Interp {
             }
             ExprKind::Field { base, name } => match self.eval(base, ctx)? {
                 Value::Table(t) => Ok(t.column(name)?),
+                Value::LazyTable(l) => {
+                    Ok(crate::table::force_table(self, l.as_ref())?.column(name)?)
+                }
                 Value::Struct(s) => s
                     .fields
                     .iter()
@@ -2069,6 +2167,9 @@ impl Interp {
                 if let Some(v) = self.gpu_chain(path, args, result, ctx)? {
                     return Ok(v);
                 }
+                if let Some(v) = checksum_fusion::try_call(self, path.joined(), args, ctx) {
+                    return v;
+                }
                 let mut args = eval_args(self, ctx)?;
                 match path.as_slice() {
                     [n] if n == "Ok" || n == "Err" => {
@@ -2124,7 +2225,7 @@ impl Interp {
                 if name == "save" && matches!(receiver, Value::Native(Native::OnnxModel(_))) {
                     self.require("std::model::save")?;
                 }
-                Ok(std_impl::call_method(receiver, name, args)?)
+                Ok(std_impl::call_method(receiver, name, args, Some(self))?)
             }
             ExprKind::Field { base, name } => {
                 let receiver = self.eval(base, ctx)?;
@@ -2144,7 +2245,7 @@ impl Interp {
                 if name == "save" && matches!(&receiver, Value::Native(Native::OnnxModel(_))) {
                     self.require("std::model::save")?;
                 }
-                Ok(std_impl::call_method(&receiver, name, args)?)
+                Ok(std_impl::call_method(&receiver, name, args, Some(self))?)
             }
             _ => {
                 let f = self.eval(callee, ctx)?;
@@ -2212,6 +2313,20 @@ impl Interp {
                 Gt => a > b,
                 _ => a >= b,
             })),
+            // Two durations order by their seconds (RFC 0040), as `value::compare` does.
+            (
+                Lt | LtEq | Gt | GtEq,
+                Value::Native(Native::Duration(a)),
+                Value::Native(Native::Duration(b)),
+            ) => {
+                let ord = a.total_cmp(b);
+                Ok(Value::Bool(match op {
+                    Lt => ord.is_lt(),
+                    LtEq => ord.is_le(),
+                    Gt => ord.is_gt(),
+                    _ => ord.is_ge(),
+                }))
+            }
             // Variants without values are ordered as the enum declares them.
             (Lt | LtEq | Gt | GtEq, Value::Enum(a), Value::Enum(b)) if a.name == b.name => {
                 let (x, y) = (a.index, b.index);
@@ -2228,6 +2343,44 @@ impl Interp {
                 r.type_name()
             )),
         }
+    }
+}
+
+/// `local = local + rhs`: returns `rhs` when appending to the local's `Vec` in place is
+/// equivalent to `std.iter::concat`, so a loop accumulating a list is amortized O(1) rather than
+/// O(n^2). Other list value semantics (immutability, aliasing, element type) are unchanged.
+pub(super) fn append_rhs<'a>(place: &hir::Place, value: &'a hir::Expr) -> Option<&'a hir::Expr> {
+    if !place.projs.is_empty() || !matches!(value.ty, Ty::Vec(_)) {
+        return None;
+    }
+    let is_local = |e: &hir::Expr| matches!(&e.kind, ExprKind::Local(id) if *id == place.local);
+    match &value.kind {
+        ExprKind::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } if is_local(lhs) => Some(rhs.as_ref()),
+        // The checker lowers `List + List` to `std::iter::concat`.
+        ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Extern(p) if p.joined() == "std::iter::concat")
+                && args.len() == 2
+                && is_local(&args[0]) =>
+        {
+            Some(&args[1])
+        }
+        _ => None,
+    }
+}
+
+/// Try to append `rhs` into `local`'s unique `VecVal`. Returns false when the vector is shared,
+/// so the caller must take the ordinary copy-on-concat path.
+pub(super) fn try_in_place_append(local: &Value, rhs: &Value) -> bool {
+    match (local, rhs) {
+        (Value::Vec(a), Value::Vec(b)) => {
+            let items = b.snapshot();
+            crate::value::VecVal::try_append_in_place(a, &items)
+        }
+        _ => false,
     }
 }
 
@@ -2313,7 +2466,7 @@ fn round_to(ty: &Ty, v: Value) -> Value {
 }
 
 /// `base[i]`.
-fn index_value(base: &Value, i: Value) -> Eval {
+fn index_value(interp: &Interp, base: &Value, i: Value) -> Eval {
     if let Value::Map(m) = base {
         let key = MapKey::from_value(&i).map_err(|e| Ctrl::Fail(RuntimeError::new(e)))?;
         return m
@@ -2351,6 +2504,13 @@ fn index_value(base: &Value, i: Value) -> Eval {
             Ok(i) if i < t.rows() => Ok(t.row(i)?),
             _ => Err(out_of_bounds(t.rows())),
         },
+        Value::LazyTable(l) => {
+            let t = crate::table::force_table(interp, l.as_ref())?;
+            match usize::try_from(i) {
+                Ok(i) if i < t.rows() => Ok(t.row(i)?),
+                _ => Err(out_of_bounds(t.rows())),
+            }
+        }
         Value::Tensor(t) => match (usize::try_from(i), t.shape.split_first()) {
             (Ok(i), Some((&n, rest))) if i < n => Ok(t.element(i, rest)?),
             (_, Some((&n, _))) => Err(out_of_bounds(n)),

@@ -191,8 +191,18 @@ its destructor frees it, while a consumer that adopts it renames it to `used_dlt
 `used_dltensor` and calls the deleter itself, so the buffer is freed exactly once. An imported
 capsule keeps the producer's buffer alive until the last Telvax reference is gone, even if the
 producer drops its own array or capsule right after the import.
-Only CPU, C-contiguous tensors are exchanged: a device capsule raises instead of being copied to
-the host, and `__dlpack__(stream=...)` is not supported on the CPU.
+Only C-contiguous tensors are exchanged. On the CPU a `kDLCPU` capsule is adopted as a `Tensor`;
+`__dlpack__(stream=...)` is refused there (`BufferError`). A CUDA capsule (`kDLGPU` or `kDLCUDA`)
+is instead adopted as a `DeviceTensor`: the device pointer, shape, dtype and device id are kept
+as-is, and the producer's managed tensor becomes a strong owner, so the buffer is not copied to
+the host. `torch.from_dlpack(d)` then gets the same pointer back from `DeviceTensor.__dlpack__`,
+which exports a writable versioned device capsule with the matching device id. As on the CPU there
+is one buffer, so writes are shared, and the owner keeps the memory alive until both the Telvax
+tensor and any consumer are done with it. Telvax runs no GPU kernels and does not synchronise
+streams (a consumer's `stream` is accepted and ignored), so the producer owns stream ordering.
+NumPy and JAX only take the CPU path; unsupported dtypes, non-contiguous layouts, other device
+types and `copy=True` on a device are refused with clear errors rather than copied through the
+host.
 
 `std.table.read_csv(path)`, `read_parquet` and `read_ipc` need the result type to be written down
 (`let t: Table[Row] = ...`), as do `std.tensor.zeros()`, `from_vec` and `reshape`.
@@ -371,7 +381,10 @@ fn main():
 text that is not a date is an error that says to write `YYYY-MM-DD`. `std.time.date` and `std.time.datetime`
 build those texts, the parts (`year`, `month`, `day`, `hour`, `minute`, `second`, `weekday`) read them, and
 `add_days` does date arithmetic; `std.time.zone_offset`, `in_zone`, `from_zone` and `add_days_in_zone` work in
-IANA zones with daylight-saving rules. The text still compares and sorts as before, and SQL works on the columns.
+IANA zones with daylight-saving rules. Operators follow the same rules: `day + 1` adds whole days to a `Date`,
+`t + d` and `t - d` shift a `Timestamp` by a `Duration` and keep its type, two durations add, subtract and compare
+as values, and dates and timestamps compare as their ISO text. Mixing types (such as `Date + Duration`) is an
+error. The text still compares and sorts as before, and SQL works on the columns.
 
 ```telvax
 fn latest(t):
@@ -398,15 +411,44 @@ A table can be cut into chunks. `t.split(n)` gives a `List[Table[Row]]` of table
 they share the buffers of `t`, so nothing is copied. `std.table.read_csv_batches(path, n)`,
 `read_parquet_batches` and `read_ipc_batches` read a file straight into such chunks (no joined copy of the whole
 file is built), and need the result type written down: `let parts: List[Table[Row]] = ...`. Chunks are all in
-memory at once; a reader that hands them out one at a time does not exist yet.
+memory at once.
+
+For a file that does not fit in memory, `std.table.lazy_csv(path, n)` and `lazy_parquet(path, n)` open it
+without decoding a batch. They return the same `Table[Row]`, with the row type written in the annotation.
+`filter`, `map` and `take` add transforms that run one batch at a time and leave the receiver unchanged.
+Nothing is read until a result is asked for: `to_rows` gives the rows, `len` counts them by streaming and
+`collect` joins them into one eager table. Any other table operation (`head`, `sql`, `write_csv`, a chart,
+a model fit) forces the same path an eager table takes. The second argument is the number of rows in a
+batch and must be at least 1.
 
 ```telvax
-fn total_score(path):
-    let parts: List[Table[{id: Int, score: Float}]] = table.read_parquet_batches(path, 100000)
+fn sample():
+    lazy = table.lazy_parquet("examples/dataframe/sales.parquet", 65536)
+    lazy.filter(r => r.region == "north").take(100).to_rows()
+
+fn how_many():
+    lazy = table.lazy_csv("examples/dataframe/sales.csv", 65536)
+    lazy.len()
+
+fn all_rows():
+    lazy = table.lazy_csv("examples/dataframe/sales.csv", 65536)
+    table.collect(lazy)
+
+fn main():
+    print(sample().len())
+    print(how_many() + all_rows().len())
+```
+
+```telvax
+fn total_score():
+    parts = table.read_parquet_batches("examples/dataframe/sales.parquet", 100000)
     var sum = 0.0
     for part in parts:
-        sum += part.score.sum()
+        sum += part.price.sum()
     sum
+
+fn main():
+    print(total_score())
 ```
 
 `std.table.read_flight(url, ticket)` fetches a table from an Arrow Flight server (`DoGet`), and
@@ -742,8 +784,12 @@ from mathx.vec import dot  # dependency `mathx`, file vec.tvx
 A top-level binding is imported the same way (`from settings import LIMIT`); it is one value for the whole program, so a
 `List` or `Map` changed in one module is changed in all. `import util.clamp` brings in the same name. A name can be renamed with `as`:
 `from util import clamp as limit`, `import util.clamp as limit`, `from std.text import trim as strip`.
-Names from `std` need no import: `std.text.trim(s)`. A module is not a name: `import util` is an error
-that says to write `from util import name`.
+Names from `std` need no import: `std.text.trim(s)`. They can also be brought in under their short
+names: `from std.time import now, duration` imports two names, and `use std.text.*` imports every
+public item of a module. Both keep the full path in HIR, so a diagnostic, hover or profile shows
+`std::time::now` even when the program wrote `now()`. A short name has one meaning: a name imported
+from two places, or bound as a local as well, is an error that names both sources (RFC 0039).
+A module is not a name: `import util` is an error that says to write `from util import name`.
 
 ```sh
 tvpm new app && cd app

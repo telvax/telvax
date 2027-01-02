@@ -47,14 +47,25 @@ x = image.resize(img, 160, 160)
 input = onnx.from_tensor(x)   # shares x's buffer; no copy of the pixels
 ```
 
-Several images make one batch in one model call. `stack` joins their buffers once and the output rows come back in
-list order:
+Several images make one batch. `stack` joins their buffers once and `run_batch` sends `chunk` rows per model call,
+with the output rows coming back in list order. Start with 32-128 rows per call: a whole 5000-image batch in one call
+can be slower than per-image `run` because stacking and splitting dominate.
 
 ```telvax ignore
-fn features(model, images):
+fn features(model, images, width):
     batch = tensor.stack(images)
-    return model.run_batch(batch).unwrap().floats()
+    return model.run_batch(batch).unwrap().rows(width)
 ```
+
+`rows(width)` takes one output row per image straight from the contiguous buffer; with `floats()` you would have to
+`slice` the flat list yourself, copying every float in the interpreter. `run_batch` also takes an optional chunk:
+`model.run_batch(batch, 64)` makes calls of 64 rows; omit it to let the runtime pick one from the tensor shape,
+or pass `0` for one call over the whole batch.
+
+A folder of images needs no shell step to become a dataset. `std.frame.from_image_dir(root, classes?, limit?)` builds
+a `Frame` of `file,label` rows from `root/<class>/*.jpg`, taking the label from the class folder name; `classes` filters
+and orders the folders and `limit` caps the files per class. Pass `frame.column("file")` to `std.image.load` and
+`frame.column("label")` as the training labels. It needs `fs.read` and does not decode the images.
 
 Both decoding functions return `Err` values naming the path or the bytes when the data is missing, corrupt, of an
 unsupported format or over 100 MB. A bad dimension or a bad list of means or standard deviations is an error naming

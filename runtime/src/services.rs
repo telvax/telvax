@@ -146,6 +146,15 @@ fn chat_body(
     if !o.stop.is_empty() {
         body["stop"] = json!(o.stop);
     }
+    if !o.tools.is_empty() {
+        body["tools"] = json!(o.tools);
+    }
+    if let Some(choice) = &o.tool_choice {
+        body["tool_choice"] = json!(choice);
+    }
+    if let Some(format) = &o.response_format {
+        body["response_format"] = format.clone();
+    }
     if stream {
         body["stream"] = json!(true);
         body["stream_options"] = json!({"include_usage": true});
@@ -176,12 +185,59 @@ fn classify(status: u16, retry_after: Option<&str>, reply: &Json) -> crate::valu
     }
 }
 
+/// Agente `ureq` compartilhado com pool de conexões/keep-alive (#706). Criar um agente por
+/// chamada fechava o socket a cada request e cobrava TCP/TLS handshake novamente no gateway
+/// e no `std.http.client` contra GCP/LLM.
+static HTTP_AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+static CHAT_AGENT: std::sync::OnceLock<(u64, ureq::Agent)> = std::sync::OnceLock::new();
+
+pub(crate) fn shared_http_agent() -> &'static ureq::Agent {
+    HTTP_AGENT.get_or_init(|| {
+        let timeout = std::env::var("TELVAX_HTTP_TIMEOUT_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(30);
+        let redirects = std::env::var("TELVAX_HTTP_MAX_REDIRECTS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        let max_idle = std::env::var("TELVAX_HTTP_MAX_IDLE_CONNS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(64);
+        let idle_age = std::env::var("TELVAX_HTTP_IDLE_AGE_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(90);
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(timeout)))
+            .max_redirects(redirects)
+            .max_idle_connections(max_idle)
+            .max_idle_age(Duration::from_secs(idle_age))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    })
+}
+
 fn chat_agent(seconds: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(seconds)))
-        .http_status_as_error(false)
-        .build()
-        .into()
+    let (cached_secs, agent) = CHAT_AGENT.get_or_init(|| {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(seconds)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        (seconds, agent)
+    });
+    if *cached_secs == seconds {
+        agent.clone()
+    } else {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(seconds)))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    }
 }
 
 fn transport(e: ureq::Error) -> crate::value::LlmErrorVal {
@@ -225,7 +281,13 @@ fn send_chat(
 }
 
 /// A refusal is an answer whose reason to stop is the content filter.
-fn finish(text: String, stop: String, input: i64, output: i64) -> ChatResult {
+fn finish(
+    text: String,
+    stop: String,
+    input: i64,
+    output: i64,
+    tool_calls: Vec<Json>,
+) -> ChatResult {
     if stop == "content_filter" {
         return Err(llm_error(
             "refused",
@@ -237,6 +299,7 @@ fn finish(text: String, stop: String, input: i64, output: i64) -> ChatResult {
         stop_reason: stop,
         input_tokens: input,
         output_tokens: output,
+        tool_calls,
     })
 }
 
@@ -259,17 +322,27 @@ pub(crate) fn openai_chat(
                 .read_json()
                 .map_err(|e| llm_error("server", format!("an unreadable answer: {e}")))?;
             let choice = &reply["choices"][0];
+            let tool_calls = choice["message"]["tool_calls"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let stop = choice["finish_reason"]
+                .as_str()
+                .unwrap_or(if tool_calls.is_empty() {
+                    "stop"
+                } else {
+                    "tool_calls"
+                })
+                .to_string();
             finish(
                 choice["message"]["content"]
                     .as_str()
                     .unwrap_or("")
                     .to_string(),
-                choice["finish_reason"]
-                    .as_str()
-                    .unwrap_or("stop")
-                    .to_string(),
+                stop,
                 reply["usage"]["prompt_tokens"].as_i64().unwrap_or(0),
                 reply["usage"]["completion_tokens"].as_i64().unwrap_or(0),
+                tool_calls,
             )
         },
     )
@@ -316,7 +389,7 @@ pub(crate) fn openai_stream(
             output = n;
         }
     }
-    finish(text, stop, input, output)
+    finish(text, stop, input, output, Vec::new())
 }
 
 /// One pgvector connection; each collection is a table `(id, text, embedding vector(dim))`.
@@ -671,12 +744,7 @@ pub(crate) fn http_request(
     body: Option<&[u8]>,
 ) -> Result<HttpReply, String> {
     const MAX_BODY: u64 = 256 * 1024 * 1024;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = shared_http_agent();
     let failed = |e: ureq::Error| format!("{method} {url} failed: {e}");
     let mut response = match method {
         "POST" | "PUT" => {

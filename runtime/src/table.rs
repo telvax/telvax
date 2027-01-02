@@ -4,7 +4,7 @@
 //! columns are exposed as tensors that share the batch's buffers, so reading a column copies
 //! nothing. CSV and Parquet files are decoded straight into Arrow arrays.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fs::File;
 use std::sync::Arc;
 
@@ -32,7 +32,9 @@ use telvax_hir::table_ops::{JoinKind, Side};
 use telvax_hir::{Prim, Ty};
 
 use crate::interp::{Interp, RuntimeError};
-use crate::value::{StructVal, TableVal, TensorVal, Value};
+use crate::value::{
+    LazySource, LazyTableVal, LazyTransform, StructVal, TableVal, TensorVal, Value,
+};
 
 type Res = Result<Value, RuntimeError>;
 
@@ -61,6 +63,11 @@ pub(crate) fn arrow_type(ty: &Ty) -> Result<DataType, RuntimeError> {
         Ty::Prim(Prim::Str) => DataType::Utf8,
         Ty::Prim(Prim::Date) => DataType::Date32,
         Ty::Prim(Prim::Timestamp) => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+        Ty::Vec(elem) => DataType::List(Arc::new(Field::new(
+            "item",
+            arrow_type(elem)?,
+            matches!(**elem, Ty::Option(_)),
+        ))),
         other => return err(format!("`{other}` cannot be a table column")),
     })
 }
@@ -168,6 +175,37 @@ pub(crate) fn cell(array: &ArrayRef, i: usize) -> Result<Value, RuntimeError> {
                     .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
             )
         }
+        DataType::List(_) => {
+            use arrow::array::ListArray;
+            let list = array.as_any().downcast_ref::<ListArray>().expect("dtype");
+            if list.is_null(i) {
+                Value::none()
+            } else {
+                let items = list.value(i);
+                let mut out = Vec::with_capacity(items.len());
+                for k in 0..items.len() {
+                    out.push(cell(&items, k)?);
+                }
+                Value::vec(out)
+            }
+        }
+        DataType::LargeList(_) => {
+            use arrow::array::LargeListArray;
+            let list = array
+                .as_any()
+                .downcast_ref::<LargeListArray>()
+                .expect("dtype");
+            if list.is_null(i) {
+                Value::none()
+            } else {
+                let items = list.value(i);
+                let mut out = Vec::with_capacity(items.len());
+                for k in 0..items.len() {
+                    out.push(cell(&items, k)?);
+                }
+                Value::vec(out)
+            }
+        }
         other => return err(format!("unsupported column type {other}")),
     })
 }
@@ -217,33 +255,12 @@ pub(crate) fn field_cell(field: &Field, col: &ArrayRef, i: usize) -> Result<Valu
 /// count, number of nulls and the distinct non-null values as text, sorted. `Value::to_string`
 /// writes numbers the way Python writes them, which is what pandas' `str(v)` gives.
 pub(crate) fn frame_summary(t: &TableVal) -> Json {
-    let schema = t.batch.schema();
-    let rows = t.rows();
-    let mut columns = Vec::with_capacity(schema.fields().len());
-    for (i, field) in schema.fields().iter().enumerate() {
-        let col = t.batch.column(i);
-        let mut nulls = 0usize;
-        let mut unique = BTreeSet::new();
-        for row in 0..rows {
-            if col.is_null(row) {
-                nulls += 1;
-            } else if let Ok(v) = cell(col, row) {
-                unique.insert(v.to_string());
-            }
-        }
-        columns.push(serde_json::json!({
-            "column": field.name(),
-            "rows": rows,
-            "nulls": nulls,
-            "unique": unique.into_iter().collect::<Vec<String>>(),
-        }));
-    }
-    Json::Array(columns)
+    crate::native_table::summarize(t.batch().expect("valid table"))
 }
 
 impl TableVal {
     pub fn rows(&self) -> usize {
-        self.batch.num_rows()
+        self.batch().map(|b| b.num_rows()).unwrap_or(0)
     }
 
     /// Row `i` as a struct value.
@@ -254,9 +271,9 @@ impl TableVal {
                 self.rows()
             ));
         }
-        let schema = self.batch.schema();
+        let schema = self.batch()?.schema();
         let mut fields = Vec::with_capacity(schema.fields().len());
-        for (f, col) in schema.fields().iter().zip(self.batch.columns()) {
+        for (f, col) in schema.fields().iter().zip(self.batch()?.columns()) {
             fields.push((f.name().clone(), field_cell(f, col, i)?));
         }
         Ok(Value::Struct(Arc::new(StructVal {
@@ -267,13 +284,30 @@ impl TableVal {
 
     /// A column: numeric columns become zero-copy tensors, the others plain vectors.
     pub fn column(&self, name: &str) -> Result<Value, RuntimeError> {
-        let idx = self
-            .batch
-            .schema()
-            .index_of(name)
-            .map_err(|_| RuntimeError::new(format!("table has no column `{name}`")))?;
-        let col = self.batch.column(idx).clone();
-        let field = self.batch.schema().field(idx).clone();
+        // For CSV tables, resolve field metadata from the declared fields without
+        // materializing the whole batch: only the requested column is decoded.
+        let (idx, field) =
+            match &self.csv_source {
+                Some((_, fields)) => {
+                    let idx = fields.iter().position(|(n, _)| n == name).ok_or_else(|| {
+                        RuntimeError::new(format!("table has no column `{name}`"))
+                    })?;
+                    let dt = arrow_type(&fields[idx].1)?;
+                    let nullable = matches!(fields[idx].1, Ty::Option(_));
+                    (idx, Field::new(name, dt, nullable))
+                }
+                None => {
+                    let idx =
+                        self.batch()?.schema().index_of(name).map_err(|_| {
+                            RuntimeError::new(format!("table has no column `{name}`"))
+                        })?;
+                    (idx, self.batch()?.schema().field(idx).clone())
+                }
+            };
+        let col = match self.csv_column(field.name()) {
+            Some(res) => res?,
+            None => self.batch()?.column(idx).clone(),
+        };
         if field.is_nullable() {
             return Ok(Value::vec(
                 (0..col.len())
@@ -295,12 +329,13 @@ impl TableVal {
     }
 
     pub fn to_json(&self) -> Json {
-        let schema = self.batch.schema();
+        let batch = self.batch().expect("valid table");
+        let schema = batch.schema();
         Json::Array(
-            (0..self.rows())
+            (0..batch.num_rows())
                 .map(|i| {
                     let mut m = serde_json::Map::new();
-                    for (f, col) in schema.fields().iter().zip(self.batch.columns()) {
+                    for (f, col) in schema.fields().iter().zip(batch.columns()) {
                         m.insert(
                             f.name().clone(),
                             field_cell(f, col, i)
@@ -598,9 +633,16 @@ pub(crate) fn conform(
             .index_of(name)
             .map_err(|_| RuntimeError::new(format!("the data has no column `{name}`")))?;
         let want = arrow_type(ty)?;
-        let col = cast(batch.column(idx), &want).map_err(|e| {
-            RuntimeError::new(format!("column `{name}` cannot be read as {want}: {e}"))
-        })?;
+        let src = batch.column(idx);
+        // When the Parquet/Arrow decoder already produced the column's exact compact type,
+        // keep its buffer (and null bitmap) as-is instead of going through the cast kernel.
+        let col = if src.data_type() == &want {
+            src.clone()
+        } else {
+            cast(src, &want).map_err(|e| {
+                RuntimeError::new(format!("column `{name}` cannot be read as {want}: {e}"))
+            })?
+        };
         if col.null_count() > 0 && !matches!(ty, Ty::Option(_)) {
             return err(format!(
                 "column `{name}` contains empty values; declare it `{ty}?` to allow them"
@@ -611,9 +653,242 @@ pub(crate) fn conform(
     RecordBatch::try_new(schema, columns).map_err(io("building the table"))
 }
 
-fn want_table(v: &Value) -> Result<&Arc<TableVal>, RuntimeError> {
+/// Test hook: cap the bytes a lazy table may decode from its source. `None` removes the cap,
+/// which is the normal setting. The counter is per thread so parallel tests do not share it.
+pub fn set_lazy_byte_budget(bytes: Option<usize>) {
+    LAZY_BUDGET.with(|b| *b.borrow_mut() = bytes);
+    LAZY_BYTES.with(|n| n.set(0));
+}
+
+thread_local! {
+    static LAZY_BUDGET: std::cell::RefCell<Option<usize>> = const { std::cell::RefCell::new(None) };
+    static LAZY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Charge the decoded bytes of one batch to the current thread's budget.
+fn charge_batch(batch: &RecordBatch) -> Result<(), RuntimeError> {
+    LAZY_BUDGET.with(|limit| {
+        let Some(max) = *limit.borrow() else {
+            return Ok(());
+        };
+        let bytes: usize = batch.columns().iter().map(|c| c.get_buffer_memory_size()).sum();
+        let used = LAZY_BYTES.with(|n| {
+            let used = n.get().saturating_add(bytes);
+            n.set(used);
+            used
+        });
+        if used > max {
+            err(format!(
+                "lazy table memory budget exceeded: {used} bytes decoded with a limit of {max} bytes; use a smaller batch size or a bounded take"
+            ))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// The batches of a source, opened on demand. Reopening on every forcing point keeps the value
+/// re-usable and means an unforsed table holds no file handle or decoded data.
+#[allow(clippy::large_enum_variant)]
+enum LazyBatches {
+    Csv {
+        path: String,
+        reader: arrow::csv::Reader<File>,
+    },
+    #[cfg(feature = "tables")]
+    Parquet {
+        path: String,
+        reader: parquet::arrow::arrow_reader::ParquetRecordBatchReader,
+    },
+}
+
+impl LazyBatches {
+    fn open(lazy: &LazyTableVal) -> Result<Self, RuntimeError> {
+        match &lazy.source {
+            LazySource::Csv(path) => {
+                let spec = csv_spec(path, &lazy.fields)?;
+                let reader = open_csv(path, &spec, lazy.batch_rows)?;
+                Ok(Self::Csv {
+                    path: path.clone(),
+                    reader,
+                })
+            }
+            LazySource::Parquet(path) => {
+                #[cfg(feature = "tables")]
+                {
+                    let reader = open_parquet(path, lazy.batch_rows)?;
+                    Ok(Self::Parquet {
+                        path: path.clone(),
+                        reader,
+                    })
+                }
+                #[cfg(not(feature = "tables"))]
+                {
+                    let _ = (path, lazy);
+                    unavailable("Parquet")
+                }
+            }
+        }
+    }
+}
+
+impl Iterator for LazyBatches {
+    type Item = Result<RecordBatch, RuntimeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (path, next) = match self {
+            Self::Csv { path, reader } => (
+                path.as_str(),
+                reader.next().map(|r| r.map_err(|e| csv_error(path, e))),
+            ),
+            #[cfg(feature = "tables")]
+            Self::Parquet { path, reader } => (
+                path.as_str(),
+                reader.next().map(|r| r.map_err(io("reading Parquet"))),
+            ),
+        };
+        match next {
+            None => None,
+            Some(Ok(batch)) => Some(charge_batch(&batch).map(|()| batch)),
+            Some(Err(e)) => {
+                let _ = path;
+                Some(Err(e))
+            }
+        }
+    }
+}
+
+/// Apply the ordered transforms to the rows of one in-flight batch, handing each surviving row
+/// to `sink`. A `take` stops the stream as soon as its last stage has all the rows it needs.
+fn stream_lazy(
+    interp: &Interp,
+    lazy: &LazyTableVal,
+    mut sink: impl FnMut(Value),
+) -> Result<(), RuntimeError> {
+    let last_take = lazy
+        .transforms
+        .iter()
+        .rposition(|t| matches!(t, LazyTransform::Take(_)));
+    if let Some(i) = last_take
+        && let LazyTransform::Take(n) = &lazy.transforms[i]
+        && *n == 0
+    {
+        return Ok(());
+    }
+    let mut counts = vec![0usize; lazy.transforms.len()];
+    for batch in LazyBatches::open(lazy)? {
+        let batch = batch?;
+        let batch = conform(&batch, &lazy.fields)?;
+        let table = TableVal::new(lazy.schema.clone(), batch);
+        for i in 0..table.rows() {
+            let mut row = table.row(i)?;
+            let mut dropped = false;
+            for (j, transform) in lazy.transforms.iter().enumerate() {
+                match transform {
+                    LazyTransform::Take(n) => {
+                        if counts[j] >= *n {
+                            dropped = true;
+                            break;
+                        }
+                        counts[j] += 1;
+                    }
+                    LazyTransform::Filter(f) => match interp.apply(f, vec![row.clone()])? {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => {
+                            dropped = true;
+                            break;
+                        }
+                        other => {
+                            return err(format!("filter predicate returned {}", other.type_name()));
+                        }
+                    },
+                    LazyTransform::Map(f) => {
+                        row = interp.apply(f, vec![row])?;
+                    }
+                }
+            }
+            if !dropped {
+                sink(row);
+            }
+        }
+        if let Some(i) = last_take
+            && let LazyTransform::Take(n) = &lazy.transforms[i]
+            && counts[i] >= *n
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The rows a lazy table produces, cached in the value after the first forcing point.
+pub(crate) fn lazy_rows(interp: &Interp, lazy: &LazyTableVal) -> Result<Vec<Value>, RuntimeError> {
+    if let Some(rows) = lazy.rows.lock().unwrap().as_ref() {
+        return Ok(rows.clone());
+    }
+    let mut rows = Vec::new();
+    stream_lazy(interp, lazy, |row| rows.push(row))?;
+    *lazy.rows.lock().unwrap() = Some(rows.clone());
+    Ok(rows)
+}
+
+/// Count the surviving rows by streaming, without keeping them.
+pub(crate) fn lazy_len(interp: &Interp, lazy: &LazyTableVal) -> Result<usize, RuntimeError> {
+    if let Some(rows) = lazy.rows.lock().unwrap().as_ref() {
+        return Ok(rows.len());
+    }
+    if let Some(n) = lazy.count.lock().unwrap().as_ref() {
+        return Ok(*n);
+    }
+    let mut n = 0usize;
+    stream_lazy(interp, lazy, |_| n += 1)?;
+    *lazy.count.lock().unwrap() = Some(n);
+    Ok(n)
+}
+
+/// The only forcing point that holds the whole result as an eager table.
+pub(crate) fn force_table(
+    interp: &Interp,
+    lazy: &LazyTableVal,
+) -> Result<Arc<TableVal>, RuntimeError> {
+    let rows = lazy_rows(interp, lazy)?;
+    let batch = rows_to_batch(&lazy.fields, &rows)?;
+    Ok(Arc::new(TableVal::new(lazy.schema.clone(), batch)))
+}
+
+/// `std.tensor.from_table(t)`: converts the numeric columns of a `Table` into `[N, D]` f64 tensor.
+pub(crate) fn to_tensor(v: &Value) -> Result<Value, RuntimeError> {
+    let Value::Table(t) = v else {
+        return err("std.tensor.from_table expects a Table");
+    };
+    let b = t.batch()?;
+    let n = b.num_rows();
+    let cols = b.num_columns();
+    let mut flat = vec![0.0_f64; n * cols];
+    for (j, col) in b.columns().iter().enumerate() {
+        let arr = arrow::compute::cast(col, &DataType::Float64).map_err(|e| {
+            RuntimeError::new(format!(
+                "std.tensor.from_table: column {j} is not numeric: {e}"
+            ))
+        })?;
+        let vals = arr
+            .as_any()
+            .downcast_ref::<arrow::array::Float64Array>()
+            .expect("cast to f64");
+        for (i, &x) in vals.values().iter().enumerate() {
+            flat[i * cols + j] = x;
+        }
+    }
+    Ok(Value::Tensor(std::sync::Arc::new(
+        crate::value::TensorVal::from_f64(vec![n, cols], flat),
+    )))
+}
+
+/// Every other table operation forces a lazy table through the same path as an eager one.
+fn want_table(interp: &Interp, v: &Value) -> Result<Arc<TableVal>, RuntimeError> {
     match v {
-        Value::Table(t) => Ok(t),
+        Value::Table(t) => Ok(t.clone()),
+        Value::LazyTable(t) => force_table(interp, t),
         other => err(format!("expected a Table, found {}", other.type_name())),
     }
 }
@@ -639,7 +914,7 @@ fn fields_of<'a>(interp: &'a Interp, name: &str) -> Result<&'a [(String, Ty)], R
 }
 
 fn table(schema: String, batch: RecordBatch) -> Res {
-    Ok(Value::Table(Arc::new(TableVal { schema, batch })))
+    Ok(Value::Table(Arc::new(TableVal::new(schema, batch))))
 }
 
 /// The header line of a CSV file: the names of its columns.
@@ -653,16 +928,21 @@ fn csv_header(path: &str) -> Result<Vec<String>, RuntimeError> {
     Ok(schema.fields().iter().map(|f| f.name().clone()).collect())
 }
 
-/// The rows of a CSV file in batches of at most `size` rows (not yet conformed to `fields`).
+/// What is needed to open a CSV file as batches: the declared file schema and the projection
+/// onto the columns named by the row type. Both are read from the header and the type only, so
+/// keeping a spec does not decode any data.
+#[derive(Clone)]
+struct CsvSpec {
+    schema: Arc<Schema>,
+    read_schema: Arc<Schema>,
+    projection: Option<Vec<usize>>,
+}
+
+/// The header and the row type decide the file schema and which columns are read, in any order.
 ///
-/// The columns are matched to `fields` by the names in the header, in any order, and the columns
-/// the type does not name are not read. A file whose header does not have every name of `fields`
-/// but has as many columns as `fields` is read by position, as it always was.
-fn csv_batches(
-    path: &str,
-    fields: &[(String, Ty)],
-    size: usize,
-) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeError> {
+/// A file whose header does not have every name of `fields` but has as many columns as `fields`
+/// is read by position, as it always was.
+fn csv_spec(path: &str, fields: &[(String, Ty)]) -> Result<CsvSpec, RuntimeError> {
     let header = csv_header(path)?;
     let by_name = fields.iter().all(|(n, _)| header.contains(n));
     // The columns of the file, in file order: the declared type of a column the type names, and
@@ -702,22 +982,45 @@ fn csv_batches(
         ));
     };
     let schema = Arc::new(Schema::new(file_fields));
-    let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
     let read_schema = match &projection {
         Some(p) => Arc::new(schema.project(p).map_err(io("reading CSV"))?),
         None => schema.clone(),
     };
-    let mut builder = arrow::csv::ReaderBuilder::new(schema.clone())
+    Ok(CsvSpec {
+        schema,
+        read_schema,
+        projection,
+    })
+}
+
+/// Open a CSV reader for one pass over a file. No batch is decoded until the reader is advanced.
+fn open_csv(
+    path: &str,
+    spec: &CsvSpec,
+    size: usize,
+) -> Result<arrow::csv::Reader<File>, RuntimeError> {
+    let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
+    let mut builder = arrow::csv::ReaderBuilder::new(spec.schema.clone())
         .with_header(true)
         .with_batch_size(size);
-    if let Some(p) = projection {
-        builder = builder.with_projection(p);
+    if let Some(p) = &spec.projection {
+        builder = builder.with_projection(p.clone());
     }
-    let reader = builder.build(file).map_err(io("reading CSV"))?;
+    builder.build(file).map_err(io("reading CSV"))
+}
+
+/// The rows of a CSV file in batches of at most `size` rows (not yet conformed to `fields`).
+fn csv_batches(
+    path: &str,
+    fields: &[(String, Ty)],
+    size: usize,
+) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeError> {
+    let spec = csv_spec(path, fields)?;
+    let reader = open_csv(path, &spec, size)?;
     let batches = reader
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| csv_error(path, e))?;
-    Ok((read_schema, batches))
+    Ok((spec.read_schema, batches))
 }
 
 /// A CSV error with the name of the file; Arrow's message says the column by number.
@@ -745,17 +1048,795 @@ fn slices(batch: &RecordBatch, size: usize) -> Vec<RecordBatch> {
         .collect()
 }
 
-fn read_csv(path: &str, fields: &[(String, Ty)]) -> Result<RecordBatch, RuntimeError> {
-    let (schema, batches) = csv_batches(path, fields, 1024)?;
+/// Fast path for plain signed decimal integers; unusual forms fall back to `parse`.
+#[inline]
+fn parse_csv_i64(cell: &[u8]) -> Option<i64> {
+    let (neg, digits) = match cell.first() {
+        Some(b'-') => (true, &cell[1..]),
+        Some(b'+') => (false, &cell[1..]),
+        _ => (false, cell),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut v = 0i64;
+    for &b in digits {
+        if !b.is_ascii_digit() {
+            return std::str::from_utf8(cell).ok()?.parse::<i64>().ok();
+        }
+        v = v.checked_mul(10)?.checked_add(i64::from(b - b'0'))?;
+    }
+    Some(if neg { -v } else { v })
+}
+
+const POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+/// Fast path for plain decimal floats (`-?digits(.digits)?`); exponents, NaN and long
+/// mantissas fall back to `str::parse` so exact lexical rounding is preserved.
+#[inline]
+fn parse_csv_f64(cell: &[u8]) -> Option<f64> {
+    let (neg, mut rest) = match cell.first() {
+        Some(b'-') => (true, &cell[1..]),
+        Some(b'+') => (false, &cell[1..]),
+        _ => (false, cell),
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let mut mant = 0u64;
+    let mut frac = 0usize;
+    let mut dot = false;
+    let mut digits = 0usize;
+    while !rest.is_empty() {
+        let b = rest[0];
+        if b == b'.' && !dot {
+            dot = true;
+            rest = &rest[1..];
+            continue;
+        }
+        if !b.is_ascii_digit() {
+            return std::str::from_utf8(cell).ok()?.parse::<f64>().ok();
+        }
+        digits += 1;
+        if digits > 15 {
+            return std::str::from_utf8(cell).ok()?.parse::<f64>().ok();
+        }
+        mant = mant * 10 + u64::from(b - b'0');
+        if dot {
+            frac += 1;
+        }
+        rest = &rest[1..];
+    }
+    if digits == 0 {
+        return None;
+    }
+    let mut v = mant as f64;
+    if frac > 0 {
+        v /= POW10[frac];
+    }
+    Some(if neg { -v } else { v })
+}
+
+fn fast_csv(path: &str, fields: &[(String, Ty)]) -> Option<Result<RecordBatch, RuntimeError>> {
+    use arrow::array::{PrimitiveArray, StringArray};
+    use arrow::buffer::{BooleanBuffer, ScalarBuffer};
+
+    enum Col {
+        I64(Vec<i64>, Option<Vec<bool>>),
+        F64(Vec<f64>, Option<Vec<bool>>),
+        Bool(Vec<bool>, Option<Vec<bool>>),
+        Text(Vec<Option<String>>),
+    }
+
+    impl Col {
+        fn new(dt: &DataType) -> Option<Self> {
+            Some(match dt {
+                DataType::Int64 => Col::I64(Vec::new(), None),
+                DataType::Float64 => Col::F64(Vec::new(), None),
+                DataType::Boolean => Col::Bool(Vec::new(), None),
+                DataType::Utf8 => Col::Text(Vec::new()),
+                _ => return None,
+            })
+        }
+        fn push(&mut self, cell: &[u8]) -> Option<()> {
+            let empty = cell.is_empty();
+            match self {
+                Col::I64(v, nulls) => {
+                    if empty {
+                        nulls.get_or_insert_with(|| vec![true; v.len()]).push(false);
+                        v.push(0);
+                    } else {
+                        if let Some(mask) = nulls.as_mut() {
+                            mask.push(true);
+                        }
+                        v.push(parse_csv_i64(cell)?);
+                    }
+                }
+                Col::F64(v, nulls) => {
+                    if empty {
+                        nulls.get_or_insert_with(|| vec![true; v.len()]).push(false);
+                        v.push(0.0);
+                    } else {
+                        if let Some(mask) = nulls.as_mut() {
+                            mask.push(true);
+                        }
+                        v.push(parse_csv_f64(cell)?);
+                    }
+                }
+                Col::Bool(v, nulls) => {
+                    if empty {
+                        nulls.get_or_insert_with(|| vec![true; v.len()]).push(false);
+                        v.push(false);
+                    } else {
+                        let b = match cell.len() {
+                            4 if cell.eq_ignore_ascii_case(b"true") => true,
+                            5 if cell.eq_ignore_ascii_case(b"false") => false,
+                            _ => return None,
+                        };
+                        if let Some(mask) = nulls.as_mut() {
+                            mask.push(true);
+                        }
+                        v.push(b);
+                    }
+                }
+                Col::Text(v) => {
+                    v.push(if empty {
+                        None
+                    } else {
+                        Some(std::str::from_utf8(cell).ok()?.to_string())
+                    });
+                }
+            }
+            Some(())
+        }
+        fn finish(self) -> ArrayRef {
+            match self {
+                Col::I64(v, nulls) => Arc::new(PrimitiveArray::<arrow::datatypes::Int64Type>::new(
+                    ScalarBuffer::from(v),
+                    nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m))),
+                )),
+                Col::F64(v, nulls) => {
+                    Arc::new(PrimitiveArray::<arrow::datatypes::Float64Type>::new(
+                        ScalarBuffer::from(v),
+                        nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m))),
+                    ))
+                }
+                Col::Bool(v, nulls) => Arc::new(arrow::array::BooleanArray::new(
+                    BooleanBuffer::from(v),
+                    nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m))),
+                )),
+                Col::Text(v) => Arc::new(StringArray::from(v)),
+            }
+        }
+    }
+
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.contains(&b'"') {
+        return None;
+    }
+    let nl = bytes.iter().position(|&b| b == b'\n')?;
+    let header_line = bytes[..nl].strip_suffix(b"\r").unwrap_or(&bytes[..nl]);
+    let header: Vec<&str> = header_line
+        .split(|&b| b == b',')
+        .map(|c| std::str::from_utf8(c).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let mut map = vec![None; header.len()];
+    for (fi, (name, _)) in fields.iter().enumerate() {
+        let i = header.iter().position(|h| h == name)?;
+        map[i] = Some(fi);
+    }
+    let dtypes: Vec<DataType> = fields
+        .iter()
+        .map(|(_, ty)| arrow_type(ty))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let mut cols: Vec<Col> = dtypes.iter().map(Col::new).collect::<Option<Vec<_>>>()?;
+    let est = (bytes.len() / header.len().max(1) / 16).clamp(64, 2_000_000);
+    for c in &mut cols {
+        match c {
+            Col::I64(v, _) => v.reserve(est),
+            Col::F64(v, _) => v.reserve(est),
+            Col::Bool(v, _) => v.reserve(est),
+            Col::Text(v) => v.reserve(est),
+        }
+    }
+    let data = &bytes[nl + 1..];
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let len = data[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(data.len() - pos);
+        let line = data[pos..pos + len]
+            .strip_suffix(b"\r")
+            .unwrap_or(&data[pos..pos + len]);
+        pos += len + 1;
+        if line.is_empty() {
+            continue;
+        }
+        let mut seen = 0usize;
+        let mut start = 0usize;
+        let mut ci = 0usize;
+        loop {
+            let stop = line[start..]
+                .iter()
+                .position(|&b| b == b',')
+                .map_or(line.len(), |p| start + p);
+            seen += 1;
+            if let Some(fi) = map.get(ci).copied().flatten() {
+                cols[fi].push(&line[start..stop])?;
+            }
+            if stop == line.len() {
+                break;
+            }
+            start = stop + 1;
+            ci += 1;
+        }
+        if seen != header.len() {
+            return None;
+        }
+    }
+    let arrays: Vec<ArrayRef> = cols.into_iter().map(Col::finish).collect();
+    let schema = schema_of(fields).ok()?;
+    Some(RecordBatch::try_new(schema, arrays).map_err(io("reading CSV")))
+}
+
+/// Decode one column of a plain unquoted CSV into an Arrow array, skipping every other
+/// column's bytes. Falls back to the full typed CSV reader on any unusual input, so error
+/// messages and edge cases stay identical.
+#[cfg(unix)]
+/// Read-only memory map of a CSV file, avoiding a full copy of the bytes.
+struct CsvMap {
+    ptr: *const u8,
+    len: usize,
+}
+
+#[cfg(unix)]
+impl CsvMap {
+    fn open(path: &str) -> Option<Self> {
+        use std::os::unix::io::AsRawFd;
+        let file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len() as usize;
+        if len == 0 {
+            return None;
+        }
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        Some(Self {
+            ptr: ptr as *const u8,
+            len,
+        })
+    }
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CsvMap {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.ptr as *mut libc::c_void, self.len);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct CsvMap {
+    data: Vec<u8>,
+}
+
+#[cfg(not(unix))]
+impl CsvMap {
+    fn open(path: &str) -> Option<Self> {
+        let data = std::fs::read(path).ok()?;
+        if data.is_empty() {
+            return None;
+        }
+        Some(Self { data })
+    }
+    fn as_slice(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// Parse one numeric column of `data[start..end]` (starting at column 0 of a row) with
+/// `memchr3` SIMD; returns `None` on quoted or malformed input so the caller falls back.
+fn scan_f64_column(data: &[u8], ci: usize, ncols: usize) -> Option<(Vec<f64>, Option<Vec<bool>>)> {
+    let est = (data.len() / ncols.max(1) / 16).clamp(64, 2_000_000);
+    let mut xs = Vec::with_capacity(est);
+    let mut nulls: Option<Vec<bool>> = None;
+    let mut pos = 0usize;
+    let mut cell_start = 0usize;
+    let mut col = 0usize;
+    while let Some(off) = memchr::memchr3(b',', b'\n', b'"', &data[pos..]) {
+        let at = pos + off;
+        let delim = data[at];
+        if delim == b'"' {
+            return None;
+        }
+        if col == ci {
+            let cell = data[cell_start..at]
+                .strip_suffix(b"\r")
+                .unwrap_or(&data[cell_start..at]);
+            if cell.is_empty() {
+                nulls
+                    .get_or_insert_with(|| vec![true; xs.len()])
+                    .push(false);
+                xs.push(0.0);
+            } else {
+                if let Some(m) = nulls.as_mut() {
+                    m.push(true);
+                }
+                xs.push(parse_csv_f64(cell)?);
+            }
+        }
+        if delim == b'\n' {
+            if col + 1 != ncols {
+                return None;
+            }
+            col = 0;
+        } else {
+            col += 1;
+        }
+        pos = at + 1;
+        cell_start = pos;
+    }
+    if pos != data.len() || col != 0 {
+        return None;
+    }
+    Some((xs, nulls))
+}
+
+/// Decode one column of a plain unquoted CSV into an Arrow array, skipping every other
+/// column's bytes. Uses mmap and two threads for large f64 columns, and falls back to the
+/// full typed CSV reader on any unusual input so errors and edge cases stay identical.
+pub(crate) fn read_csv_column(
+    path: &str,
+    fields: &[(String, Ty)],
+    name: &str,
+) -> Result<ArrayRef, RuntimeError> {
+    use arrow::array::{PrimitiveArray, StringArray};
+    use arrow::buffer::{BooleanBuffer, ScalarBuffer};
+    use arrow::datatypes::{Float64Type, Int64Type};
+
+    let parsed = (|| -> Option<ArrayRef> {
+        let map = CsvMap::open(path)?;
+        let bytes = map.as_slice();
+        let nl = memchr::memchr(b'\n', bytes)?;
+        let header_line = bytes[..nl].strip_suffix(b"\r").unwrap_or(&bytes[..nl]);
+        let header: Vec<&[u8]> = header_line.split(|&b| b == b',').collect();
+        let ci = header.iter().position(|h| *h == name.as_bytes())?;
+        let ncols = header.len();
+        let ty = fields.iter().find(|(n, _)| n == name).map(|(_, t)| t)?;
+        let dt = arrow_type(ty).ok()?;
+        let data = &bytes[nl + 1..];
+
+        let nulls_array =
+            |nulls: Option<Vec<bool>>| nulls.map(|m| NullBuffer::from(BooleanBuffer::from(m)));
+        macro_rules! single_scan {
+            ($v:ident, $parse:ident, $arr:ty, $zero:expr) => {{
+                let mut $v: Vec<_> = Vec::new();
+                let mut nulls: Option<Vec<bool>> = None;
+                let mut pos = 0usize;
+                let mut cell_start = 0usize;
+                let mut col = 0usize;
+                while let Some(off) = memchr::memchr3(b',', b'\n', b'"', &data[pos..]) {
+                    let at = pos + off;
+                    let delim = data[at];
+                    if delim == b'"' {
+                        return None;
+                    }
+                    if col == ci {
+                        let cell = data[cell_start..at]
+                            .strip_suffix(b"\r")
+                            .unwrap_or(&data[cell_start..at]);
+                        if cell.is_empty() {
+                            nulls
+                                .get_or_insert_with(|| vec![true; $v.len()])
+                                .push(false);
+                            $v.push($zero);
+                        } else {
+                            if let Some(m) = nulls.as_mut() {
+                                m.push(true);
+                            }
+                            $v.push($parse(cell)?);
+                        }
+                    }
+                    if delim == b'\n' {
+                        if col + 1 != ncols {
+                            return None;
+                        }
+                        col = 0;
+                    } else {
+                        col += 1;
+                    }
+                    pos = at + 1;
+                    cell_start = pos;
+                }
+                if pos != data.len() || col != 0 {
+                    return None;
+                }
+                Some(Arc::new(PrimitiveArray::<$arr>::new(
+                    ScalarBuffer::from($v),
+                    nulls_array(nulls),
+                )) as ArrayRef)
+            }};
+        }
+        match dt {
+            DataType::Float64 if data.len() >= 1 << 20 => {
+                // Two cores parse disjoint line-aligned halves, then join in order.
+                let mid = memchr::memchr(b'\n', &data[data.len() / 2..])
+                    .map(|p| data.len() / 2 + p + 1)
+                    .unwrap_or(data.len());
+                let (left, right) = std::thread::scope(|scope| {
+                    let a = scope.spawn(|| scan_f64_column(&data[..mid], ci, ncols));
+                    let b = scan_f64_column(&data[mid..], ci, ncols);
+                    (a.join().ok().and_then(|r| r), b)
+                });
+                let (mut xs, mut nulls) = left?;
+                let (rx, rn) = right?;
+                if let Some(rm) = rn {
+                    let lm = nulls.get_or_insert_with(|| vec![true; xs.len()]);
+                    lm.extend(rm);
+                } else if let Some(lm) = nulls.as_mut() {
+                    lm.extend(std::iter::repeat_n(true, rx.len()));
+                }
+                xs.extend(rx);
+                Some(Arc::new(PrimitiveArray::<Float64Type>::new(
+                    ScalarBuffer::from(xs),
+                    nulls_array(nulls),
+                )) as ArrayRef)
+            }
+            DataType::Float64 => single_scan!(v, parse_csv_f64, Float64Type, 0.0),
+            DataType::Int64 => single_scan!(v, parse_csv_i64, Int64Type, 0),
+            DataType::Boolean => {
+                let mut v: Vec<bool> = Vec::new();
+                let mut nulls: Option<Vec<bool>> = None;
+                let mut pos = 0usize;
+                let mut cell_start = 0usize;
+                let mut col = 0usize;
+                while let Some(off) = memchr::memchr3(b',', b'\n', b'"', &data[pos..]) {
+                    let at = pos + off;
+                    let delim = data[at];
+                    if delim == b'"' {
+                        return None;
+                    }
+                    if col == ci {
+                        let cell = data[cell_start..at]
+                            .strip_suffix(b"\r")
+                            .unwrap_or(&data[cell_start..at]);
+                        if cell.is_empty() {
+                            nulls.get_or_insert_with(|| vec![true; v.len()]).push(false);
+                            v.push(false);
+                        } else {
+                            let b = match cell.len() {
+                                4 if cell.eq_ignore_ascii_case(b"true") => true,
+                                5 if cell.eq_ignore_ascii_case(b"false") => false,
+                                _ => return None,
+                            };
+                            if let Some(m) = nulls.as_mut() {
+                                m.push(true);
+                            }
+                            v.push(b);
+                        }
+                    }
+                    if delim == b'\n' {
+                        if col + 1 != ncols {
+                            return None;
+                        }
+                        col = 0;
+                    } else {
+                        col += 1;
+                    }
+                    pos = at + 1;
+                    cell_start = pos;
+                }
+                if pos != data.len() || col != 0 {
+                    return None;
+                }
+                Some(Arc::new(arrow::array::BooleanArray::new(
+                    BooleanBuffer::from(v),
+                    nulls_array(nulls),
+                )) as ArrayRef)
+            }
+            DataType::Utf8 => {
+                let mut v: Vec<Option<String>> = Vec::new();
+                let mut pos = 0usize;
+                let mut cell_start = 0usize;
+                let mut col = 0usize;
+                while let Some(off) = memchr::memchr3(b',', b'\n', b'"', &data[pos..]) {
+                    let at = pos + off;
+                    let delim = data[at];
+                    if delim == b'"' {
+                        return None;
+                    }
+                    if col == ci {
+                        let cell = data[cell_start..at]
+                            .strip_suffix(b"\r")
+                            .unwrap_or(&data[cell_start..at]);
+                        v.push(if cell.is_empty() {
+                            None
+                        } else {
+                            Some(std::str::from_utf8(cell).ok()?.to_string())
+                        });
+                    }
+                    if delim == b'\n' {
+                        if col + 1 != ncols {
+                            return None;
+                        }
+                        col = 0;
+                    } else {
+                        col += 1;
+                    }
+                    pos = at + 1;
+                    cell_start = pos;
+                }
+                if pos != data.len() || col != 0 {
+                    return None;
+                }
+                Some(Arc::new(StringArray::from(v)) as ArrayRef)
+            }
+            _ => None,
+        }
+    })();
+    match parsed {
+        Some(col) => Ok(col),
+        None => {
+            let batch = read_csv(path, fields)?;
+            let idx = batch
+                .schema()
+                .index_of(name)
+                .map_err(|_| RuntimeError::new(format!("the data has no column `{name}`")))?;
+            Ok(batch.column(idx).clone())
+        }
+    }
+}
+
+pub(crate) fn read_csv(path: &str, fields: &[(String, Ty)]) -> Result<RecordBatch, RuntimeError> {
+    if let Some(fast) = fast_csv(path, fields) {
+        return fast.and_then(|batch| conform(&batch, fields));
+    }
+    let (schema, batches) = csv_batches(path, fields, 1 << 20)?;
     let all = concat_batches(&schema, &batches).map_err(io("reading CSV"))?;
     conform(&all, fields)
 }
 
-/// `std.frame.read_csv(path)`: the columns and their types are read from the file itself, so a
-/// program needs no declared row type (RFC 0034).
-pub fn frame_read_csv(path: &str) -> Result<RecordBatch, RuntimeError> {
+/// `std.table.read_json(path, multiline?)`: lê NDJSON, um array JSON ou arquivos JSON
+/// individuais (Spark `multiline=True`, `co036`/`co050`) para a `Table[Row]` declarada.
+#[cfg(feature = "tables")]
+fn read_json(
+    path: &str,
+    fields: &[(String, Ty)],
+    multiline: bool,
+) -> Result<RecordBatch, RuntimeError> {
+    use arrow::datatypes::Schema;
+    use arrow_json::ReaderBuilder;
+
+    let mut lines = String::new();
+    let mut files = Vec::new();
+    fn collect_json(
+        dir: &std::path::Path,
+        out: &mut Vec<std::path::PathBuf>,
+    ) -> Result<(), RuntimeError> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(io("listing JSON directory"))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                collect_json(&p, out)?;
+            } else if p
+                .extension()
+                .is_some_and(|ext| ext == "json" || ext == "ndjson")
+            {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
+    if std::path::Path::new(path).is_dir() {
+        collect_json(std::path::Path::new(path), &mut files)?;
+    } else {
+        files.push(std::path::PathBuf::from(path));
+    }
+    for file in &files {
+        let raw = std::fs::read_to_string(file).map_err(io("reading JSON"))?;
+        if multiline {
+            let value: serde_json::Value =
+                serde_json::from_str(&raw).map_err(io("parsing JSON"))?;
+            match value {
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        lines.push_str(&serde_json::to_string(&item).map_err(io("JSON"))?);
+                        lines.push('\n');
+                    }
+                }
+                other => {
+                    lines.push_str(&serde_json::to_string(&other).map_err(io("JSON"))?);
+                    lines.push('\n');
+                }
+            }
+        } else {
+            lines.push_str(&raw);
+            if !raw.ends_with('\n') {
+                lines.push('\n');
+            }
+        }
+    }
+
+    let arrow_fields: Vec<arrow::datatypes::Field> = fields
+        .iter()
+        .map(|(name, ty)| Ok(arrow::datatypes::Field::new(name, arrow_type(ty)?, true)))
+        .collect::<Result<_, RuntimeError>>()?;
+    let schema = Arc::new(Schema::new(arrow_fields));
+    let mut decoder = ReaderBuilder::new(schema.clone())
+        .build_decoder()
+        .map_err(io("preparing JSON decoder"))?;
+    // O `TapeDecoder` para no `batch_size` (1024 linhas) e devolve os bytes consumidos;
+    // `flush()` materializa esse lote e reinicia o tape para o próximo.
+    let bytes = lines.as_bytes();
+    let mut off = 0;
+    let mut out = Vec::new();
+    loop {
+        let consumed = decoder.decode(&bytes[off..]).map_err(io("decoding JSON"))?;
+        off += consumed;
+        if let Some(batch) = decoder.flush().map_err(io("flushing JSON"))? {
+            out.push(batch);
+        }
+        if off >= bytes.len() || consumed == 0 {
+            break;
+        }
+    }
+    let all = concat_batches(&schema, &out).map_err(io("concatenating JSON"))?;
+    conform(&all, fields)
+}
+
+/// The first line of a CSV, for an error about a header that is really data.
+fn csv_first_line(path: &str) -> String {
+    use std::io::BufRead;
+    let Ok(file) = File::open(path) else {
+        return String::new();
+    };
+    let mut line = String::new();
+    let _ = std::io::BufReader::new(file).read_line(&mut line);
+    line.trim_end_matches(['\r', '\n']).to_string()
+}
+
+/// `std.frame.read_csv(path, columns?)`: the columns and their types are read from the file
+/// itself, so a program needs no declared row type (RFC 0034). When the caller names the
+/// expected columns, a missing header is an error at read time instead of a failed field lookup
+/// much later (often `unwrap` on `None`).
+pub fn frame_read_csv(
+    path: &str,
+    expected: Option<&[String]>,
+) -> Result<RecordBatch, RuntimeError> {
+    let header = csv_header(path)?;
+    if let Some(want) = expected {
+        let missing: Vec<&str> = want
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !header.iter().any(|h| h == c))
+            .collect();
+        if !missing.is_empty() {
+            return err(format!(
+                "{path}: expected a header row with columns {}; found `{}`",
+                want.join(","),
+                csv_first_line(path)
+            ));
+        }
+    }
     let fields = infer_schema(path)?;
     read_csv(path, &fields)
+}
+
+/// `std.frame.from_image_dir(path, classes?, limit?)`: a frame of `file,label` rows from a folder
+/// whose immediate subdirectories are classes (RFC 0045, #588). Labels are folder names; files are
+/// sorted by name and capped per class. No image is decoded here, so a 5000-image split stays a
+/// list of paths until a program preprocesses them.
+pub fn frame_from_image_dir(
+    path: &str,
+    classes: Option<&[String]>,
+    limit: usize,
+) -> Result<RecordBatch, RuntimeError> {
+    let root = std::path::Path::new(path);
+    if !root.is_dir() {
+        return err(format!(
+            "std.frame.from_image_dir: `{path}` is not a directory"
+        ));
+    }
+    let read = |dir: &std::path::Path| {
+        std::fs::read_dir(dir).map_err(|e| {
+            RuntimeError::new(format!(
+                "std.frame.from_image_dir: cannot read `{}`: {e}",
+                dir.display()
+            ))
+        })
+    };
+    let class_names: Vec<String> = match classes {
+        Some(cs) => cs.to_vec(),
+        None => {
+            let mut names = Vec::new();
+            for entry in read(root)? {
+                let entry = entry.map_err(|e| {
+                    RuntimeError::new(format!(
+                        "std.frame.from_image_dir: cannot read `{path}`: {e}"
+                    ))
+                })?;
+                if entry.path().is_dir() {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            names.sort();
+            if names.is_empty() {
+                return err(format!(
+                    "std.frame.from_image_dir: `{path}` has no class folders; expected `{path}/<class>/*.jpg` (a flat layout needs a CSV)"
+                ));
+            }
+            names
+        }
+    };
+    let mut files: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    for class in &class_names {
+        let dir = root.join(class);
+        if !dir.is_dir() {
+            return err(format!(
+                "std.frame.from_image_dir: class `{class}` is not a directory under `{path}`"
+            ));
+        }
+        let mut names = Vec::new();
+        for entry in read(&dir)? {
+            let entry = entry.map_err(|e| {
+                RuntimeError::new(format!(
+                    "std.frame.from_image_dir: cannot read `{}`: {e}",
+                    dir.display()
+                ))
+            })?;
+            if !entry.path().is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let ext = std::path::Path::new(&name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+                names.push(name);
+            }
+        }
+        names.sort();
+        if limit > 0 {
+            names.truncate(limit);
+        }
+        for name in names {
+            files.push(format!("{}/{class}/{name}", path.trim_end_matches('/')));
+            labels.push(class.clone());
+        }
+    }
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("file", DataType::Utf8, false),
+        Field::new("label", DataType::Utf8, false),
+    ]));
+    let file_col = Arc::new(StringArray::from(files)) as ArrayRef;
+    let label_col = Arc::new(StringArray::from(labels)) as ArrayRef;
+    RecordBatch::try_new(schema, vec![file_col, label_col]).map_err(io("std.frame.from_image_dir"))
 }
 
 fn write_csv(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
@@ -763,7 +1844,7 @@ fn write_csv(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let mut w = arrow::csv::WriterBuilder::new()
         .with_header(true)
         .build(file);
-    w.write(&t.batch).map_err(io("writing CSV"))
+    w.write(t.batch()?).map_err(io("writing CSV"))
 }
 
 /// Arrow IPC file (Feather v2). The file is memory-mapped and the columns point into the mapping,
@@ -843,10 +1924,26 @@ fn ipc_batches(path: &str) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeErr
 /// Writes an Arrow IPC file (Feather v2), which PyArrow, Polars and pandas read.
 fn write_ipc(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let file = File::create(path).map_err(io(&format!("cannot create `{path}`")))?;
-    let mut w = arrow::ipc::writer::FileWriter::try_new(file, t.batch.schema().as_ref())
+    let mut w = arrow::ipc::writer::FileWriter::try_new(file, t.batch()?.schema().as_ref())
         .map_err(io("writing Arrow IPC"))?;
-    w.write(&t.batch).map_err(io("writing Arrow IPC"))?;
+    w.write(t.batch()?).map_err(io("writing Arrow IPC"))?;
     w.finish().map_err(io("writing Arrow IPC"))
+}
+
+/// A Parquet reader for one pass over a file. Re-opening it reads the footer and the row groups
+/// on demand, never holding a batch until the reader is advanced.
+#[cfg(feature = "tables")]
+fn open_parquet(
+    path: &str,
+    size: usize,
+) -> Result<parquet::arrow::arrow_reader::ParquetRecordBatchReader, RuntimeError> {
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
+    ParquetRecordBatchReaderBuilder::try_new(file)
+        .map_err(io("reading Parquet"))?
+        .with_batch_size(size)
+        .build()
+        .map_err(io("reading Parquet"))
 }
 
 /// The rows of a Parquet file in batches of at most `size` rows, when given.
@@ -855,13 +1952,25 @@ fn parquet_batches(
     path: &str,
     size: Option<usize>,
 ) -> Result<(Arc<Schema>, Vec<RecordBatch>), RuntimeError> {
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
+    use parquet::file::metadata::ParquetStatisticsPolicy;
     let file = File::open(path).map_err(io(&format!("cannot open `{path}`")))?;
-    let mut builder =
-        ParquetRecordBatchReaderBuilder::try_new(file).map_err(io("reading Parquet"))?;
-    if let Some(n) = size {
-        builder = builder.with_batch_size(n);
-    }
+    // Eager reads never prune row groups or columns, so decoding column/size/encoding
+    // statistics from the footer is wasted work.
+    let options = ArrowReaderOptions::new()
+        .with_column_stats_policy(ParquetStatisticsPolicy::SkipAll)
+        .with_size_stats_policy(ParquetStatisticsPolicy::SkipAll)
+        .with_encoding_stats_policy(ParquetStatisticsPolicy::SkipAll);
+    let mut builder = ParquetRecordBatchReaderBuilder::try_new_with_options(file, options)
+        .map_err(io("reading Parquet"))?;
+    // Eager readers materialise every row anyway: decode the whole file in one batch (up to a
+    // 1M-row cap) rather than slicing row groups into 1024-row batches and concatenating them.
+    // Bounded batch callers pass `size` explicitly and keep their requested chunk size.
+    let batch_size = size.unwrap_or_else(|| {
+        let rows = builder.metadata().file_metadata().num_rows() as usize;
+        rows.clamp(1, 1 << 20)
+    });
+    builder = builder.with_batch_size(batch_size);
     let file_schema = builder.schema().clone();
     let batches = builder
         .build()
@@ -873,18 +1982,90 @@ fn parquet_batches(
 
 #[cfg(feature = "tables")]
 fn read_parquet(path: &str, fields: &[(String, Ty)]) -> Result<RecordBatch, RuntimeError> {
-    let (file_schema, batches) = parquet_batches(path, None)?;
-    let all = concat_batches(&file_schema, &batches).map_err(io("reading Parquet"))?;
+    let (file_schema, mut batches) = parquet_batches(path, None)?;
+    let all = match batches.len() {
+        1 => batches.pop().expect("one batch"),
+        0 => RecordBatch::new_empty(file_schema),
+        _ => concat_batches(&file_schema, &batches).map_err(io("reading Parquet"))?,
+    };
     conform(&all, fields)
 }
 
 #[cfg(feature = "tables")]
 fn write_parquet(t: &TableVal, path: &str) -> Result<(), RuntimeError> {
     let file = File::create(path).map_err(io(&format!("cannot create `{path}`")))?;
-    let mut w = parquet::arrow::ArrowWriter::try_new(file, t.batch.schema(), None)
+    let mut w = parquet::arrow::ArrowWriter::try_new(file, t.batch()?.schema(), None)
         .map_err(io("writing Parquet"))?;
-    w.write(&t.batch).map_err(io("writing Parquet"))?;
+    w.write(t.batch()?).map_err(io("writing Parquet"))?;
     w.close().map(|_| ()).map_err(io("writing Parquet"))
+}
+
+/// Spark-style `partitionBy` output: writes one `part-0.parquet` per distinct combination of
+/// the `partition_by` columns under `<path>/<col>=<value>/...`. With no partition columns,
+/// writes a single Parquet file at `path` as before.
+#[cfg(feature = "tables")]
+fn write_parquet_partitioned(
+    t: &TableVal,
+    path: &str,
+    partition_by: &[String],
+) -> Result<(), RuntimeError> {
+    if partition_by.is_empty() {
+        return write_parquet(t, path);
+    }
+    let batch = t.batch()?;
+    let schema = batch.schema();
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(partition_by.len());
+    for name in partition_by {
+        let idx = schema
+            .index_of(name)
+            .map_err(|_| RuntimeError::new(format!("write_parquet: no column `{name}`")))?;
+        columns.push(batch.column(idx).clone());
+    }
+    let sanitize = |v: &Value| -> String {
+        let s = match v {
+            Value::Str(s) => s.to_string(),
+            Value::Unit => "__HIVE_DEFAULT_PARTITION__".into(),
+            other => format!("{other}"),
+        };
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let mut groups: std::collections::BTreeMap<String, Vec<u32>> =
+        std::collections::BTreeMap::new();
+    for row in 0..batch.num_rows() {
+        let mut key = String::new();
+        for (name, col) in partition_by.iter().zip(&columns) {
+            let val = cell(col, row)?;
+            if !key.is_empty() {
+                key.push('/');
+            }
+            key.push_str(name);
+            key.push('=');
+            key.push_str(&sanitize(&val));
+        }
+        groups.entry(key).or_default().push(row as u32);
+    }
+    std::fs::create_dir_all(path).map_err(io(&format!("cannot create `{path}`")))?;
+    for (key, rows) in groups {
+        let dir = std::path::Path::new(path).join(&key);
+        std::fs::create_dir_all(&dir).map_err(io("creating partition directory"))?;
+        let take = arrow::compute::take_record_batch(batch, &arrow::array::UInt32Array::from(rows))
+            .map_err(io("slicing partition rows"))?;
+        let file = File::create(dir.join("part-0.parquet"))
+            .map_err(io("creating partition Parquet file"))?;
+        let mut w = parquet::arrow::ArrowWriter::try_new(file, take.schema(), None)
+            .map_err(io("writing Parquet"))?;
+        w.write(&take).map_err(io("writing Parquet"))?;
+        w.close().map(|_| ()).map_err(io("writing Parquet"))?;
+    }
+    Ok(())
 }
 
 /// Runs `query` with the table registered as `t`. DataFusion needs a Tokio runtime, so the
@@ -896,23 +2077,48 @@ fn run_sql(
     others: &[&RecordBatch],
 ) -> Result<RecordBatch, RuntimeError> {
     use datafusion::datasource::MemTable;
-    use datafusion::prelude::SessionContext;
+    use datafusion::prelude::{SessionConfig, SessionContext};
+
+    // `TELVAX_THREADS` controla o paralelismo de `std.table.sql` (#705). Por padrão usa até
+    // 4 núcleos (mesma régua de `local[4]` do harness PySpark); `TELVAX_THREADS=1` força
+    // o comportamento single-thread anterior.
+    let threads = std::env::var("TELVAX_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, |p| p.get())
+                .min(4)
+        })
+        .max(1);
+
+    let partitions = |b: &RecordBatch| -> Vec<Vec<RecordBatch>> {
+        if b.num_rows() == 0 || threads <= 1 {
+            return vec![vec![b.clone()]];
+        }
+        let size = b.num_rows().div_ceil(threads);
+        (0..b.num_rows())
+            .step_by(size.max(1))
+            .map(|off| vec![b.slice(off, size.min(b.num_rows() - off))])
+            .collect()
+    };
 
     let outcome = std::thread::scope(|s| {
         s.spawn(|| -> Result<RecordBatch, String> {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(threads).enable_all();
+            let rt = builder.build().map_err(|e| e.to_string())?;
             rt.block_on(async {
-                let ctx = SessionContext::new();
-                let provider = MemTable::try_new(batch.schema(), vec![vec![batch.clone()]])
+                let config = SessionConfig::new().with_target_partitions(threads);
+                let ctx = SessionContext::new_with_config(config);
+                crate::sql_udf::register(&ctx);
+                let provider = MemTable::try_new(batch.schema(), partitions(batch))
                     .map_err(|e| e.to_string())?;
                 ctx.register_table("t", Arc::new(provider))
                     .map_err(|e| e.to_string())?;
                 // The tables after the first are `u`, `v` and `w`, for joins.
                 for (name, other) in ["u", "v", "w"].into_iter().zip(others) {
-                    let provider = MemTable::try_new(other.schema(), vec![vec![(*other).clone()]])
+                    let provider = MemTable::try_new(other.schema(), partitions(other))
                         .map_err(|e| e.to_string())?;
                     ctx.register_table(name, Arc::new(provider))
                         .map_err(|e| e.to_string())?;
@@ -1285,21 +2491,28 @@ fn group_by(
                 if float {
                     let v = cast(&col, &DataType::Float64).map_err(io("grouping"))?;
                     let v = v.as_any().downcast_ref::<Float64Array>().unwrap();
-                    let mut acc: Vec<Option<f64>> = vec![None; groups];
+                    let mut vals: Vec<Vec<f64>> = vec![Vec::new(); groups];
                     let mut n = vec![0u64; groups];
                     for (g, x) in group_of.iter().zip(v.iter()) {
                         let Some(x) = x else { continue };
                         n[*g] += 1;
-                        acc[*g] = Some(match (acc[*g], func) {
-                            (None, _) => x,
-                            (Some(a), "min") => a.min(x),
-                            (Some(a), "max") => a.max(x),
-                            (Some(a), _) => a + x,
-                        });
+                        vals[*g].push(x);
                     }
-                    let values = acc.iter().zip(&n).map(|(a, n)| match (a, func) {
-                        (Some(a), "mean") => Some(a / *n as f64),
-                        (a, _) => *a,
+                    let values = vals.iter().zip(&n).map(|(v, n)| {
+                        if v.is_empty() {
+                            None
+                        } else if func == "min" {
+                            Some(v.iter().copied().fold(f64::INFINITY, f64::min))
+                        } else if func == "max" {
+                            Some(v.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                        } else {
+                            let total = crate::accum::pairwise_sum(v);
+                            Some(if func == "mean" {
+                                total / *n as f64
+                            } else {
+                                total
+                            })
+                        }
                     });
                     Arc::new(Float64Array::from_iter(values))
                 } else {
@@ -1415,11 +2628,11 @@ fn with_cells(
             columns.push(array.clone());
         } else {
             let i = t
-                .batch
+                .batch()?
                 .schema()
                 .index_of(field)
                 .map_err(|_| RuntimeError::new(format!("the table has no column `{field}`")))?;
-            columns.push(t.batch.column(i).clone());
+            columns.push(t.batch()?.column(i).clone());
         }
     }
     let batch =
@@ -1429,7 +2642,7 @@ fn with_cells(
 
 /// The field and array of a named column.
 fn field_column(t: &TableVal, name: &str) -> Result<(Field, ArrayRef), RuntimeError> {
-    let schema = t.batch.schema();
+    let schema = t.batch()?.schema();
     let i = schema.index_of(name).map_err(|_| {
         let names: Vec<_> = schema.fields().iter().map(|f| f.name().clone()).collect();
         RuntimeError::new(format!(
@@ -1437,7 +2650,7 @@ fn field_column(t: &TableVal, name: &str) -> Result<(Field, ArrayRef), RuntimeEr
             names.join(", ")
         ))
     })?;
-    Ok((schema.field(i).clone(), t.batch.column(i).clone()))
+    Ok((schema.field(i).clone(), t.batch()?.column(i).clone()))
 }
 
 fn whole(v: Value, nullable: bool) -> Value {
@@ -1873,23 +3086,291 @@ fn rank(t: &TableVal, schema: String, fields: &[(String, Ty)], name: &str) -> Re
     with_cells(t, schema, fields, name, &cells)
 }
 
+/// Open a lazy CSV or Parquet source. Only the header/schema is inspected; no data batch is
+/// decoded until a forcing point reads from the value.
+fn lazy_open(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Res {
+    let schema = schema_name(result, name)?;
+    let fields = fields_of(interp, &schema)?.to_vec();
+    let file = want_str(&args[0])?;
+    let batch_rows = chunk_size(&args[1])?;
+    let source = if name == "lazy_csv" {
+        csv_spec(&file, &fields)?;
+        LazySource::Csv(file.to_string())
+    } else {
+        #[cfg(feature = "tables")]
+        {
+            use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+            let f = File::open(file.as_ref()).map_err(io(&format!("cannot open `{file}`")))?;
+            let b = ParquetRecordBatchReaderBuilder::try_new(f).map_err(io("reading Parquet"))?;
+            for (n, _) in &fields {
+                if b.schema().index_of(n).is_err() {
+                    return err(format!("the file `{file}` has no column `{n}`"));
+                }
+            }
+            LazySource::Parquet(file.to_string())
+        }
+        #[cfg(not(feature = "tables"))]
+        {
+            let _ = file;
+            return unavailable("Parquet");
+        }
+    };
+    Ok(Value::LazyTable(Arc::new(LazyTableVal {
+        schema,
+        fields,
+        source,
+        batch_rows,
+        transforms: Vec::new(),
+        rows: Arc::new(std::sync::Mutex::new(None)),
+        count: Arc::new(std::sync::Mutex::new(None)),
+    })))
+}
+
+/// A typed column reduction. `sum` returns the field's integer or float type; `mean` always a
+/// float. Nulls are skipped, and an empty or all-null nullable column gives `None`, as the
+/// interpreter's `group_by` reduction does.
+fn reduce_scalar(interp: &Interp, name: &str, args: &[Value], result: &Ty) -> Res {
+    let t = want_table(interp, &args[0])?;
+    let column = want_str(&args[1])?;
+    let names: Vec<_> = t
+        .batch()?
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    let idx = t.batch()?.schema().index_of(&column).map_err(|_| {
+        RuntimeError::new(format!(
+            "`{name}` has no column `{column}`; the columns are {}",
+            names.join(", ")
+        ))
+    })?;
+    let field = t.batch()?.schema().field(idx).clone();
+    let col = t.batch()?.column(idx).clone();
+    let nullable = field.is_nullable();
+    let dt = col.data_type().clone();
+    if !matches!(
+        dt,
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64
+    ) {
+        return err(format!(
+            "`{name}` needs a numeric column, found `{column}` of type `{dt}`"
+        ));
+    }
+    let is_mean = name == "mean";
+    let wrap = |v: Value| {
+        if matches!(result, Ty::Option(_)) {
+            Value::some(v)
+        } else {
+            v
+        }
+    };
+    let none = || {
+        if matches!(result, Ty::Option(_)) {
+            Value::none()
+        } else if is_mean {
+            Value::Float(0.0)
+        } else {
+            Value::Int(0)
+        }
+    };
+    if is_mean || matches!(dt, DataType::Float32 | DataType::Float64) {
+        // Fast path for the common f64 column: `pairwise_sum` consumes the Arrow buffer
+        // directly, keeping the RFC 0050 block order without casting or allocating.
+        if let Some(v) = col.as_any().downcast_ref::<Float64Array>() {
+            let n = v.len() - v.null_count();
+            if n == 0 {
+                return Ok(none());
+            }
+            let total = if v.null_count() == 0 {
+                crate::accum::pairwise_sum(v.values())
+            } else {
+                let xs: Vec<f64> = v.iter().flatten().collect();
+                crate::accum::pairwise_sum(&xs)
+            };
+            let value = if is_mean { total / n as f64 } else { total };
+            return Ok(wrap(Value::Float(value)));
+        }
+        let casted = cast(&col, &DataType::Float64).map_err(io("reducing"))?;
+        let v = casted.as_any().downcast_ref::<Float64Array>().expect("f64");
+        let xs: Vec<f64> = v.iter().flatten().collect();
+        let n = xs.len();
+        if n == 0 {
+            return Ok(none());
+        }
+        let total = crate::accum::pairwise_sum(&xs);
+        let value = if is_mean { total / n as f64 } else { total };
+        Ok(wrap(Value::Float(value)))
+    } else {
+        let casted = cast(&col, &DataType::Int64).map_err(io("reducing"))?;
+        let v = casted.as_any().downcast_ref::<Int64Array>().expect("i64");
+        let (mut total, mut n) = (0i128, 0usize);
+        for x in v.iter().flatten() {
+            total += i128::from(x);
+            n += 1;
+        }
+        if n == 0 {
+            return Ok(none());
+        }
+        let out = i64::try_from(total).map_err(|_| {
+            RuntimeError::new(format!("the sum of `{column}` does not fit in an Int"))
+        })?;
+        let _ = nullable;
+        Ok(wrap(Value::Int(out)))
+    }
+}
+
+/// `std.table.explode(t, column)` / `explode_outer`: expands one row per element of a
+/// `List[T]` column, repeating all other columns. Without `outer`, empty and null lists emit
+/// no row; with `outer`, they emit one row with `None` in the exploded column.
+fn explode_call(args: &[Value], outer: bool) -> Res {
+    if args.len() != 2 {
+        return err("std.table.explode: expected a table and a column name");
+    }
+    let Value::Table(t) = &args[0] else {
+        return err(format!(
+            "std.table.explode: expected a Table, found {}",
+            args[0].type_name()
+        ));
+    };
+    let Value::Str(col) = &args[1] else {
+        return err("std.table.explode: column must be Text");
+    };
+    let batch = t.batch()?;
+    let idx = batch
+        .schema()
+        .index_of(col.as_ref())
+        .map_err(|_| RuntimeError::new(format!("std.table.explode: no column `{col}`")))?;
+    use arrow::array::{Array, ArrayRef, ListArray};
+    let Some(list) = batch.column(idx).as_any().downcast_ref::<ListArray>() else {
+        return err("std.table.explode: column must be a List");
+    };
+    let offsets = list.value_offsets();
+    let mut picks: Vec<(usize, Option<usize>)> = Vec::new();
+    for row in 0..batch.num_rows() {
+        if list.is_null(row) {
+            if outer {
+                picks.push((row, None));
+            }
+            continue;
+        }
+        let start = offsets[row] as usize;
+        let end = offsets[row + 1] as usize;
+        if end == start {
+            if outer {
+                picks.push((row, None));
+            }
+        } else {
+            for k in start..end {
+                picks.push((row, Some(k)));
+            }
+        }
+    }
+    let values = list.values().clone();
+    let mut cols: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
+    for (ci, arr) in batch.columns().iter().enumerate() {
+        let refs: Vec<ArrayRef> = if ci == idx {
+            picks
+                .iter()
+                .map(|&(_, item)| match item {
+                    Some(k) => values.slice(k, 1),
+                    None => arrow::array::new_null_array(values.data_type(), 1),
+                })
+                .collect()
+        } else {
+            picks.iter().map(|&(row, _)| arr.slice(row, 1)).collect()
+        };
+        let combined = if refs.is_empty() {
+            arrow::array::new_null_array(arr.data_type(), 0)
+        } else {
+            let slices: Vec<&dyn Array> = refs.iter().map(|a| a.as_ref()).collect();
+            arrow::compute::concat(&slices)
+                .map_err(|e| RuntimeError::new(format!("std.table.explode: {e}")))?
+        };
+        cols.push(combined);
+    }
+    let item_type = list.value_type().clone();
+    let fields = batch
+        .schema()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if i == idx {
+                Arc::new(arrow::datatypes::Field::new(
+                    f.name(),
+                    item_type.clone(),
+                    true,
+                ))
+            } else {
+                f.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    let out = RecordBatch::try_new(Arc::new(arrow::datatypes::Schema::new(fields)), cols)
+        .map_err(|e| RuntimeError::new(format!("std.table.explode: {e}")))?;
+    Ok(Value::Table(Arc::new(TableVal::new(t.schema.clone(), out))))
+}
+
 pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> Res {
     let name = path.rsplit("::").next().unwrap_or(path);
     match name {
+        "lazy_csv" | "lazy_parquet" => lazy_open(interp, name, args, result),
+        "collect" => Ok(Value::Table(want_table(interp, &args[0])?)),
+        "sum" | "mean" => reduce_scalar(interp, name, args, result),
         "describe" => {
             let t = match &args[0] {
-                Value::Table(t) | Value::Frame(t) => t,
+                Value::Frame(t) => t.clone(),
+                Value::Table(_) | Value::LazyTable(_) => want_table(interp, &args[0])?,
                 other => return err(format!("expected a Table, found {}", other.type_name())),
             };
-            Ok(Value::Frame(t.clone()))
+            Ok(Value::Frame(t))
         }
-        "len" => Ok(Value::Int(want_table(&args[0])?.rows() as i64)),
-        "read_csv" | "read_parquet" | "read_ipc" => {
+        "len" => match &args[0] {
+            Value::LazyTable(t) => Ok(Value::Int(lazy_len(interp, t)? as i64)),
+            _ => Ok(Value::Int(want_table(interp, &args[0])?.rows() as i64)),
+        },
+        "read_csv" | "read_parquet" | "read_ipc" | "read_json" => {
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
             let file = want_str(&args[0])?;
-            let batch = if name == "read_csv" {
-                read_csv(&file, fields)?
+            if name == "read_csv" {
+                // Validate the header and every declared column up front with the same
+                // column decoder used at access time, then keep the source so subsequent
+                // accesses reuse the cached arrays instead of materialising a joined batch.
+                let _ = csv_spec(&file, fields)?;
+                let t =
+                    crate::value::TableVal::from_csv(schema, Arc::from(&*file), fields.to_vec());
+                for (col, _) in fields {
+                    if let Some(Err(e)) = t.csv_column(col) {
+                        return Err(e);
+                    }
+                }
+                return Ok(Value::Table(Arc::new(t)));
+            }
+            let batch = if name == "read_json" {
+                #[cfg(feature = "tables")]
+                {
+                    let multiline = match args.get(1) {
+                        Some(Value::Bool(b)) => *b,
+                        None => false,
+                        Some(_) => return err("std.table.read_json: multiline must be a Bool"),
+                    };
+                    read_json(&file, fields, multiline)?
+                }
+                #[cfg(not(feature = "tables"))]
+                {
+                    return unavailable("JSON");
+                }
             } else if name == "read_ipc" {
                 read_ipc(&file, fields)?
             } else {
@@ -1902,7 +3383,9 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                     return unavailable("Parquet");
                 }
             };
-            table(schema, batch)
+            Ok(Value::Table(Arc::new(crate::value::TableVal::new(
+                schema, batch,
+            ))))
         }
         "read_csv_batches" | "read_parquet_batches" | "read_ipc_batches" => {
             let Ty::Vec(row) = result else {
@@ -1939,10 +3422,10 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             ))
         }
         "split" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let size = chunk_size(&args[1])?;
             Ok(Value::vec(
-                slices(&t.batch, size)
+                slices(t.batch()?, size)
                     .into_iter()
                     .map(|b| table(t.schema.clone(), b))
                     .collect::<Result<_, _>>()?,
@@ -1969,11 +3452,11 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             }
         }
         "write_flight" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let (url, name) = (want_str(&args[1])?, want_str(&args[2])?);
             #[cfg(feature = "flight")]
             {
-                crate::flight::write(&url, &name, &t.batch).map(|()| Value::Unit)
+                crate::flight::write(&url, &name, t.batch()?).map(|()| Value::Unit)
             }
             #[cfg(not(feature = "flight"))]
             {
@@ -1981,29 +3464,71 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 flight_unavailable()
             }
         }
-        "write_ipc" => write_ipc(want_table(&args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
-        "write_csv" => write_csv(want_table(&args[0])?, &want_str(&args[1])?).map(|()| Value::Unit),
+        "write_ipc" => {
+            write_ipc(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
+        }
+        "write_csv" => {
+            write_csv(&*want_table(interp, &args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
+        }
         "write_parquet" => {
             #[cfg(feature = "tables")]
             {
-                write_parquet(want_table(&args[0])?, &want_str(&args[1])?).map(|()| Value::Unit)
+                let t = want_table(interp, &args[0])?;
+                let path = want_str(&args[1])?;
+                let parts = match args.get(2) {
+                    None => Vec::new(),
+                    Some(Value::Vec(v)) => v
+                        .snapshot()
+                        .iter()
+                        .map(|x| match x {
+                            Value::Str(s) => Ok(s.to_string()),
+                            other => err(format!(
+                                "write_parquet: partition_by must be List[Text], found {}",
+                                other.type_name()
+                            )),
+                        })
+                        .collect::<Result<Vec<_>, RuntimeError>>()?,
+                    Some(other) => {
+                        return err(format!(
+                            "write_parquet: partition_by must be List[Text], found {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                write_parquet_partitioned(&t, &path, &parts).map(|()| Value::Unit)
             }
             #[cfg(not(feature = "tables"))]
             {
                 unavailable("Parquet")
             }
         }
+        "explode" => explode_call(args, false),
+        "explode_outer" => explode_call(args, true),
         "sql" => {
             #[cfg(feature = "tables")]
             {
                 let schema = schema_name(result, path)?;
-                let t = want_table(&args[0])?;
+                let t = want_table(interp, &args[0])?;
+                let query = want_str(&args[1])?;
+                let fields = fields_of(interp, &schema)?;
+                // RFC 0047 columnar lowering for the typed feature pipeline subset; any other
+                // query continues through DataFusion unchanged.
+                if let Some(out) =
+                    crate::feature_sql::try_feature_pipeline(t.batch()?, &query, fields)?
+                {
+                    return table(schema.clone(), out);
+                }
                 let others = args[2..]
                     .iter()
-                    .map(|a| want_table(a).map(|t| &t.batch))
+                    .map(|a| want_table(interp, a))
                     .collect::<Result<Vec<_>, _>>()?;
-                let out = run_sql(&t.batch, &want_str(&args[1])?, &others)?;
-                table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
+                let others: Vec<RecordBatch> = others
+                    .iter()
+                    .map(|t| t.batch().cloned())
+                    .collect::<Result<_, _>>()?;
+                let others: Vec<&RecordBatch> = others.iter().collect();
+                let out = run_sql(t.batch()?, &query, &others)?;
+                table(schema.clone(), conform(&out, fields)?)
             }
             #[cfg(not(feature = "tables"))]
             {
@@ -2055,13 +3580,32 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(schema.clone(), batch)
         }
         "to_rows" => {
-            let t = want_table(&args[0])?;
-            Ok(Value::vec(
-                (0..t.rows()).map(|i| t.row(i)).collect::<Result<_, _>>()?,
-            ))
+            // A `List[Row]` is an immutable view over the Arrow buffers; materialising one
+            // `StructVal` per row would dominate both time and peak RSS (RFC 0047 §4).
+            let t = want_table(interp, &args[0])?;
+            Ok(Value::row_view(t))
+        }
+        "map" => {
+            if let Value::LazyTable(t) = &args[0] {
+                return Ok(Value::LazyTable(Arc::new(
+                    t.with_transform(LazyTransform::Map(args[1].clone())),
+                )));
+            }
+            let t = want_table(interp, &args[0])?;
+            let schema = schema_name(result, path)?;
+            let fields = fields_of(interp, &schema)?;
+            let rows = (0..t.rows())
+                .map(|i| interp.apply(&args[1], vec![t.row(i)?]))
+                .collect::<Result<Vec<_>, _>>()?;
+            table(schema, rows_to_batch(fields, &rows)?)
         }
         "filter" => {
-            let t = want_table(&args[0])?;
+            if let Value::LazyTable(t) = &args[0] {
+                return Ok(Value::LazyTable(Arc::new(
+                    t.with_transform(LazyTransform::Filter(args[1].clone())),
+                )));
+            }
+            let t = want_table(interp, &args[0])?;
             let mut keep = Vec::with_capacity(t.rows());
             for i in 0..t.rows() {
                 match interp.apply(&args[1], vec![t.row(i)?])? {
@@ -2071,12 +3615,34 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                     }
                 }
             }
-            let batch = filter_record_batch(&t.batch, &BooleanArray::from(keep))
+            let batch = filter_record_batch(t.batch()?, &BooleanArray::from(keep))
                 .map_err(io("filtering"))?;
             table(t.schema.clone(), batch)
         }
         "take" => {
-            let t = want_table(&args[0])?;
+            if let Value::LazyTable(t) = &args[0] {
+                let n = match &args[1] {
+                    Value::Int(n) if *n >= 0 => *n as usize,
+                    Value::Int(_) => return err("`take` needs a count that is not negative"),
+                    other => {
+                        return err(format!(
+                            "`take` needs a row count or a list of row numbers, found {}",
+                            other.type_name()
+                        ));
+                    }
+                };
+                return Ok(Value::LazyTable(Arc::new(
+                    t.with_transform(LazyTransform::Take(n)),
+                )));
+            }
+            let t = want_table(interp, &args[0])?;
+            // The count form is the lazy path too; an eager table keeps the first `n` rows.
+            if let Value::Int(n) = &args[1] {
+                let n = usize::try_from(*n)
+                    .map_err(|_| RuntimeError::new("`take` needs a count that is not negative"))?;
+                let n = n.min(t.rows());
+                return table(t.schema.clone(), t.batch()?.slice(0, n));
+            }
             let Value::Vec(items) = &args[1] else {
                 return err("`take` needs a list of row numbers");
             };
@@ -2093,12 +3659,12 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 }
                 rows.push(i as u64);
             }
-            let batch = take_record_batch(&t.batch, &arrow::array::UInt64Array::from(rows))
+            let batch = take_record_batch(t.batch()?, &arrow::array::UInt64Array::from(rows))
                 .map_err(io("taking rows"))?;
             table(t.schema.clone(), batch)
         }
         "sample" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let (Value::Int(n), Value::Int(seed)) = (&args[1], &args[2]) else {
                 return err("`sample` needs whole numbers for the row count and the seed");
             };
@@ -2117,12 +3683,12 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 order.swap(i, j);
             }
             order.truncate(n as usize);
-            let batch = take_record_batch(&t.batch, &arrow::array::UInt64Array::from(order))
+            let batch = take_record_batch(t.batch()?, &arrow::array::UInt64Array::from(order))
                 .map_err(io("sampling"))?;
             table(t.schema.clone(), batch)
         }
         "with_column" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let name = want_str(&args[1])?;
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
@@ -2136,7 +3702,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 cells.push(interp.apply(&args[2], vec![t.row(i)?])?);
             }
             let added = build_column(ty, &cells)?;
-            let current = t.batch.schema();
+            let current = t.batch()?.schema();
             let mut columns = Vec::with_capacity(fields.len());
             for (field, _) in fields {
                 if *field == *name {
@@ -2145,7 +3711,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                     let i = current.index_of(field).map_err(|_| {
                         RuntimeError::new(format!("the table has no column `{field}`"))
                     })?;
-                    columns.push(t.batch.column(i).clone());
+                    columns.push(t.batch()?.column(i).clone());
                 }
             }
             let batch = RecordBatch::try_new(schema_of(fields)?, columns)
@@ -2153,20 +3719,20 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             table(schema.clone(), batch)
         }
         "dropna" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let columns = want_names(&args[1])?
                 .iter()
-                .map(|name| column_of(&t.batch, name))
+                .map(|name| column_of(t.batch()?, name))
                 .collect::<Result<Vec<_>, _>>()?;
             let keep: Vec<bool> = (0..t.rows())
                 .map(|i| columns.iter().all(|c| !is_missing(c, i)))
                 .collect();
-            let batch = filter_record_batch(&t.batch, &BooleanArray::from(keep))
+            let batch = filter_record_batch(t.batch()?, &BooleanArray::from(keep))
                 .map_err(io("filtering"))?;
             table(t.schema.clone(), batch)
         }
         "head" | "tail" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let Value::Int(n) = args[1] else {
                 return err("the row count must be an integer");
             };
@@ -2174,14 +3740,14 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 .map_err(|_| RuntimeError::new(format!("`{name}` needs a count of zero or more")))?
                 .min(t.rows());
             let start = if name == "head" { 0 } else { t.rows() - n };
-            table(t.schema.clone(), t.batch.slice(start, n))
+            table(t.schema.clone(), t.batch()?.slice(start, n))
         }
         "sort_by" | "sort_by_desc" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let column = want_str(&args[1])?;
-            let Some(i) = t.batch.schema().index_of(&column).ok() else {
+            let Some(i) = t.batch()?.schema().index_of(&column).ok() else {
                 let names: Vec<_> = t
-                    .batch
+                    .batch()?
                     .schema()
                     .fields()
                     .iter()
@@ -2193,26 +3759,26 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 ));
             };
             let keys = [SortColumn {
-                values: t.batch.column(i).clone(),
+                values: t.batch()?.column(i).clone(),
                 options: Some(SortOptions {
                     descending: name == "sort_by_desc",
                     nulls_first: false,
                 }),
             }];
             let order = lexsort_to_indices(&keys, None).map_err(io("sorting"))?;
-            let batch = take_record_batch(&t.batch, &order).map_err(io("sorting"))?;
+            let batch = take_record_batch(t.batch()?, &order).map_err(io("sorting"))?;
             table(t.schema.clone(), batch)
         }
         "select" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let schema = schema_name(result, path)?;
-            let batch = conform(&t.batch, fields_of(interp, &schema)?)?;
+            let batch = conform(t.batch()?, fields_of(interp, &schema)?)?;
             table(schema, batch)
         }
         "group_by" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let schema = schema_name(result, path)?;
-            let out = group_by(&t.batch, &want_names(&args[1])?, &want_names(&args[2])?)?;
+            let out = group_by(t.batch()?, &want_names(&args[1])?, &want_names(&args[2])?)?;
             table(schema.clone(), conform(&out, fields_of(interp, &schema)?)?)
         }
         "left_join" | "inner_join" | "right_join" => {
@@ -2222,8 +3788,8 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                     args.len()
                 ));
             }
-            let a = want_table(&args[0])?;
-            let b = want_table(&args[1])?;
+            let a = want_table(interp, &args[0])?;
+            let b = want_table(interp, &args[1])?;
             let keys = want_names(&args[2])?;
             let suffix = args.get(3).map(want_str).transpose()?;
             let kind = match name {
@@ -2239,12 +3805,12 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
                 suffix.as_deref(),
             )
             .map_err(RuntimeError::new)?;
-            let (ai, bi) = join_indices(&a.batch, &b.batch, &keys, kind)?;
+            let (ai, bi) = join_indices(a.batch()?, b.batch()?, &keys, kind)?;
             let mut cols = Vec::with_capacity(plan.sources.len());
             for (side, column) in &plan.sources {
                 let (batch, indices) = match side {
-                    Side::Left => (&a.batch, &ai),
-                    Side::Right => (&b.batch, &bi),
+                    Side::Left => (a.batch()?, &ai),
+                    Side::Right => (b.batch()?, &bi),
                 };
                 cols.push(
                     take(&named_column(batch, column, name)?, indices, None)
@@ -2263,7 +3829,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             if args.len() != 5 {
                 return err(format!("expected 5 arguments, found {}", args.len()));
             }
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let index = want_str(&args[1])?;
             let category = want_str(&args[2])?;
             let values = want_names(&args[3])?;
@@ -2272,7 +3838,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let result_fields =
                 telvax_hir::table_ops::pivot(input_fields, &index, &category, &values, &categories)
                     .map_err(RuntimeError::new)?;
-            let cols = pivot_columns(&t.batch, &index, &category, &values, &categories)?;
+            let cols = pivot_columns(t.batch()?, &index, &category, &values, &categories)?;
             let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
                 .map_err(io("pivoting"))?;
             let schema = schema_name(result, path)?;
@@ -2285,7 +3851,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             if args.len() != 5 {
                 return err(format!("expected 5 arguments, found {}", args.len()));
             }
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let ids = want_names(&args[1])?;
             let values = want_names(&args[2])?;
             let variable = want_str(&args[3])?;
@@ -2294,7 +3860,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let result_fields =
                 telvax_hir::table_ops::melt(input_fields, &ids, &values, &variable, &value_name)
                     .map_err(RuntimeError::new)?;
-            let cols = melt_columns(&t.batch, &ids, &values)?;
+            let cols = melt_columns(t.batch()?, &ids, &values)?;
             let staged = RecordBatch::try_new(staging_schema(&result_fields)?, cols)
                 .map_err(io("melting"))?;
             let schema = schema_name(result, path)?;
@@ -2304,17 +3870,17 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             )
         }
         "rolling" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let name = want_str(&args[1])?;
             let Value::Int(n) = args[2] else {
                 return err("`rolling` needs a whole number of rows");
             };
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
-            rolling(interp, t, schema, fields, &name, n, &args[3])
+            rolling(interp, &t, schema, fields, &name, n, &args[3])
         }
         "rolling_by" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let name = want_str(&args[1])?;
             let time = want_str(&args[2])?;
             let seconds = match &args[3] {
@@ -2328,10 +3894,10 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             };
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
-            rolling_by(interp, t, schema, fields, &name, &time, seconds, &args[4])
+            rolling_by(interp, &t, schema, fields, &name, &time, seconds, &args[4])
         }
         "resample" | "resample_in_zone" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let time = want_str(&args[1])?;
             let interval = want_str(&args[2])?;
             let column = want_str(&args[3])?;
@@ -2344,7 +3910,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let fields = fields_of(interp, &schema)?;
             resample(
                 interp,
-                t,
+                &t,
                 schema,
                 fields,
                 &time,
@@ -2355,7 +3921,7 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             )
         }
         "shift" | "diff" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let column = want_str(&args[1])?;
             let Value::Int(n) = args[2] else {
                 return err(format!("`{name}` needs a whole number of rows"));
@@ -2363,32 +3929,33 @@ pub(crate) fn call(interp: &Interp, path: &str, args: &[Value], result: &Ty) -> 
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
             if name == "shift" {
-                shift(t, schema, fields, &column, n)
+                shift(&t, schema, fields, &column, n)
             } else {
-                diff(t, schema, fields, &column, n)
+                diff(&t, schema, fields, &column, n)
             }
         }
         "cum_sum" | "rank" => {
-            let t = want_table(&args[0])?;
+            let t = want_table(interp, &args[0])?;
             let column = want_str(&args[1])?;
             let schema = schema_name(result, path)?;
             let fields = fields_of(interp, &schema)?;
             if name == "cum_sum" {
-                cum_sum(t, schema, fields, &column)
+                cum_sum(&t, schema, fields, &column)
             } else {
-                rank(t, schema, fields, &column)
+                rank(&t, schema, fields, &column)
             }
         }
         "concat" => {
-            let (a, b) = (want_table(&args[0])?, want_table(&args[1])?);
+            let (a, b) = (want_table(interp, &args[0])?, want_table(interp, &args[1])?);
             if a.schema != b.schema {
                 return err(format!(
                     "`concat` needs two tables with the same rows, found `Table[{}]` and `Table[{}]`",
                     a.schema, b.schema
                 ));
             }
-            let batch = concat_batches(&a.batch.schema(), [&a.batch, &b.batch])
-                .map_err(io("concatenating"))?;
+            let ab = a.batch()?.clone();
+            let bb = b.batch()?.clone();
+            let batch = concat_batches(&ab.schema(), [&ab, &bb]).map_err(io("concatenating"))?;
             table(a.schema.clone(), batch)
         }
         other => err(format!(

@@ -57,8 +57,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-12
           targets: ${{ matrix.system.target }}
       - name: Rosetta
         if: matrix.system.target == 'x86_64-apple-darwin'

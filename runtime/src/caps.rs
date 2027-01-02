@@ -59,16 +59,27 @@ impl Capability {
             | "std::fs::read_lines"
             | "std::fs::glob" => Capability::FsRead,
             "std::frame::read_csv"
+            | "std::frame::from_image_dir"
             | "std::table::read_csv"
             | "std::table::read_parquet"
             | "std::table::read_ipc"
+            | "std::table::lazy_csv"
+            | "std::table::lazy_parquet"
             | "std::table::read_csv_batches"
             | "std::table::read_parquet_batches"
             | "std::table::read_ipc_batches" => Capability::FsRead,
             "std::model::save" | "std::vecstore::save" => Capability::FsWrite,
-            "std::model::load" | "std::model::describe" | "std::vecstore::load" => {
-                Capability::FsRead
-            }
+            "std::model::load"
+            | "std::model::load_safetensors"
+            | "std::model::load_sharded"
+            | "std::model::describe"
+            | "std::vecstore::load"
+            | "std::transformer::Config::from_file"
+            | "std::transformer::load"
+            | "std::lora::load_adapter"
+            | "std::data::load_jsonl"
+            | "std::data::load_parquet"
+            | "std::checkpoint::load" => Capability::FsRead,
             "std::fs::write"
             | "std::fs::write_bytes"
             | "std::fs::create_dir"
@@ -81,7 +92,10 @@ impl Capability {
             | "std::table::write_csv"
             | "std::table::write_parquet"
             | "std::table::write_ipc"
-            | "std::frame::to_json" => Capability::FsWrite,
+            | "std::frame::to_json"
+            | "std::lora::save_adapter"
+            | "std::lora::save_merged"
+            | "std::checkpoint::save" => Capability::FsWrite,
             "std::env::get" | "std::env::set" => Capability::Env,
             "std::process::run" | "std::process::run_with" => Capability::Process,
             "std::table::read_flight"

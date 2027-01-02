@@ -63,6 +63,7 @@ export default defineConfig({
         entry('tutorial', 'Tutorial', { slug: 'guide/tour' }),
         entry('library', 'Library reference', { slug: 'reference/std' }),
         entry('cli', 'Command line', { slug: 'reference/cli' }),
+        entry('sqlUdfs', 'SQL UDFs', { slug: 'reference/sql-udfs' }),
         entry('useCases', 'HOWTOs: use cases', { slug: 'guide/use-cases' }),
         entry('deploy', 'Deploying a service', { slug: 'guide/deploy' }),
         entry('models', 'Running pretrained models', { slug: 'guide/models' }),

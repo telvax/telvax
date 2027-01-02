@@ -30,6 +30,9 @@ pub(super) fn function(it: &Interp, name: &str) -> Code {
         let name = name.to_string();
         return Box::new(move |_, _| fail(format!("no function `{name}`")));
     };
+    if let Some(code) = super::checksum_fusion::function(it, &f.body, &f.params) {
+        return code;
+    }
     block(it, &f.body)
 }
 
@@ -43,19 +46,58 @@ fn fallback(e: &hir::Expr) -> Code {
     Box::new(move |it, ctx| it.eval(&e, ctx))
 }
 
-fn block(it: &Interp, b: &hir::Block) -> Code {
+pub(super) fn block(it: &Interp, b: &hir::Block) -> Code {
     enum Step {
         Let(LocalId, Code),
         Expr(Code),
     }
-    let steps: Vec<Step> = b
-        .stmts
-        .iter()
-        .map(|s| match s {
-            hir::Stmt::Let { local, init } => Step::Let(local.id, expr(it, init)),
-            hir::Stmt::Expr(e) => Step::Expr(expr(it, e)),
-        })
-        .collect();
+    let mut steps = Vec::new();
+    let mut skip = std::collections::HashSet::new();
+    let mut i = 0;
+    while i < b.stmts.len() {
+        if skip.contains(&i) {
+            i += 1;
+            continue;
+        }
+        if let Some((consumer_offset, plan)) =
+            super::block_fusion::plan(it, &b.stmts[i..], b.tail.as_deref())
+        {
+            let fallback = block_stmts(it, &b.stmts[i..=i + consumer_offset]);
+            steps.push(Step::Expr(Box::new(
+                move |it, ctx| match super::block_fusion::run(&plan, it, ctx) {
+                    Some(Ok(())) => Ok(Value::Unit),
+                    Some(Err(e)) => Err(e),
+                    None => fallback(it, ctx),
+                },
+            )));
+            skip.insert(i + consumer_offset);
+            i += 1;
+        } else if let Some((len, plan)) = super::native_metrics::auc_block_plan(it, &b.stmts[i..]) {
+            let fallback = block_stmts(it, &b.stmts[i..i + len]);
+            steps.push(Step::Expr(Box::new(
+                move |it, ctx| match super::native_metrics::run_auc_block(&plan, it, ctx) {
+                    Some(result) => result.map(|()| Value::Unit),
+                    None => fallback(it, ctx),
+                },
+            )));
+            i += len;
+        } else if let Some((len, plan)) = super::native_loops::split_scale_plan(&b.stmts[i..]) {
+            let fallback = block_stmts(it, &b.stmts[i..i + len]);
+            steps.push(Step::Expr(Box::new(
+                move |it, ctx| match super::native_loops::run_split_scale(&plan, it, ctx) {
+                    Some(result) => result.map(|()| Value::Unit),
+                    None => fallback(it, ctx),
+                },
+            )));
+            i += len;
+        } else {
+            steps.push(match &b.stmts[i] {
+                hir::Stmt::Let { local, init } => Step::Let(local.id, expr(it, init)),
+                hir::Stmt::Expr(e) => Step::Expr(expr(it, e)),
+            });
+            i += 1;
+        }
+    }
     let tail = b.tail.as_ref().map(|t| expr(it, t));
     Box::new(move |it, ctx| {
         for s in &steps {
@@ -73,6 +115,35 @@ fn block(it: &Interp, b: &hir::Block) -> Code {
             Some(t) => t(it, ctx),
             None => Ok(Value::Unit),
         }
+    })
+}
+
+/// Compiles a slice of statements without fusion, used as the fallback of a native block plan.
+fn block_stmts(it: &Interp, stmts: &[hir::Stmt]) -> Code {
+    enum Step {
+        Let(LocalId, Code),
+        Expr(Code),
+    }
+    let steps: Vec<Step> = stmts
+        .iter()
+        .map(|s| match s {
+            hir::Stmt::Let { local, init } => Step::Let(local.id, expr(it, init)),
+            hir::Stmt::Expr(e) => Step::Expr(expr(it, e)),
+        })
+        .collect();
+    Box::new(move |it, ctx| {
+        for s in &steps {
+            match s {
+                Step::Let(id, init) => {
+                    let v = init(it, ctx)?;
+                    ctx.env.insert(*id, v);
+                }
+                Step::Expr(e) => {
+                    e(it, ctx)?;
+                }
+            }
+        }
+        Ok(Value::Unit)
     })
 }
 
@@ -108,9 +179,10 @@ fn peek(e: &hir::Expr) -> Option<Place> {
 }
 
 /// The field `name` of a value.
-fn field_of(v: &Value, name: &str) -> Eval {
+fn field_of(it: &Interp, v: &Value, name: &str) -> Eval {
     match v {
         Value::Table(t) => Ok(t.column(name)?),
+        Value::LazyTable(l) => Ok(crate::table::force_table(it, l.as_ref())?.column(name)?),
         Value::Struct(s) => s
             .fields
             .iter()
@@ -135,11 +207,11 @@ fn field_of(v: &Value, name: &str) -> Eval {
     }
 }
 
-fn args(it: &Interp, list: &[hir::Expr]) -> Vec<Code> {
+pub(super) fn args(it: &Interp, list: &[hir::Expr]) -> Vec<Code> {
     list.iter().map(|a| expr(it, a)).collect()
 }
 
-fn eval_args(codes: &[Code], it: &Interp, ctx: &mut Ctx) -> Result<Args, Ctrl> {
+pub(super) fn eval_args(codes: &[Code], it: &Interp, ctx: &mut Ctx) -> Result<Args, Ctrl> {
     let mut values = Args::new();
     for c in codes {
         values.push(c(it, ctx)?);
@@ -178,10 +250,10 @@ pub(super) fn expr(it: &Interp, e: &hir::Expr) -> Code {
             let base_code = expr(it, base);
             match peek(base) {
                 Some(place) => Box::new(move |it, ctx| match place.get(it, ctx) {
-                    Some(v) => field_of(v, &name),
-                    None => field_of(&base_code(it, ctx)?, &name),
+                    Some(v) => field_of(it, v, &name),
+                    None => field_of(it, &base_code(it, ctx)?, &name),
                 }),
-                None => Box::new(move |it, ctx| field_of(&base_code(it, ctx)?, &name)),
+                None => Box::new(move |it, ctx| field_of(it, &base_code(it, ctx)?, &name)),
             }
         }
         ExprKind::Unary { op, expr: inner } => {
@@ -298,7 +370,33 @@ pub(super) fn expr(it: &Interp, e: &hir::Expr) -> Code {
                 plain
             }
         }
-        ExprKind::For { var, iter, body } => looping(it, var.id, iter, body),
+        ExprKind::For { var, iter, body } => {
+            let plain = looping(it, var.id, iter, body);
+            if let Some(plan) = super::native_loops::standardize_plan(e) {
+                Box::new(move |it, ctx| {
+                    match super::native_loops::run_standardize_loop(&plan, it, ctx) {
+                        Some(result) => result.map(|()| Value::Unit),
+                        None => plain(it, ctx),
+                    }
+                })
+            } else if let Some(plan) = super::native_metrics::f1_plan(e) {
+                Box::new(
+                    move |it, ctx| match super::native_metrics::run_f1_loop(&plan, it, ctx) {
+                        Some(result) => result.map(|()| Value::Unit),
+                        None => plain(it, ctx),
+                    },
+                )
+            } else if let Some(plan) = super::native_metrics::log_loss_plan(e) {
+                Box::new(move |it, ctx| {
+                    match super::native_metrics::run_log_loss_loop(&plan, it, ctx) {
+                        Some(result) => result.map(|()| Value::Unit),
+                        None => plain(it, ctx),
+                    }
+                })
+            } else {
+                plain
+            }
+        }
         ExprKind::Index { base, index } => indexing(it, base, index),
         ExprKind::Call { callee, args } => call(it, e, callee, args),
         ExprKind::Closure { params, body } => {
@@ -487,10 +585,58 @@ fn matching(it: &Interp, scrutinee: &hir::Expr, arms: &[hir::Arm]) -> Code {
 }
 
 fn assign(it: &Interp, place: &hir::Place, value: &hir::Expr) -> Code {
+    let append_items = super::append_rhs(place, value)
+        .filter(|rhs| matches!(rhs.kind, ExprKind::Array(_)))
+        .map(|rhs| match &rhs.kind {
+            ExprKind::Array(items) => items.iter().map(|e| expr(it, e)).collect::<Vec<_>>(),
+            _ => unreachable!(),
+        });
+    let append = super::append_rhs(place, value).map(|e| expr(it, e));
+    let result_ty = value.ty.clone();
     let value = expr(it, value);
     let (local, name) = (place.local, place.name.clone());
     if place.projs.is_empty() {
         return Box::new(move |it, ctx| {
+            if let Some(items) = &append_items {
+                let mut vals = Vec::with_capacity(items.len());
+                for item in items {
+                    vals.push(item(it, ctx)?);
+                }
+                let current = ctx.env.get(&local).ok_or_else(|| {
+                    Ctrl::Fail(RuntimeError::new(format!("unbound variable `{name}`")))
+                })?;
+                if let Value::Vec(a) = current
+                    && Arc::strong_count(a) == 1
+                {
+                    let _ = crate::value::VecVal::try_append_owned_in_place(a, vals);
+                    return Ok(Value::Unit);
+                }
+                let joined = std_impl::call_function(
+                    it,
+                    "std::iter::concat",
+                    vec![current.clone(), Value::vec(vals)].into(),
+                    &result_ty,
+                )?;
+                ctx.env.insert(local, joined);
+                return Ok(Value::Unit);
+            }
+            if let Some(rhs) = &append {
+                let v = rhs(it, ctx)?;
+                let current = ctx.env.get(&local).ok_or_else(|| {
+                    Ctrl::Fail(RuntimeError::new(format!("unbound variable `{name}`")))
+                })?;
+                if super::try_in_place_append(current, &v) {
+                    return Ok(Value::Unit);
+                }
+                let joined = std_impl::call_function(
+                    it,
+                    "std::iter::concat",
+                    vec![current.clone(), v].into(),
+                    &result_ty,
+                )?;
+                ctx.env.insert(local, joined);
+                return Ok(Value::Unit);
+            }
             let v = value(it, ctx)?;
             // The place must exist, as for a place with steps.
             if ctx.env.get(&local).is_none() {
@@ -587,6 +733,16 @@ fn looping(it: &Interp, var: LocalId, iter: &hir::ForIter, body: &hir::Block) ->
                         }
                         return Ok(Value::Unit);
                     }
+                    Value::LazyTable(l) => {
+                        let t = crate::table::force_table(it, l.as_ref())?;
+                        for i in 0..t.rows() {
+                            ctx.env.insert(var, t.row(i)?);
+                            if !loop_step(&body, it, ctx)? {
+                                break;
+                            }
+                        }
+                        return Ok(Value::Unit);
+                    }
                     _ => return fail("`for` needs a Vec or a Table"),
                 };
                 // Live view: element assignments inside the loop are visible to later iterations.
@@ -616,11 +772,11 @@ fn indexing(it: &Interp, base: &hir::Expr, index: &hir::Expr) -> Code {
         {
             let i = index(it, ctx)?;
             let b = place.get(it, ctx).ok_or_else(unbound)?;
-            return super::index_value(b, i);
+            return super::index_value(it, b, i);
         }
         let b = base(it, ctx)?;
         let i = index(it, ctx)?;
-        super::index_value(&b, i)
+        super::index_value(it, &b, i)
     })
 }
 
@@ -672,6 +828,40 @@ fn call(it: &Interp, e: &hir::Expr, callee: &hir::Expr, list: &[hir::Expr]) -> C
                 });
             }
             let path = path.joined().to_string();
+            if std::env::var_os("TELVAX_DEBUG_FUSION").is_some() && path.contains("from_vec") {
+                eprintln!(
+                    "COMPILE from_vec path={path} args={:?}",
+                    list.iter().map(|e| &e.kind).collect::<Vec<_>>()
+                );
+            }
+            if path == "std::tensor::from_vec"
+                && let Some(code) = super::tensor_fusion::compile(it, list, &e.ty)
+            {
+                return code;
+            }
+            if let Some(code) = super::checksum_fusion::compile(it, &path, list, &e.ty) {
+                return code;
+            }
+            if path == "std::math::to_float" {
+                let inner = expr(it, &list[0]);
+                return Box::new(move |it, ctx| {
+                    let v = inner(it, ctx)?;
+                    if it.mocked.load(Relaxed) {
+                        return std_impl::call_function(
+                            it,
+                            "std::math::to_float",
+                            vec![v].into(),
+                            &Ty::Prim(telvax_hir::Prim::F64),
+                        )
+                        .map_err(Ctrl::Fail);
+                    }
+                    match v {
+                        Value::Int(i) => Ok(Value::Float(i as f64)),
+                        Value::Float(x) => Ok(Value::Float(x)),
+                        other => fail(format!("cannot turn {other} into a Float")),
+                    }
+                });
+            }
             Box::new(move |it, ctx| {
                 let values = eval_args(&codes, it, ctx)?;
                 if it.mocked.load(Relaxed)
@@ -735,7 +925,7 @@ fn method(
     if let Value::Native(Native::Llm(client)) = receiver {
         return Ok(std_impl::llm_method(it, client, name, &args)?);
     }
-    Ok(std_impl::call_method(receiver, name, args)?)
+    Ok(std_impl::call_method(receiver, name, args, Some(it))?)
 }
 
 fn structure(it: &Interp, e: &hir::Expr, name: &str, fields: &[(String, hir::Expr)]) -> Code {

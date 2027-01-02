@@ -346,12 +346,32 @@ type A:
 "#,
         "declared twice",
     );
-    assert_err(
-        r#"
-fn f():
+    // RFC 0056 §5: an undeclared constructor tag synthesizes a structural record.
+    let (hir, errs) = check(
+        "fn f():
     Q(a: 1)
+",
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert!(hir.structs.iter().any(|s| s.name == "Q"));
+    assert_err(
+        "fn f():
+    Q(a: 1, a: 2)
+",
+        "E-RECORD-FIELDS: duplicate field `a` in structural record `Q`",
+    );
+    assert_err(
+        "fn f():
+    Q(a: 1).b
+",
+        "E-RECORD-FIELD: field `b` not found on structural record",
+    );
+    assert_err(
+        r#"fn f():
+    Q(a: 1)
+    Q(a: "x")
 "#,
-        "cannot find type `Q`",
+        "E-RECORD-CONFLICT: structural record `Q` conflicts",
     );
 }
 
@@ -1594,21 +1614,21 @@ fn tensor_shape_mismatches_are_compile_errors() {
 fn f(a: Tensor[f32, 2, 3], b: Tensor[f32, 4, 5]):
     std.tensor.matmul(a, b)
 "#,
-        "inner dimensions differ: 3 and 4",
+        "std.tensor.matmul: inner dimensions 3 and 4 do not match",
     );
     assert_err(
         r#"
 fn f(a: Tensor[f32, 4], b: Tensor[f32, 5]):
     std.tensor.add(a, b)
 "#,
-        "tensor shapes differ: [4] and [5]",
+        "std.tensor.add: cannot broadcast shapes [4] and [5] at axis 0",
     );
     assert_err(
         r#"
-fn f(a: Tensor[f32, 4], b: Tensor[Float, 4]):
+fn f(a: Tensor[f16, 4], b: Tensor[i32, 4]):
     std.tensor.add(a, b)
 "#,
-        "element types differ",
+        "cannot combine Tensor[f16, ..] and Tensor[i32, ..]; convert both to f32 first",
     );
     assert_err(
         r#"
@@ -1629,7 +1649,7 @@ fn f(a: Tensor[f32, 2, 2], b: Tensor[f32, 2, 2]):
 fn f(a: Tensor[f32, 4]):
     std.tensor.transpose(a)
 "#,
-        "rank-2",
+        "std.tensor.transpose: axis -2 is out of range for rank 1",
     );
     assert_err(
         r#"
@@ -1810,7 +1830,7 @@ fn f(t: Table[R]) -> List[f64?]:
     t.temp
 "#,
     );
-    assert_err(
+    assert_clean(
         r#"
 type R:
     xs: List[i32]?
@@ -1818,13 +1838,12 @@ type R:
 fn f(t: Table[R]):
     pass
 "#,
-        "table columns must be",
     );
 }
 
 #[test]
 fn table_schemas_must_be_flat_structs() {
-    assert_err(
+    assert_clean(
         r#"
 type R:
     xs: List[i32]
@@ -1832,7 +1851,6 @@ type R:
 fn f(t: Table[R]):
     pass
 "#,
-        "table columns must be",
     );
     assert_err(
         r#"
@@ -2682,12 +2700,11 @@ fn f(t: Table[{a: Int, a: Int}]):
 "#,
         "declared twice",
     );
-    assert_err(
+    assert_clean(
         r#"
 fn f(t: Table[{a: List[Int]}]):
     pass
 "#,
-        "column",
     );
     assert_err(
         r#"
@@ -3259,7 +3276,7 @@ fn g(x: Tensor[f32, 2, 3], w: Tensor[f32, 3, 4]) -> Tensor[f32, 2, 4]:
 fn g(x: Tensor[f32, 2, 3], w: Tensor[f32, 4, 4]) -> Tensor[f32, 2, 4]:
     x.matmul(w)
 "#,
-        "inner dimensions differ",
+        "inner dimensions 3 and 4 do not match",
     );
     // The spellings other languages use are corrected.
     let e = errors("fn f(x: int):\n    pass\n");
@@ -5028,6 +5045,13 @@ fn bad(t: Table[Row]):
 }
 
 #[test]
+fn batch_chunk_benchmark_is_clean() {
+    let src = include_str!("../../../benchmarks/fruit-classification/bench_batch.tvx");
+    let (_, errs) = check(src);
+    assert!(errs.is_empty(), "{errs:#?}");
+}
+
+#[test]
 fn onnx_tensor_handoff_is_checked() {
     assert_clean(
         r#"
@@ -5046,6 +5070,41 @@ fn infer(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> List[Float]:
     let batch = std.tensor.stack(ts)
     return m.run_batch(batch).unwrap().floats()
 "#,
+    );
+}
+
+#[test]
+fn onnx_rows_is_checked() {
+    assert_clean(
+        r#"
+from std.onnx import OnnxModel
+
+fn features(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> List[List[Float]]:
+    let batch = std.tensor.stack(ts)
+    return m.run_batch(batch).unwrap().rows(32)
+"#,
+    );
+}
+
+#[test]
+fn onnx_rows_rejects_wrong_arguments() {
+    assert_err(
+        r#"
+from std.onnx import OnnxValue
+
+fn bad(v: OnnxValue) -> List[List[Float]]:
+    return v.rows("32")
+"#,
+        "integer",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxValue
+
+fn bad(v: OnnxValue) -> List[List[Float]]:
+    return v.rows()
+"#,
+        "expected 1 argument(s), found 0",
     );
 }
 
@@ -5077,6 +5136,72 @@ fn wrap(t: Tensor[f32, 2, 3]) -> OnnxValue:
     return std.onnx.from_tensor(t, [2.0, 3.0])
 "#,
         "Int",
+    );
+}
+
+#[test]
+fn onnx_run_batch_chunk_argument_is_checked() {
+    assert_clean(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn auto(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts)).unwrap()
+
+fn hinted(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts), 64).unwrap()
+"#,
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn bad(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts), "64").unwrap()
+"#,
+        "integer",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel, OnnxValue
+
+fn bad(m: OnnxModel, ts: List[Tensor[f32, 2, 3]]) -> OnnxValue:
+    return m.run_batch(std.tensor.stack(ts), 64, 128).unwrap()
+"#,
+        "expected 1 or 2 argument(s), found 3",
+    );
+}
+
+#[test]
+fn onnx_provider_argument_is_checked() {
+    assert_clean(
+        r#"
+from std.onnx import OnnxModel
+
+fn load(p: Text) -> Result[OnnxModel, Text]:
+    return std.onnx.load(p, "cuda")
+
+fn available() -> List[Text]:
+    return std.onnx.providers()
+"#,
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel
+
+fn load(p: Text) -> Result[OnnxModel, Text]:
+    return std.onnx.load(p, 1)
+"#,
+        "Text",
+    );
+    assert_err(
+        r#"
+from std.onnx import OnnxModel
+
+fn load(p: Text) -> Result[OnnxModel, Text]:
+    return std.onnx.load(p, "cpu", "cuda")
+"#,
+        "expected 1 or 2 argument(s) for std.onnx.load",
     );
 }
 
@@ -5149,7 +5274,7 @@ fn fail() -> Result[Text, Status]:
 fn duplicate_import_names_are_reported() {
     assert_err(
         "import http.Status\nimport std.text.Status\n",
-        "imported twice",
+        "imported from both",
     );
 }
 
@@ -5172,6 +5297,126 @@ fn f(p) -> Text:
         "{paths:?}"
     );
     assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
+}
+
+// ---- RFC 0039: importing names from std modules -------------------------------------------
+
+#[test]
+fn rfc0039_named_imports_bring_std_functions_under_their_short_names() {
+    let (hir, errs) = check(
+        r#"
+from std.time import now, duration
+
+fn f() -> Float:
+    let d = duration(5.0)
+    now() + d.seconds()
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert!(
+        hir.imports
+            .contains(&vec!["std".into(), "time".into(), "now".into()])
+    );
+    assert!(
+        hir.imports
+            .contains(&vec!["std".into(), "time".into(), "duration".into()])
+    );
+    let mut paths = Vec::new();
+    block_paths(&hir.fns[0].body, &mut paths);
+    assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
+    assert!(
+        paths.iter().any(|p| p == "std::time::duration"),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn rfc0039_wildcard_imports_resolve_every_item_to_a_full_path() {
+    let (hir, errs) = check(
+        r#"
+use std.time.*
+
+fn f() -> Float:
+    let d = duration(5.0)
+    let t = now()
+    t + d.seconds()
+"#,
+    );
+    assert!(errs.is_empty(), "{errs:#?}");
+    for item in ["now", "duration", "date", "datetime", "Duration"] {
+        let mut full = vec!["std".to_string(), "time".to_string()];
+        full.push(item.to_string());
+        assert!(
+            hir.imports.contains(&full),
+            "{item} missing from {:?}",
+            hir.imports
+        );
+    }
+    let mut paths = Vec::new();
+    block_paths(&hir.fns[0].body, &mut paths);
+    assert!(paths.iter().any(|p| p == "std::time::now"), "{paths:?}");
+    assert!(
+        paths.iter().any(|p| p == "std::time::duration"),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn rfc0039_short_module_wildcard_works() {
+    assert_clean("use time.*\nfn f() -> Float:\n    now()\n");
+}
+
+#[test]
+fn rfc0039_an_unknown_wildcard_module_is_an_error() {
+    assert_err("use nope.*\n", "unresolved wildcard import");
+}
+
+#[test]
+fn rfc0039_conflicts_name_both_sources() {
+    let errs = errors("from std.math import min\nfrom std.iter import min\n");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("std::math::min") && e.contains("std::iter::min")),
+        "{errs:#?}"
+    );
+}
+
+#[test]
+fn rfc0039_a_local_cannot_shadow_an_imported_name() {
+    let errs = errors("from std.time import now\nfn f() -> Int:\n    let now = 1\n    now\n");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("imported from `std::time::now`") && e.contains("local")),
+        "{errs:#?}"
+    );
+}
+
+#[test]
+fn rfc0039_a_named_import_may_agree_with_a_wildcard() {
+    assert_clean("use std.time.*\nfrom std.time import now\nfn f() -> Float:\n    now()\n");
+}
+
+// #583: the checker must resolve `List.slice` to the same std function the runtime implements,
+// so that `check` passing is not a promise the interpreter cannot keep.
+#[test]
+fn list_slice_is_desugared_to_std_iter_slice() {
+    let (hir, errs) = check("fn f(xs: List[Float]) -> List[Float]:\n    xs.slice(0, 2)\n");
+    assert!(errs.is_empty(), "{errs:#?}");
+    let tail = hir.fns[0].body.tail.as_ref().unwrap();
+    assert_eq!(tail.ty, Ty::Vec(Box::new(Ty::Prim(telvax_hir::Prim::F64))));
+    let mut paths = Vec::new();
+    extern_paths(tail, &mut paths);
+    assert_eq!(paths, vec!["std::iter::slice".to_string()], "{paths:?}");
+    // The explicit form has exactly the same meaning.
+    let (explicit, errs) =
+        check("fn f(xs: List[Float]) -> List[Float]:\n    std.iter.slice(xs, 0, 2)\n");
+    assert!(errs.is_empty(), "{errs:#?}");
+    let mut explicit_paths = Vec::new();
+    extern_paths(
+        explicit.fns[0].body.tail.as_ref().unwrap(),
+        &mut explicit_paths,
+    );
+    assert_eq!(paths, explicit_paths);
 }
 
 #[test]
@@ -5363,6 +5608,53 @@ fn outer():
 }
 
 #[test]
+fn kaggle_fruit_example_is_clean() {
+    let src = include_str!("../../../benchmarks/fruit-classification/kaggle_fruit.tvx");
+    let (_, errs) = check(src);
+    // `Sparse` comes from the `learn` package, which is not loaded by a bare `lower`. Everything
+    // else in the example, including the folder helper, must check.
+    let unexpected: Vec<_> = errs
+        .iter()
+        .filter(|e| !e.contains("cannot find type `Sparse`"))
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn frame_from_image_dir_is_checked() {
+    assert_clean(
+        r#"
+fn all(root: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root)
+
+fn filtered(root: Text, classes: List[Text]) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, classes, 1000)
+"#,
+    );
+    assert_err(
+        r#"
+fn bad(root: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, 1000)
+"#,
+        "List[Text]",
+    );
+    assert_err(
+        r#"
+fn bad(root: Text, limit: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, [], limit)
+"#,
+        "integer",
+    );
+    assert_err(
+        r#"
+fn bad(root: Text) -> Result[Frame, Text]:
+    return std.frame.from_image_dir(root, [], 1, 2)
+"#,
+        "expected 1 to 3 argument(s), found 4",
+    );
+}
+
+#[test]
 fn rfc0034_dynamic_frame_csv_checks() {
     let (hir, errs) = check(
         r#"
@@ -5407,6 +5699,54 @@ fn predict(req):
 }
 
 #[test]
+fn ml_fit_logistic_is_typed() {
+    assert_clean(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [0], 2, 1.0, 10)\n",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic([[0.0]], [0], 2, 1.0, 10)\n",
+        "argument 1 must be `Sparse`",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [\"a\"], 2, 1.0, 10)\n",
+        "argument 2 must be `List[Int]`",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [0], 2, 1.0, 1.5)\n",
+        "argument 5 must be an integer",
+    );
+    assert_err(
+        "fn f() -> List[Float]:\n    std.ml.fit_logistic(std.sparse.from_rows([[(0, 1.0)]], 2), [0], 2, 1.0)\n",
+        "expected 5 argument(s), found 4",
+    );
+}
+
+#[test]
+fn ml_fit_logistic_sgd_is_typed() {
+    assert_clean(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N]) -> Float:\n    let m = std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096, 0.0001)\n    let wt: Tensor[f64, D] = std.tensor.from_vec(m.weights())\n    std.tensor.sum(wt) + m.bias()\n",
+    );
+    assert_clean(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N], z: Tensor[f64, M, D]) -> Tensor[f64, M]:\n    let m = std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096, 0.0001)\n    std.ml.predict_logistic_sgd(m, z)\n",
+    );
+    assert_clean(
+        "type Row:\n    y: Float\n\nfn f(t: Table[Row]) -> Float:\n    std.ml.fit_logistic_sgd_batches(t, \"y\", 20, 0.01, 4096, 0.0001).bias()\n",
+    );
+    assert_err(
+        "fn f(x: Tensor[f32, N, D], y: Tensor[f64, N]) -> Float:\n    std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096, 0.0001).bias()\n",
+        "needs a Tensor[f64, N, D]",
+    );
+    assert_err(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N]) -> Float:\n    std.ml.fit_logistic_sgd(x, y, 20, 0.01, 0.5, 0.0001).bias()\n",
+        "argument 5 must be an integer",
+    );
+    assert_err(
+        "fn f(x: Tensor[f64, N, D], y: Tensor[f64, N]) -> Float:\n    std.ml.fit_logistic_sgd(x, y, 20, 0.01, 4096)\n",
+        "expected 6 argument(s), found 5",
+    );
+}
+
+#[test]
 fn rfc0034_onnx_model_has_a_save_method() {
     assert_clean(
         r#"
@@ -5430,5 +5770,203 @@ fn f(fr: Frame, m: Map[Text, Int]) -> Result:
     c = json.stringify(v)
     Ok(a)
 "#,
+    );
+}
+
+// ---- RFC 0040: operators on Date, Timestamp and Duration ---------------------------------------
+
+fn time_tail(src: &str) -> (Ty, Vec<String>, hir::Expr) {
+    let (hir, errs) = check(src);
+    assert!(errs.is_empty(), "{errs:#?}");
+    let tail = hir.fns[0].body.tail.as_ref().unwrap().clone();
+    let mut paths = Vec::new();
+    extern_paths(&tail, &mut paths);
+    (tail.ty.clone(), paths, (*tail).clone())
+}
+
+#[test]
+fn rfc0040_date_plus_int_is_a_date_that_adds_days() {
+    let (ty, paths, _) = time_tail("fn f(d: Date) -> Date:\n    d + 2\n");
+    assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Date));
+    assert_eq!(paths, vec!["std::time::add_days".to_string()]);
+}
+
+#[test]
+fn rfc0040_date_minus_int_negates_the_days() {
+    let (ty, paths, tail) = time_tail("fn f(d: Date, n: Int) -> Date:\n    d - n\n");
+    assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Date));
+    assert_eq!(paths, vec!["std::time::add_days".to_string()]);
+    let hir::ExprKind::Call { args, .. } = &tail.kind else {
+        panic!("expected a std call, got {:?}", tail.kind);
+    };
+    assert!(
+        matches!(
+            &args[1].kind,
+            hir::ExprKind::Unary {
+                op: hir::UnOp::Neg,
+                ..
+            }
+        ),
+        "the days must be negated: {:?}",
+        args[1].kind
+    );
+}
+
+#[test]
+fn rfc0040_timestamp_plus_duration_keeps_the_type() {
+    let (ty, paths, _) =
+        time_tail("fn f(t: Timestamp, d: std.time.Duration) -> Timestamp:\n    t + d\n");
+    assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Timestamp));
+    assert_eq!(paths, vec!["std::time::add".to_string()]);
+}
+
+#[test]
+fn rfc0040_duration_plus_timestamp_swaps_the_arguments() {
+    let (ty, paths, tail) =
+        time_tail("fn f(d: std.time.Duration, t: Timestamp) -> Timestamp:\n    d + t\n");
+    assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Timestamp));
+    assert_eq!(paths, vec!["std::time::add".to_string()]);
+    let hir::ExprKind::Call { args, .. } = &tail.kind else {
+        panic!("expected a std call, got {:?}", tail.kind);
+    };
+    assert!(
+        matches!(args[0].kind, hir::ExprKind::Local(_)),
+        "the time comes first: {:?}",
+        args[0].kind
+    );
+}
+
+#[test]
+fn rfc0040_timestamp_minus_duration_uses_sub() {
+    let (ty, paths, _) =
+        time_tail("fn f(t: Timestamp, d: std.time.Duration) -> Timestamp:\n    t - d\n");
+    assert_eq!(ty, Ty::Prim(telvax_hir::Prim::Timestamp));
+    assert_eq!(paths, vec!["std::time::sub".to_string()]);
+}
+
+#[test]
+fn rfc0040_duration_arithmetic_keeps_the_named_type() {
+    for (op, name) in [("+", "duration_add"), ("-", "duration_sub")] {
+        let src = format!(
+            "fn f(a: std.time.Duration, b: std.time.Duration) -> std.time.Duration:\n    a {op} b\n"
+        );
+        let (ty, paths, _) = time_tail(&src);
+        assert_eq!(ty, Ty::Named("Duration".to_string()));
+        assert_eq!(paths, vec![format!("std::time::{name}")], "{src}");
+    }
+}
+
+#[test]
+fn rfc0040_comparisons_of_time_values_are_bools() {
+    assert_clean(
+        r#"
+fn f(a: Date, b: Date, t: Timestamp, x: std.time.Duration, y: std.time.Duration) -> Bool:
+    a < b and t >= t and x == y and x != y
+"#,
+    );
+    let (ty, paths, _) = time_tail("fn f(a: Date, b: Date) -> Bool:\n    a < b\n");
+    assert_eq!(ty, Ty::bool());
+    assert!(
+        paths.is_empty(),
+        "comparisons stay in the interpreter: {paths:?}"
+    );
+}
+
+#[test]
+fn rfc0040_unsupported_time_operators_name_both_types() {
+    let errs = errors("fn f(d: Date, w: std.time.Duration) -> Date:\n    d + w\n");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("`+`") && e.contains("Date") && e.contains("Duration")),
+        "{errs:#?}"
+    );
+    let errs = errors("fn f(t: Timestamp, d: Date) -> Bool:\n    t < d\n");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("`<`") && e.contains("Timestamp") && e.contains("Date")),
+        "{errs:#?}"
+    );
+    let errs = errors("fn f(d: Date) -> Date:\n    d + 1.0\n");
+    assert!(
+        !errs.is_empty(),
+        "a float day count is not an Int: {errs:?}"
+    );
+}
+
+#[test]
+fn from_floats_accepts_float_buffers_and_rejects_other_types() {
+    assert_clean(
+        "fn f(xs: List[Float], m: List[List[Float]], t: Tensor[f64, 4]) -> Text:\n    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(xs)))\n    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(m)))\n    std.encoding.hex(std.crypto.sha256(std.bytes.from_floats(t)))\n    \"\"",
+    );
+    assert_err(
+        "fn f(xs: List[Int]) -> Bytes:\n    std.bytes.from_floats(xs)\n",
+        "argument 1 must be a Float",
+    );
+    assert_err(
+        "fn f(x: Text) -> Bytes:\n    std.bytes.from_floats(x)\n",
+        "argument 1 must be a Float",
+    );
+    assert_clean("fn f(x: Float) -> Float:\n    std.math.round_to(x, 9)\n");
+    assert_err(
+        "fn f(x: Float) -> Float:\n    std.math.round_to(x, \"9\")\n",
+        "argument 2 must be an integer",
+    );
+}
+
+#[test]
+fn sort_by_key_accepts_float_and_nullable_keys() {
+    assert_clean(
+        "type Pair:\n    p: Float\n    k: Text?\nfn f(xs: List[Pair]):\n    xs.sort_by_key(x => x.p)\n    xs.sort_by_key(x => x.k)\n    xs.sort_by((a, b) => a.p < b.p)\n",
+    );
+    assert_err(
+        "fn f(xs: List[List[Int]]):\n    xs.sort_by_key(x => x)\n",
+        "the key of `sort_by_key`",
+    );
+}
+
+#[test]
+fn list_add_keeps_element_type_checks() {
+    assert_err(
+        "fn f() -> List[Float]:\n    var xs: List[Float] = []\n    xs = xs + [\"a\"]\n    xs\n",
+        "mismatched types",
+    );
+}
+
+#[test]
+fn rate_limiter_short_syntax_checks() {
+    assert_clean(
+        "let LIMIT = rate.new(60, 60.0)\n\n\
+         async fn work(i: Int) -> Int:\n    \
+             rate.acquire(LIMIT)\n    \
+             LIMIT.acquire()\n    \
+             LIMIT.available()\n    \
+             return i\n\n\
+         fn main():\n    \
+             task.run(task.gather([work(1)]))\n",
+    );
+}
+
+#[test]
+fn prod_core_gcp_batch_and_http_batch_check() {
+    assert_clean(
+        "let L = rate.limit_global('bw', 60, 60.0)\n\n\
+         async fn consume() -> Result[(), Text]:\n    \
+             msgs = gcp.pubsub_pull('p', 's', 100)?\n    \
+             ids = []\n    \
+             rows = []\n    \
+             for m in msgs:\n        \
+                 ids.push(m.get('ackId').unwrap().as_text().unwrap())\n        \
+                 rows.push(m)\n    \
+             gcp.bigquery_insert_rows('p', 'd', 't', rows)?\n    \
+             gcp.pubsub_ack('p', 's', ids)?\n    \
+             return Ok(())\n\n\
+         fn main() -> Result:\n    \
+             r = gcp.bigquery_query_rows('p', 'select 1')?\n    \
+             u = gcs_write_batch('b', r)?\n    \
+             h = http.get_batch(['http://a', 'http://b'], {'X-Test': '1'})?\n    \
+             L.acquire()\n    \
+             time.sleep_until(0)\n    \
+             task.run(consume())?\n    \
+             return Ok(())\n",
     );
 }

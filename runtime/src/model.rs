@@ -12,6 +12,7 @@ use serde_json::{Value as Json, json};
 use telvax_hir::{Dim, Prim, Ty};
 
 use crate::Interp;
+use crate::gbdt::{GbdtVal, Node as GbdtNode, Tree as GbdtTree};
 use crate::ml::{EncoderVal, FeaturesVal, ScalerVal};
 use crate::sparse::SparseVal;
 use crate::value::{Native, StructVal, TensorVal, Value};
@@ -102,35 +103,55 @@ impl Writer {
                 json!({ "struct": readable(&s.name), "fields": fields })
             }
             Value::Tensor(t) => {
-                let (dtype, bytes): (&'static str, Vec<u8>) = match t.dtype() {
-                    DataType::Float32 => (
-                        "F32",
-                        t.to_f32_vec()
-                            .iter()
-                            .flat_map(|x| x.to_le_bytes())
-                            .collect(),
-                    ),
-                    DataType::Float64 => (
-                        "F64",
-                        t.to_f64_vec()
-                            .iter()
-                            .flat_map(|x| x.to_le_bytes())
-                            .collect(),
-                    ),
-                    DataType::Int64 => (
-                        "I64",
+                let (dtype, bytes): (&'static str, Vec<u8>) = match t.half {
+                    Some(crate::value::HalfKind::F16) => (
+                        "F16",
                         t.array
-                            .as_primitive::<Int64Type>()
+                            .as_primitive::<arrow::datatypes::UInt16Type>()
                             .values()
                             .iter()
-                            .flat_map(|x| x.to_le_bytes())
+                            .flat_map(|b| b.to_le_bytes())
                             .collect(),
                     ),
-                    other => {
-                        return Err(format!(
-                            "a tensor of {other} cannot be saved yet; f32, Float and Int can"
-                        ));
-                    }
+                    Some(crate::value::HalfKind::BF16) => (
+                        "BF16",
+                        t.array
+                            .as_primitive::<arrow::datatypes::UInt16Type>()
+                            .values()
+                            .iter()
+                            .flat_map(|b| b.to_le_bytes())
+                            .collect(),
+                    ),
+                    None => match t.dtype() {
+                        DataType::Float32 => (
+                            "F32",
+                            t.to_f32_vec()
+                                .iter()
+                                .flat_map(|x| x.to_le_bytes())
+                                .collect(),
+                        ),
+                        DataType::Float64 => (
+                            "F64",
+                            t.to_f64_vec()
+                                .iter()
+                                .flat_map(|x| x.to_le_bytes())
+                                .collect(),
+                        ),
+                        DataType::Int64 => (
+                            "I64",
+                            t.array
+                                .as_primitive::<Int64Type>()
+                                .values()
+                                .iter()
+                                .flat_map(|x| x.to_le_bytes())
+                                .collect(),
+                        ),
+                        other => {
+                            return Err(format!(
+                                "a tensor of {other} cannot be saved yet; f16, bf16, f32, Float and Int can"
+                            ));
+                        }
+                    },
                 };
                 {
                     let name = if at.is_empty() {
@@ -152,6 +173,20 @@ impl Writer {
                 "target": f.target,
                 "numeric": f.numeric.iter().map(|(n, s)| json!([n, float(s.mean), float(s.std)])).collect::<Vec<_>>(),
                 "categorical": f.categorical.iter().map(|(n, c)| json!([n, c])).collect::<Vec<_>>(),
+            } }),
+            Value::Native(Native::Gbdt(m)) => json!({ "gbdt": {
+                "objective": m.objective,
+                "features": m.features,
+                "classes": m.classes,
+                "best_iteration": m.best_iteration,
+                "learning_rate": float(m.learning_rate),
+                "base": m.base.iter().map(|x| float(*x)).collect::<Vec<_>>(),
+                "order": m.order.iter().map(|x| *x as i64).collect::<Vec<_>>(),
+                "bins": m.bins.iter().map(|e| e.iter().map(|x| float(*x)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                "importances": m.importances.iter().map(|x| float(*x)).collect::<Vec<_>>(),
+                "trees": m.trees.iter().map(|round| round.iter().map(|t| t.nodes.iter().map(|n| json!([
+                    n.feature, n.threshold, n.left, n.right, float(n.value), float(n.gain)
+                ])).collect::<Vec<_>>()).collect::<Vec<_>>()).collect::<Vec<_>>(),
             } }),
             Value::Native(Native::Sparse(m)) => {
                 let indptr: Vec<i64> = m.indptr.iter().map(|x| *x as i64).collect();
@@ -253,6 +288,8 @@ fn type_text(node: &Json, tensors: &BTreeMap<String, (String, Vec<usize>)>) -> S
         "tensor" => match body.as_str().and_then(|n| tensors.get(n)) {
             Some((dtype, shape)) => {
                 let elem = match dtype.as_str() {
+                    "F16" => "f16",
+                    "BF16" => "bf16",
                     "F32" => "f32",
                     "F64" => "Float",
                     _ => "Int",
@@ -369,6 +406,7 @@ fn open(bytes: &[u8]) -> Result<File<'_>, String> {
             return Err(bad(&format!("the tensor `{name}` has no offsets")));
         };
         let size = match dtype.as_str() {
+            "F16" | "BF16" => 2,
             "F32" => 4,
             "F64" | "I64" => 8,
             other => return Err(bad(&format!("the tensor `{name}` is of type `{other}`"))),
@@ -536,6 +574,20 @@ impl Reader<'_, '_> {
                         .zip(shape)
                         .all(|(d, s)| !matches!(s, Dim::Lit(n) if *n as usize != *d));
                 let tensor = match (dtype, &**elem) {
+                    ("F16", Ty::Prim(Prim::F16)) if fits => TensorVal {
+                        shape: dims,
+                        array: Arc::new(arrow::array::UInt16Array::from(
+                            le::<2>(bytes).map(u16::from_le_bytes).collect::<Vec<_>>(),
+                        )),
+                        half: Some(crate::value::HalfKind::F16),
+                    },
+                    ("BF16", Ty::Prim(Prim::BF16)) if fits => TensorVal {
+                        shape: dims,
+                        array: Arc::new(arrow::array::UInt16Array::from(
+                            le::<2>(bytes).map(u16::from_le_bytes).collect::<Vec<_>>(),
+                        )),
+                        half: Some(crate::value::HalfKind::BF16),
+                    },
                     ("F32", Ty::Prim(Prim::F32)) if fits => {
                         TensorVal::from_f32(dims, le::<4>(bytes).map(f32::from_le_bytes).collect())
                     }
@@ -564,6 +616,7 @@ impl Reader<'_, '_> {
             "LabelEncoder" => "label_encoder",
             "Features" => "features",
             "Sparse" => "sparse",
+            "GBDT" => "gbdt",
             _ => return None,
         })?;
         let damaged = || format!("{at}: the `{kind}` in the file is damaged");
@@ -613,6 +666,66 @@ impl Reader<'_, '_> {
                 }))))
             })()
             .ok_or_else(damaged),
+            "GBDT" => (|| -> Result<Value, String> {
+                let num = |j: &Json| unfloat(j).ok_or_else(damaged);
+                let usize_at = |j: &Json| j.as_u64().map(|x| x as usize).ok_or_else(damaged);
+                let trees = body["trees"]
+                    .as_array()
+                    .ok_or_else(damaged)?
+                    .iter()
+                    .map(|round| {
+                        round
+                            .as_array()
+                            .ok_or_else(damaged)?
+                            .iter()
+                            .map(|t| {
+                                let nodes = t
+                                    .as_array()
+                                    .ok_or_else(damaged)?
+                                    .iter()
+                                    .map(|n| {
+                                        let n = n.as_array().ok_or_else(damaged)?;
+                                        Ok(GbdtNode {
+                                            feature: usize_at(&n[0])?,
+                                            threshold: usize_at(&n[1])?,
+                                            left: usize_at(&n[2])?,
+                                            right: usize_at(&n[3])?,
+                                            value: num(&n[4])?,
+                                            gain: num(&n[5])?,
+                                        })
+                                    })
+                                    .collect::<Result<Vec<_>, String>>()?;
+                                Ok(GbdtTree { nodes })
+                            })
+                            .collect::<Result<Vec<_>, String>>()
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let floats = |j: &Json| -> Result<Vec<f64>, String> {
+                    j.as_array().ok_or_else(damaged)?.iter().map(num).collect()
+                };
+                Ok(Value::Native(Native::Gbdt(Arc::new(GbdtVal {
+                    objective: body["objective"].as_str().ok_or_else(damaged)?.to_string(),
+                    features: texts(&body["features"]).ok_or_else(damaged)?,
+                    classes: texts(&body["classes"]).ok_or_else(damaged)?,
+                    best_iteration: usize_at(&body["best_iteration"])?,
+                    learning_rate: num(&body["learning_rate"])?,
+                    base: floats(&body["base"])?,
+                    order: body["order"]
+                        .as_array()
+                        .ok_or_else(damaged)?
+                        .iter()
+                        .map(usize_at)
+                        .collect::<Result<Vec<_>, String>>()?,
+                    bins: body["bins"]
+                        .as_array()
+                        .ok_or_else(damaged)?
+                        .iter()
+                        .map(floats)
+                        .collect::<Result<Vec<_>, _>>()?,
+                    importances: floats(&body["importances"])?,
+                    trees,
+                }))))
+            })(),
             _ => (|| -> Result<Value, String> {
                 let rows = body["rows"].as_u64().ok_or_else(damaged)? as usize;
                 let cols = body["cols"].as_u64().ok_or_else(damaged)? as usize;

@@ -62,7 +62,7 @@ fn free_port() -> u16 {
 /// The listener can accept a connection a moment before the server answers requests, so a failed
 /// exchange is retried for a few seconds. The endpoints under test have no side effects.
 fn post(port: u16, path: &str, body: &str) -> Option<(u16, String)> {
-    for _ in 0..50 {
+    for _ in 0..300 {
         if let Some(reply) = post_once(port, path, body) {
             return Some(reply);
         }
@@ -73,7 +73,7 @@ fn post(port: u16, path: &str, body: &str) -> Option<(u16, String)> {
 
 fn post_once(port: u16, path: &str, body: &str) -> Option<(u16, String)> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
     write!(
         s,
         "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

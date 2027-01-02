@@ -8,6 +8,16 @@
 $ErrorActionPreference = "Stop"
 
 $repo = "telvax/telvax"
+$method = if ($env:TELVAX_METHOD) { $env:TELVAX_METHOD.ToLowerInvariant() } else { "auto" }
+if ($method -in @("winget", "scoop")) {
+    if ($method -eq "winget") {
+        winget install --id Telvax.Telvax -e
+    } else {
+        scoop bucket add telvax https://github.com/telvax/scoop-bucket
+        scoop install telvax
+    }
+    return
+}
 $prefix = if ($env:TELVAX_HOME) { $env:TELVAX_HOME } else { Join-Path $env:USERPROFILE ".telvax" }
 $bin = Join-Path $prefix "bin"
 $target = "x86_64-pc-windows-msvc"
@@ -44,7 +54,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "the downloaded program does not run on this system; nothing was installed" }
 
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
-    foreach ($name in "telvax.exe", "tvpm.exe") {
+    foreach ($name in "telvax.exe", "tvpm.exe", "telvaxup.exe") {
+        if (-not (Test-Path (Join-Path $unpacked $name))) { continue }
         $there = Join-Path $bin $name
         # A program that is running cannot be overwritten, but it can be renamed (`telvax self update`).
         if (Test-Path $there) {
@@ -55,6 +66,7 @@ try {
         Remove-Item "$there.old" -Force -ErrorAction SilentlyContinue
     }
     Set-Content -Path (Join-Path $bin ".telvax-install") -Value $asset
+if (Test-Path (Join-Path $bin "telvaxup.exe")) { & (Join-Path $bin "telvaxup.exe") shims }
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

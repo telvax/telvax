@@ -2,6 +2,12 @@
 
 # Fruit classification: from the Kaggle notebook to Telvax
 
+## Kaggle notebook (Telvax only)
+
+[`kaggle.ipynb`](kaggle.ipynb) is the Kaggle version of the original TensorFlow notebook. Every code cell is a shell command: it installs the normal `telvax` binary plus `tvpm install onnx-runtime` and runs [`kaggle_fruit.tvx`](kaggle_fruit.tvx) in script mode. The program builds its `file,label` frames straight from `<split>/<class>/*.jpg` with `std.frame.from_image_dir` (labels from folder names, 1000 images per class in train), so there is no `find`/`awk` CSV step and no fallback for a flat layout. It writes `telvax_result.json` with the same accuracy/precision/recall/F1 and classification report as the Python notebook, plus a Baseline vs Best table.
+
+The frozen MobileNetV2 backbone is transfer learning (`trainable=False`); training or fine-tuning the CNN itself is not available yet because `std.nn` is RFC-gated. The small frozen CNN asset from the release keeps the notebook fast; an optional cell shows how to export the real MobileNetV2 to ONNX once.
+
 The notebook freezes MobileNetV2 (`MobileNetV2(weights="imagenet", include_top=False,
 trainable=False)`), runs every image through it, trains a Dense/softmax head on the pooled
 features, reports accuracy/precision/recall/F1/`classification_report`, and serves
@@ -18,6 +24,18 @@ python baseline.py                           # the Python equivalent, writes bas
 python benchmark.py --telvax /path/to/telvax # medians and BENCHMARK.md
 ```
 
+On macOS with Homebrew, check `python3 --version` before creating that venv. Python 3.15 has no
+`onnxruntime` wheel yet, so `pip install onnxruntime` reports "from versions: none". Create the
+venv with 3.12 instead (adjust the install line above to use it):
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+# then install numpy, pillow, torch, onnx, onnxruntime and scikit-learn
+```
+
+`benchmark.py` warns when the Python it was told to use is 3.15 or newer.
+
 `telvax` must be the **ONNX build** (`std.onnx` is an error in the default/lite builds):
 
 ```sh
@@ -33,7 +51,8 @@ this folder's `telvax.toml`.
 | File | Role |
 |---|---|
 | `prepare.py` | Generates 5 classes of deterministic coloured shapes (50 train, 25 test PNGs), `train.csv`/`test.csv` with `file,label`, and exports the frozen backbone to `backbone.onnx`. |
-| `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.from_tensor` for a zero-copy handoff, `std.tensor.stack` + `OnnxModel.run_batch` to classify a whole split in one ONNX Runtime call, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
+| `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.from_tensor` for a zero-copy handoff, `std.tensor.stack` + `OnnxModel.run_batch` to classify a whole split in chunks (32-128 rows per call by default), `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
+| `bench_batch.tvx` | Times `run_batch` with chunk sizes 1, 32, 64, 128 and 0 (one call) on the same stacked batch, checking that every size returns the same rows; reproduces the batch-size recommendation in `BENCHMARK.md`. |
 | `baseline.py` | The Python equivalent: Pillow, one batched ONNX Runtime `run`, `sklearn.LogisticRegression` and the same metrics, timed end to end. |
 | `benchmark.py` | One discarded warm-up, then 5 runs of each side; writes the measured `BENCHMARK.md` (with a labelled "Before" table from before the batch/zero-copy work) and checks predictions/metrics. |
 | `classify.tvx` | The full program: `std.image.load(...).resize(160,160)` + `std.image.normalize` with ImageNet mean/std, `std.onnx.load`/`run` for pooled features, `learn.linear.fit_logistic`/`predict_logistic` for the head, `std.ml` metrics, and `POST /predict`. |
@@ -76,9 +95,12 @@ tf.saved_model.save(backbone, "mobilenetv2_savedmodel")
 that tensor: `std.onnx.from_tensor(x, [1, 160, 160, 3])` hands its f32 buffer to ONNX Runtime
 without copying the pixels — **NHWC**, batch of one — for the `/predict` endpoint. Evaluation
 preprocesses every image first, joins the tensors with `std.tensor.stack` into one
-`[N, 160, 160, 3]` tensor and classifies all N images with `model.run_batch` in a single ONNX
-Runtime call; the output rows keep input order. The Python baseline does the same with one
-`session.run` over a NumPy stack. If you export an NCHW model instead, transpose the pixels in
+`[N, 160, 160, 3]` tensor and classifies all N images with `model.run_batch`, which sends 32-128
+rows per ONNX Runtime call by default (pass a `chunk` hint to change it, or `0` for one call over
+the whole batch); the output rows keep input order. One call over a few thousand images is often
+slower than chunking, because stacking and splitting the output dominate the saved dispatch. See
+the measured table in `BENCHMARK.md` and run `bench_batch.tvx` on your own machine. The Python
+baseline does the same with one `session.run` over a NumPy stack. If you export an NCHW model instead, transpose the pixels in
 `preprocess()` (or bake the transpose into the ONNX graph, as `prepare.py` does) and document
 it in your copy of this example.
 
