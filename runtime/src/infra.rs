@@ -431,7 +431,7 @@ mod infra_tests {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe { std::env::set_var("NO_PROXY", "127.0.0.1,localhost") };
         unsafe { std::env::set_var("TELVAX_INFRA_ENDPOINT", &url) };
-        unsafe { std::env::set_var("TELVAX_GCP_ACCESS_TOKEN", "test-token") };
+        unsafe { std::env::set_var("GOOGLE_OAUTH_ACCESS_TOKEN", "test-token") };
         let spec = json!({
             "project": "p", "location": "us-central1",
             "resources": [
@@ -454,7 +454,7 @@ mod infra_tests {
         assert_eq!(d["removed"].as_array().unwrap().len(), 2);
         assert_eq!(store.lock().unwrap().len(), 0);
         unsafe { std::env::remove_var("TELVAX_INFRA_ENDPOINT") };
-        unsafe { std::env::remove_var("TELVAX_GCP_ACCESS_TOKEN") };
+        unsafe { std::env::remove_var("GOOGLE_OAUTH_ACCESS_TOKEN") };
         drop(handle);
     }
 }
