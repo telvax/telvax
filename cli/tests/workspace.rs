@@ -19,7 +19,8 @@ fn output_retry(cmd: &mut Command) -> std::io::Result<std::process::Output> {
 }
 
 fn sandbox(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("workspace-{name}"));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("workspace-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("bin")).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_telvax"), dir.join("bin/telvax")).unwrap();
@@ -36,11 +37,9 @@ fn fake_tool(dir: &Path, name: &str, body: &str) {
 }
 
 fn run(dir: &Path, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(dir.join("bin/telvax"))
-        .args(args)
-        .env("PATH", dir.join("bin"))
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(dir.join("bin/telvax"));
+    cmd.args(args).env("PATH", dir.join("bin"));
+    let out = output_retry(&mut cmd).unwrap();
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -81,13 +80,12 @@ fn new_init_add_publish_delegate_to_tvpm() {
         );
         assert_eq!(fs::read_to_string(&log).unwrap().trim(), expected);
     }
-    let out = Command::new(dir.join("bin/telvax"))
-        .args(["new", "app"])
+    let mut cmd = Command::new(dir.join("bin/telvax"));
+    cmd.args(["new", "app"])
         .env("PATH", dir.join("bin"))
         .env("TELVAX_LOG", &log)
-        .env("TELVAX_RC", "7")
-        .output()
-        .unwrap();
+        .env("TELVAX_RC", "7");
+    let out = output_retry(&mut cmd).unwrap();
     assert_eq!(out.status.code(), Some(7));
 }
 
@@ -109,12 +107,11 @@ fn upgrade_and_env_delegate_to_telvaxup_or_self() {
         (vec!["env", "uninstall", "1.0.5"], "uninstall 1.0.5"),
         (vec!["env", "active"], "active"),
     ] {
-        let out = Command::new(dir.join("bin/telvax"))
-            .args(&args)
+        let mut cmd = Command::new(dir.join("bin/telvax"));
+        cmd.args(&args)
             .env("PATH", dir.join("bin"))
-            .env("TELVAX_LOG", &log)
-            .output()
-            .unwrap();
+            .env("TELVAX_LOG", &log);
+        let out = output_retry(&mut cmd).unwrap();
         assert!(out.status.success(), "{args:?}");
         assert_eq!(fs::read_to_string(&log).unwrap().trim(), expected);
     }
