@@ -43,7 +43,7 @@ fn footer_parquet(name: &str, schema: &str) -> String {
         SerializedFileWriter::new(file, schema, WriterProperties::builder().build().into())
             .unwrap();
     writer.close().unwrap();
-    path.to_str().unwrap().to_string()
+    path.to_string_lossy().replace('\\', "/")
 }
 
 const FIXTURE_SCHEMA: &str = "message schema {
