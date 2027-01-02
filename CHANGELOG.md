@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-rc.35
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.34. Review before publishing. -->
+
+* **Fixes:** Windows sha256sum escaped hash prefix in llm_cpu test ([#794](https://github.com/telvax/telvax/pull/794))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
