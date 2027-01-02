@@ -168,6 +168,7 @@ fn sha256(path: &Path) -> String {
         .split_whitespace()
         .next()
         .unwrap()
+        .trim_start_matches('\\')
         .to_string()
 }
 
