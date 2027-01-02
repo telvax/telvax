@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-rc.38
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.37. Review before publishing. -->
+
+* **Fixes:** telvaxup Windows tests and flaky ETXTBSY in workspace test ([#797](https://github.com/telvax/telvax/pull/797))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
