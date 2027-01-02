@@ -5,7 +5,7 @@
 //! Records descriptor attributes, heuristic results and matmul arguments; executes the row-major
 //! to column-major mapped GEMM on the shared host mirror.
 
-#![allow(non_snake_case, non_camel_case_types, unused_unsafe)]
+#![allow(non_camel_case_types, unused_unsafe)]
 
 use std::ffi::{c_char, c_int, c_void};
 

@@ -4,7 +4,7 @@
 //! `libtelvax_fake_cuda.so`: stand-in for the CUDA Driver API C ABI on a GPU-less server.
 //! Records every call, mirrors device memory on the host and executes PTX kernel semantics.
 
-#![allow(non_snake_case, unused_unsafe)]
+#![allow(unused_unsafe)]
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 
