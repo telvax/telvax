@@ -495,9 +495,15 @@ mod tests {
         let (cfg, root) = test_config();
         let outcome = cmd_shims(&cfg).unwrap();
         assert!(outcome.messages[0].contains("shims"));
-        assert!(cfg.home.shims_dir().join("telvax").is_file());
-        assert!(cfg.home.shims_dir().join("tvpm").is_file());
-        assert!(cfg.home.shims_dir().join("telvaxup").is_file());
+        let ext = std::env::consts::EXE_SUFFIX;
+        assert!(cfg.home.shims_dir().join(format!("telvax{ext}")).is_file());
+        assert!(cfg.home.shims_dir().join(format!("tvpm{ext}")).is_file());
+        assert!(
+            cfg.home
+                .shims_dir()
+                .join(format!("telvaxup{ext}"))
+                .is_file()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }
