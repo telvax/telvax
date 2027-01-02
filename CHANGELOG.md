@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-rc.40
+
+<!-- Draft from the merged pull requests since v1.1.0-rc.39. Review before publishing. -->
+
+* **Fixes:** gate POSIX telvaxup cli integration tests on Unix ([#799](https://github.com/telvax/telvax/pull/799))
+
 ## 1.0.0
 
 Telvax 1.0.0. What it promises to keep stable in 1.x is in [What 1.0 promises](docs/guide/compatibility.md). The release
