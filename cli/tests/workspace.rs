@@ -6,6 +6,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn output_retry(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    for i in 0..20 {
+        match cmd.output() {
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(50 * (i + 1)));
+            }
+            other => return other,
+        }
+    }
+    cmd.output()
+}
+
 fn sandbox(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("workspace-{name}"));
     let _ = fs::remove_dir_all(&dir);
@@ -57,12 +69,11 @@ fn new_init_add_publish_delegate_to_tvpm() {
             "publish --registry /tmp/reg",
         ),
     ] {
-        let out = Command::new(dir.join("bin/telvax"))
-            .args(&args)
+        let mut cmd = Command::new(dir.join("bin/telvax"));
+        cmd.args(&args)
             .env("PATH", dir.join("bin"))
-            .env("TELVAX_LOG", &log)
-            .output()
-            .unwrap();
+            .env("TELVAX_LOG", &log);
+        let out = output_retry(&mut cmd).unwrap();
         assert!(
             out.status.success(),
             "{args:?}: {}",
