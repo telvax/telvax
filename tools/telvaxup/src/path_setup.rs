@@ -268,7 +268,8 @@ mod tests {
 
         // PATH already contains the dir: nothing written.
         c.no_modify_path = false;
-        c.path_env = format!("/usr/bin:{}", shims.display());
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        c.path_env = format!("/usr/bin{sep}{}", shims.display());
         assert!(c.path_contains_shims());
         assert!(c.ensure().unwrap().is_none());
         assert!(!rc.exists());
