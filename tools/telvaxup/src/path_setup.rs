@@ -85,6 +85,7 @@ impl PathContext {
             let _ = self.mark_configured();
             return Ok(None);
         }
+        #[cfg_attr(windows, allow(unused_variables))]
         let (rc, line) = self.startup_file_and_line();
         if self.no_modify_path {
             let _ = self.mark_configured();
